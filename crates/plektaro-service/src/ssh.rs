@@ -45,15 +45,15 @@ impl SshRequest {
 /// The command that serves an SSH client of `account`: `request` is `SSH_ORIGINAL_COMMAND`, `protocol` the client's
 /// `GIT_PROTOCOL` (if sshd lets it through, `AcceptEnv GIT_PROTOCOL`). Run it with the connection as its input and
 /// output.
-pub fn ssh_command(
+pub async fn ssh_command(
     data: &Path,
+    accounts: &Accounts,
     account: &str,
     request: &str,
     protocol: Option<&str>,
 ) -> Result<std::process::Command, AppError> {
     let request = SshRequest::parse(request)?;
-    let accounts = Accounts::open(data);
-    let account = accounts.get(account).map_err(|e| AppError::Work(e.to_string()))?;
+    let account = accounts.get(account).await.map_err(|e| AppError::Work(e.to_string()))?;
     let access = match request.service {
         Service::UploadPack => Access::Read,
         Service::ReceivePack => Access::Write,
@@ -74,9 +74,14 @@ pub fn ssh_command(
 
 /// The line `sshd` gets from `AuthorizedKeysCommand` for a key of an account – it may only run `ssh serve` –, or none.
 /// `program` is plektaro's path, `data` the server's folder; `kind` and `key` are `%t %k`.
-pub fn authorized_key(program: &Path, data: &Path, kind: &str, key: &str) -> Result<Option<String>, AppError> {
-    let Some((account, key)) =
-        Accounts::open(data).by_key(kind, key).map_err(|error| AppError::Work(error.to_string()))?
+pub async fn authorized_key(
+    program: &Path,
+    data: &Path,
+    accounts: &Accounts,
+    kind: &str,
+    key: &str,
+) -> Result<Option<String>, AppError> {
+    let Some((account, key)) = accounts.by_key(kind, key).await.map_err(|error| AppError::Work(error.to_string()))?
     else {
         return Ok(None);
     };

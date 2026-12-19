@@ -6,7 +6,8 @@ nav_order: 4
 # Running a server
 
 `plektaro serve` is a Git server with an API and a web app. Its folder (`--data`, default `plektaro-data`) keeps the
-repositories, `<owner>/<name>.git`, and the accounts, `.plektaro/accounts.json`.
+repositories, `<owner>/<name>.git`, and – unless it has a PostgreSQL database – its database,
+`.plektaro/plektaro.sqlite`, with the accounts and the sessions after a login.
 
 ```sh
 plektaro serve --data /srv/plektaro --host 0.0.0.0 --port 18100 \
@@ -18,11 +19,16 @@ It speaks plain HTTP: put a proxy with TLS in front of a server that others reac
 
 ## Two ways to run it
 
-- **One program on one machine** – no container, no database server: everything is in the folder, the sessions after
-  a login in SQLite (`.plektaro/plektaro.sqlite`). This is what the commands on this page set up.
-- **In production on several machines** – the sessions in PostgreSQL (`--database`, below). **OPEN:** the rest of
-  it – accounts in PostgreSQL, repositories and large files in object storage (S3), several instances behind a load
-  balancer, a Kubernetes setup.
+- **One program on one machine** – no container, no database server: everything is in the folder, the accounts and
+  sessions in SQLite. This is what the commands on this page set up.
+- **In production** – the accounts and sessions in PostgreSQL: `--database postgres://…`, or better
+  `PLEKTARO_DATABASE_URL`, which keeps the password out of the process list; `plektaro account` and `plektaro ssh`
+  take the same. plektaro makes its tables itself (`plektaro_*`, and kernoid-auth's `kernoid_auth_sessions`), so
+  its role needs the right to create tables. **OPEN:** repositories and large files in object storage (S3), several
+  instances behind a load balancer, a Kubernetes setup.
+
+A server that kept its accounts in `.plektaro/accounts.json` (before plektaro had a database) has them imported the
+first time it opens an empty database; the file is then renamed `accounts.json.imported`.
 
 **OPEN:** hosting large files, such as AI models and data sets, next to Git (Git LFS or something of plektaro's own).
 
@@ -79,10 +85,8 @@ Register plektaro there as an application:
 The login is at `/auth/login`. The first time, a person chooses their handle (`POST /api/v1/user`), which becomes the
 owner of their repositories.
 
-A session lasts 8 hours and outlives a restart. Sessions are kept in SQLite in the server's folder, or in PostgreSQL
-with `--database postgres://…` (or `PLEKTARO_DATABASE_URL`, which keeps the password out of the process list). In
-PostgreSQL, plektaro makes its table (`kernoid_auth_sessions`) itself; the role needs the right to create tables.
-Only the SHA-256 of a session's id is stored – the id itself is only in the browser's cookie.
+A session lasts 8 hours and outlives a restart: it is kept in the server's database. Only the SHA-256 of a session's id
+is stored – the id itself is only in the browser's cookie.
 
 Without `--oidc-issuer`, only accounts that the operator makes log in, with tokens and SSH keys. The operator works
 on the folder directly:
@@ -121,7 +125,9 @@ Match User git
     PermitTTY no
 ```
 
-sshd wants the program at an absolute path owned by root and writable only by root. People add their keys at
+sshd wants the program at an absolute path owned by root and writable only by root. sshd passes no environment of
+the server's on: a server with PostgreSQL names its database in `.plektaro/database-url` in its folder, a file only
+the `git` user may read, where every `plektaro` command for that folder finds it. People add their keys at
 `POST /api/v1/user/keys`, and then clone with `git@code.example.org:ada/notes.git`.
 
 **OPEN:** this sshd configuration is not tested automatically. A test plays the part of sshd instead, because a real

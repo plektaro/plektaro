@@ -1,36 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Where a server keeps the sessions after a login, so that they outlive a restart: in SQLite in its folder by
-//! default, or in PostgreSQL (kernoid-auth's own table) for servers that run on more than one machine.
+//! Where a server keeps the sessions after a login, so that they outlive a restart: in its database – SQLite in its
+//! folder (the table `sessions`), or PostgreSQL (kernoid-auth's own table).
 
-use std::{path::Path, str::FromStr, sync::Arc};
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use kernoid_auth::sessions::{BoxFuture, PgSessions, Session, Sessions};
+use plektaro_service::Database;
 use sha2::{Digest, Sha256};
-use sqlx::{
-    Row, SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode},
-};
+use sqlx::{Row, SqlitePool};
 
-/// The migrations of the SQLite database.
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-
-/// The file of a server's SQLite database, in its folder.
-pub fn database_file(data: &Path) -> std::path::PathBuf {
-    data.join(".plektaro").join("plektaro.sqlite")
-}
-
-/// The sessions of a server with the folder `data`: in PostgreSQL at `database` (`postgres://…`), otherwise in SQLite
-/// in the folder. Brings the tables up to date.
-pub async fn open(data: &Path, database: Option<&str>) -> Result<Arc<dyn Sessions>, String> {
+/// The sessions of a server, in its accounts' database ([`Database::open`] brings SQLite's table up to date;
+/// kernoid-auth keeps its own in PostgreSQL).
+pub async fn open(database: &Database) -> Result<Arc<dyn Sessions>, String> {
     match database {
-        Some(url) if url.starts_with("postgres://") || url.starts_with("postgresql://") => {
-            let pool = sqlx::PgPool::connect(url).await.map_err(|e| format!("the database: {e}"))?;
-            PgSessions::migrate(&pool).await.map_err(|e| format!("the database's tables: {e}"))?;
-            Ok(Arc::new(PgSessions::new(pool)))
+        Database::Postgres(pool) => {
+            PgSessions::migrate(pool).await.map_err(|e| format!("the database's tables: {e}"))?;
+            Ok(Arc::new(PgSessions::new(pool.clone())))
         }
-        Some(_) => Err("the database: only postgres:// URLs – without one, SQLite in the server's folder".into()),
-        None => Ok(Arc::new(SqliteSessions::open(&database_file(data)).await?)),
+        Database::Sqlite(pool) => Ok(Arc::new(SqliteSessions { pool: pool.clone() })),
     }
 }
 
@@ -41,26 +29,6 @@ pub struct SqliteSessions {
 }
 
 impl SqliteSessions {
-    /// Opens the database in `file`, made if it is missing (readable by the owner only), and brings it up to date.
-    pub async fn open(file: &Path) -> Result<Self, String> {
-        if let Some(folder) = file.parent() {
-            std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        }
-        let options = SqliteConnectOptions::from_str("sqlite:")
-            .map_err(|e| e.to_string())?
-            .filename(file)
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal);
-        let pool = SqlitePool::connect_with(options).await.map_err(|e| format!("{}: {e}", file.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
-        }
-        MIGRATOR.run(&pool).await.map_err(|e| format!("{}: {e}", file.display()))?;
-        Ok(SqliteSessions { pool })
-    }
-
     /// Removes expired sessions; how many.
     pub async fn clean_up(&self) -> Result<u64, sqlx::Error> {
         let done = sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
@@ -182,10 +150,14 @@ mod tests {
     async fn sessions_outlive_a_restart_and_end_as_asked() {
         let folder = std::env::temp_dir().join(format!("plektaro-sessions-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
-        let file = database_file(&folder);
+        let file = plektaro_service::database_file(&folder);
+        let sqlite = || async {
+            let Database::Sqlite(pool) = Database::open(&folder, None).await.unwrap() else { unreachable!() };
+            SqliteSessions { pool }
+        };
         let hour = SignedDuration::from_hours(1);
         {
-            let sessions = SqliteSessions::open(&file).await.unwrap();
+            let sessions = sqlite().await;
             sessions.put("s1", session("ada", "p1", hour)).await;
             sessions.put(SECRET, session("ada", "p2", hour)).await;
             sessions.put("s3", session("lin", "p3", hour)).await;
@@ -194,7 +166,7 @@ mod tests {
             assert_eq!(sessions.clean_up().await.unwrap(), 1);
         }
         // Opened again, as after a restart.
-        let sessions = SqliteSessions::open(&file).await.unwrap();
+        let sessions = sqlite().await;
         let s1 = sessions.get("s1").await.unwrap();
         assert_eq!((s1.principal.subject.as_str(), s1.principal.name.as_deref()), ("ada", Some("Ada")));
         assert!(sessions.get("nobody").await.is_none());
@@ -209,7 +181,7 @@ mod tests {
             assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         }
         // The id itself is nowhere in the file.
-        drop(sessions);
+        sessions.pool.close().await;
         let bytes = std::fs::read(&file).unwrap_or_default();
         assert!(!bytes.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()));
         let _ = std::fs::remove_dir_all(&folder);
@@ -230,9 +202,9 @@ mod postgres {
             return;
         };
         let folder = std::env::temp_dir();
-        let sessions = open(&folder, Some(&url)).await.unwrap();
+        let sessions = open(&Database::open(&folder, Some(&url)).await.unwrap()).await.unwrap();
         // Opened twice, as by two servers or after a restart: the migrations run once.
-        let again = open(&folder, Some(&url)).await.unwrap();
+        let again = open(&Database::open(&folder, Some(&url)).await.unwrap()).await.unwrap();
         let id = format!("pg-session-{}", std::process::id());
         let principal = Principal {
             subject: format!("ada-{}", std::process::id()),
@@ -251,6 +223,6 @@ mod postgres {
         assert_eq!(again.get(&id).await.unwrap().principal, principal);
         assert_eq!(again.remove_logins(Some(&principal.subject), None).await, 1);
         assert!(sessions.get(&id).await.is_none());
-        assert!(open(&folder, Some("mysql://x")).await.is_err());
+        assert!(Database::open(&folder, Some("mysql://x")).await.is_err());
     }
 }

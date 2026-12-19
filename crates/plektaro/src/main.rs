@@ -64,16 +64,16 @@ enum Command {
         /// Let the provider be reached over plain HTTP and at private addresses – for development only.
         #[arg(long)]
         oidc_allow_private: bool,
-        /// A PostgreSQL database for the sessions after a login (postgres://…); without it, SQLite in the folder.
-        /// Better given in the environment, which keeps its password out of the process list.
-        #[arg(long, env = "PLEKTARO_DATABASE_URL", hide_env_values = true)]
-        database: Option<String>,
+        #[command(flatten)]
+        database: DatabaseArg,
     },
     /// The accounts of a server, for its operator – who works on the server's folder directly.
     Account {
         /// The server's folder.
         #[arg(long, default_value = "plektaro-data", global = true)]
         data: PathBuf,
+        #[command(flatten)]
+        database: DatabaseArg,
         #[command(subcommand)]
         what: AccountCommand,
     },
@@ -82,6 +82,8 @@ enum Command {
         /// The server's folder.
         #[arg(long, default_value = "plektaro-data", global = true)]
         data: PathBuf,
+        #[command(flatten)]
+        database: DatabaseArg,
         #[command(subcommand)]
         what: SshCommand,
     },
@@ -170,6 +172,23 @@ enum Command {
         /// The hook: pre-receive or post-receive.
         name: String,
     },
+}
+
+/// The database of a server's accounts.
+#[derive(Debug, clap::Args)]
+struct DatabaseArg {
+    /// A PostgreSQL database for the accounts and the sessions after a login (postgres://…); without it, what the
+    /// folder's .plektaro/database-url names, or SQLite in the folder. Better given in the environment, which keeps
+    /// its password out of the process list.
+    #[arg(long = "database", env = "PLEKTARO_DATABASE_URL", hide_env_values = true, global = true)]
+    url: Option<String>,
+}
+
+impl DatabaseArg {
+    async fn accounts(&self, data: &std::path::Path) -> anyhow::Result<Accounts> {
+        let url = plektaro_service::database_url(data, self.url.clone())?;
+        Ok(Accounts::connect(data, url.as_deref()).await?)
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -301,20 +320,23 @@ fn main() -> anyhow::Result<()> {
                 true => Workspace::open(&data)?,
                 false => Workspace::open_enforcing(&data, std::env::current_exe()?)?,
             };
+            let accounts = || runtime.block_on(database.accounts(&data));
             let mode = match (open, oidc_issuer) {
                 (true, Some(_)) => anyhow::bail!("an open server has no login"),
                 (true, None) => Mode::Open,
-                (false, None) => Mode::Accounts { login: None },
+                (false, None) => Mode::Accounts { accounts: accounts()?, login: None },
                 (false, Some(issuer)) => {
+                    let accounts = accounts()?;
                     let public = public_url.context("--public-url")?;
                     let client_secret = match oidc_client_secret_file {
                         Some(file) => Some(std::fs::read_to_string(&file)?.trim().to_owned()),
                         None => None,
                     };
                     let sessions = runtime
-                        .block_on(plektaro_http::sessions::open(&data, database.as_deref()))
+                        .block_on(plektaro_http::sessions::open(accounts.database()))
                         .map_err(anyhow::Error::msg)?;
                     Mode::with_login(
+                        accounts,
                         LoginSettings {
                             issuer,
                             client_id: oidc_client_id.context("--oidc-client-id")?,
@@ -335,11 +357,12 @@ fn main() -> anyhow::Result<()> {
             let ready = |address: std::net::SocketAddr| println!("plektaro at http://{address} – Ctrl-C ends");
             runtime.block_on(plektaro_http::serve(workspace, mode, host, port, ready))?;
         }
-        Command::Account { data, what } => {
-            let accounts = Accounts::open(&data);
+        Command::Account { data, database, what } => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            let accounts = runtime.block_on(database.accounts(&data))?;
             match what {
                 AccountCommand::List => {
-                    for account in accounts.list()? {
+                    for account in runtime.block_on(accounts.list())? {
                         let login = if account.login.is_some() { "login" } else { "-" };
                         println!(
                             "{}\t{login}\t{} keys\t{} tokens",
@@ -350,7 +373,7 @@ fn main() -> anyhow::Result<()> {
                     }
                 }
                 AccountCommand::Add { handle, name } => {
-                    println!("account {}", accounts.create(&handle, name.as_deref(), None)?.handle);
+                    println!("account {}", runtime.block_on(accounts.create(&handle, name.as_deref(), None))?.handle);
                 }
                 AccountCommand::Key { handle, file, title } => {
                     let mut line = String::new();
@@ -358,31 +381,40 @@ fn main() -> anyhow::Result<()> {
                         true => _ = std::io::stdin().read_to_string(&mut line)?,
                         false => line = std::fs::read_to_string(&file)?,
                     }
-                    println!("key {}", accounts.add_key(&handle, &title, &line)?.fingerprint);
+                    println!("key {}", runtime.block_on(accounts.add_key(&handle, &title, &line))?.fingerprint);
                 }
-                AccountCommand::Token { handle, title } => println!("{}", accounts.add_token(&handle, &title)?.1),
+                AccountCommand::Token { handle, title } => {
+                    println!("{}", runtime.block_on(accounts.add_token(&handle, &title))?.1)
+                }
             }
         }
-        Command::Ssh { data, what } => match what {
-            SshCommand::Keys { kind, key } => {
-                // sshd wants absolute paths in the command it is given.
-                let data = std::path::absolute(&data)?;
-                if let Some(line) = authorized_key(&std::env::current_exe()?, &data, &kind, &key)? {
-                    println!("{line}");
+        Command::Ssh { data, database, what } => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            // sshd wants absolute paths in the command it is given.
+            let data = std::path::absolute(&data)?;
+            let accounts = runtime.block_on(database.accounts(&data))?;
+            match what {
+                SshCommand::Keys { kind, key } => {
+                    let program = std::env::current_exe()?;
+                    if let Some(line) = runtime.block_on(authorized_key(&program, &data, &accounts, &kind, &key))? {
+                        println!("{line}");
+                    }
                 }
-            }
-            SshCommand::Serve { account } => {
-                let request = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
-                let protocol = std::env::var("GIT_PROTOCOL").ok();
-                match ssh_command(&data, &account, &request, protocol.as_deref()) {
-                    Ok(mut command) => std::process::exit(command.status()?.code().unwrap_or(1)),
-                    Err(error) => {
-                        eprintln!("plektaro: {error}");
-                        std::process::exit(1);
+                SshCommand::Serve { account } => {
+                    let request = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
+                    let protocol = std::env::var("GIT_PROTOCOL").ok();
+                    let command =
+                        runtime.block_on(ssh_command(&data, &accounts, &account, &request, protocol.as_deref()));
+                    match command {
+                        Ok(mut command) => std::process::exit(command.status()?.code().unwrap_or(1)),
+                        Err(error) => {
+                            eprintln!("plektaro: {error}");
+                            std::process::exit(1);
+                        }
                     }
                 }
             }
-        },
+        }
         Command::Openapi => println!("{}", plektaro_http::openapi()),
         Command::Verify { repo, what } => {
             let work = LocalWork::open(repo)?;

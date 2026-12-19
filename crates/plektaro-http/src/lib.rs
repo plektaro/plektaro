@@ -144,7 +144,12 @@ impl From<AppError> for ApiError {
             AppError::Account(AccountError::NoAccount(_) | AccountError::NotFound(..)) => StatusCode::NOT_FOUND,
             AppError::Git(GitError::Git(_) | GitError::OldGit(_) | GitError::Io(_))
             | AppError::Work(_)
-            | AppError::Account(AccountError::Io(_) | AccountError::Broken(_)) => StatusCode::INTERNAL_SERVER_ERROR,
+            | AppError::Account(AccountError::Import(_)) => StatusCode::INTERNAL_SERVER_ERROR,
+            // What the database says stays in the server's log.
+            AppError::Account(AccountError::Database(_) | AccountError::Open(_)) => {
+                eprintln!("plektaro: {error}");
+                return ApiError(StatusCode::INTERNAL_SERVER_ERROR, "the server's database failed".into());
+            }
         };
         ApiError(status, error.to_string())
     }
@@ -161,17 +166,21 @@ impl IntoResponse for ApiError {
 pub enum Mode {
     /// Everyone may do everything – only for a server on the device itself.
     Open,
-    /// People have accounts; `login` is their OpenID provider, if the server has one – without it, only the accounts
-    /// its operator makes (`plektaro account`) log in, with tokens and SSH keys.
-    Accounts { login: Option<Login> },
+    /// People have `accounts`; `login` is their OpenID provider, if the server has one – without it, only the
+    /// accounts its operator makes (`plektaro account`) log in, with tokens and SSH keys.
+    Accounts { accounts: Accounts, login: Option<Login> },
 }
 
 impl Mode {
-    /// Accounts that log in with the OpenID provider of `settings`, keeping their sessions in `sessions` ([`sessions::open`]
-    /// for a database).
-    pub fn with_login(settings: LoginSettings, sessions: Arc<dyn Sessions>) -> Result<Self, String> {
+    /// `accounts` that log in with the OpenID provider of `settings`, keeping their sessions in `sessions`
+    /// ([`sessions::open`] for the accounts' database).
+    pub fn with_login(
+        accounts: Accounts,
+        settings: LoginSettings,
+        sessions: Arc<dyn Sessions>,
+    ) -> Result<Self, String> {
         let relying = RelyingParty::new(settings).map_err(|error| error.to_string())?;
-        Ok(Mode::Accounts { login: Some(Login::new(relying, sessions)) })
+        Ok(Mode::Accounts { accounts, login: Some(Login::new(relying, sessions)) })
     }
 }
 
@@ -259,7 +268,7 @@ impl Shared {
         let Some(accounts) = &self.accounts else { return Ok(Caller::Open) };
         let token = token(headers);
         if let Some(token) = token.as_deref().filter(|t| t.starts_with(plektaro_service::TOKEN_PREFIX)) {
-            return match accounts.by_token(token).map_err(AppError::from)? {
+            return match accounts.by_token(token).await.map_err(AppError::from)? {
                 Some(account) => Ok(Caller::Person(account)),
                 None => Err(ApiError(StatusCode::UNAUTHORIZED, "the access token is not valid".into())),
             };
@@ -280,7 +289,7 @@ impl Shared {
             Err(response) => return Err(ApiError(response.status(), "not allowed".into())),
         };
         let issuer = &login.relying_party().settings().issuer;
-        match accounts.by_login(issuer, &principal.subject).map_err(AppError::from)? {
+        match accounts.by_login(issuer, &principal.subject).await.map_err(AppError::from)? {
             Some(account) => Ok(Caller::Person(account)),
             None => Ok(Caller::New(principal)),
         }
@@ -489,7 +498,7 @@ async fn create_user(
         shared.login.as_ref().expect("a login comes from the provider").relying_party().settings().issuer.clone();
     let login = plektaro_service::Login { issuer, subject: principal.subject };
     let account =
-        shared.accounts()?.create(&new.handle, principal.name.as_deref(), Some(login)).map_err(AppError::from)?;
+        shared.accounts()?.create(&new.handle, principal.name.as_deref(), Some(login)).await.map_err(AppError::from)?;
     Ok((StatusCode::CREATED, Json(UserView::from(&account))))
 }
 
@@ -514,7 +523,8 @@ async fn add_key(
     Json(new): Json<NewKey>,
 ) -> Result<(StatusCode, Json<KeyView>), ApiError> {
     let caller = shared.caller(&method, &headers).await?;
-    let key = shared.accounts()?.add_key(&caller.account()?.handle, &new.title, &new.key).map_err(AppError::from)?;
+    let key =
+        shared.accounts()?.add_key(&caller.account()?.handle, &new.title, &new.key).await.map_err(AppError::from)?;
     Ok((StatusCode::CREATED, Json(KeyView::from(key))))
 }
 
@@ -528,7 +538,7 @@ async fn remove_key(
     Path(id): Path<u64>,
 ) -> Result<Json<KeyView>, ApiError> {
     let caller = shared.caller(&method, &headers).await?;
-    Ok(Json(KeyView::from(shared.accounts()?.remove_key(&caller.account()?.handle, id).map_err(AppError::from)?)))
+    Ok(Json(KeyView::from(shared.accounts()?.remove_key(&caller.account()?.handle, id).await.map_err(AppError::from)?)))
 }
 
 /// The caller's access tokens, without the tokens themselves.
@@ -554,7 +564,7 @@ async fn add_token(
 ) -> Result<(StatusCode, Json<TokenView>), ApiError> {
     let caller = shared.caller(&method, &headers).await?;
     let (token, secret) =
-        shared.accounts()?.add_token(&caller.account()?.handle, &new.title).map_err(AppError::from)?;
+        shared.accounts()?.add_token(&caller.account()?.handle, &new.title).await.map_err(AppError::from)?;
     Ok((StatusCode::CREATED, Json(TokenView { token: Some(secret), ..TokenView::from(token) })))
 }
 
@@ -568,7 +578,9 @@ async fn remove_token(
     Path(id): Path<u64>,
 ) -> Result<Json<TokenView>, ApiError> {
     let caller = shared.caller(&method, &headers).await?;
-    Ok(Json(TokenView::from(shared.accounts()?.remove_token(&caller.account()?.handle, id).map_err(AppError::from)?)))
+    Ok(Json(TokenView::from(
+        shared.accounts()?.remove_token(&caller.account()?.handle, id).await.map_err(AppError::from)?,
+    )))
 }
 
 /// The repository's name in a Git path: `notes.git` or `notes`.
@@ -796,7 +808,7 @@ pub fn router(workspace: Workspace, mode: Mode) -> Router {
         .route("/{owner}/{name}/git-receive-pack", post(receive_pack));
     let (accounts, login) = match mode {
         Mode::Open => (None, None),
-        Mode::Accounts { login } => (workspace.accounts().ok(), login),
+        Mode::Accounts { accounts, login } => (Some(accounts), login),
     };
     let shared = Shared { git: workspace.git().ok(), accounts, login, workspace: Arc::new(Mutex::new(workspace)) };
     let logging_in = match shared.login.clone() {

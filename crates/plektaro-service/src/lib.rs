@@ -2,11 +2,10 @@
 //! The workspace of plektaro: every command and query. The terminal interface, the API and the command line work
 //! through it only – never with the store, the repositories or the domain on their own.
 
-#[cfg(test)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use accounts::{Access, Account, AccountError, Accounts, Login, SshKey, TOKEN_PREFIX, Token, may};
+pub use database::{Database, DatabaseError, database_file, database_url, database_url_file};
 use plektaro_core::{DomainError, Item, NameError, Repo, title};
 use plektaro_git::Repositories;
 pub use plektaro_git::{GitError, Service};
@@ -25,6 +24,7 @@ pub use work::{
 };
 
 mod accounts;
+mod database;
 mod ssh;
 mod work;
 use plektaro_store::{Store, StoreError};
@@ -116,9 +116,9 @@ impl Workspace {
         file.exists().then(|| load_device(&file).ok()).flatten()
     }
 
-    /// The accounts of this workspace's server, kept beside its repositories.
-    pub fn accounts(&self) -> Result<Accounts, AppError> {
-        self.folder.as_deref().map(Accounts::open).ok_or(AppError::NoRepositories)
+    /// The folder of the repositories, if the workspace has one.
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
     }
 
     /// The repositories of this workspace – a handle that may be kept and used without the workspace, since working

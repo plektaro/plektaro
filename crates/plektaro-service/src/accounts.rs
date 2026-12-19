@@ -3,16 +3,11 @@
 //! an OpenID provider (kernoid or any other), with access tokens for git and the API, with SSH keys – and what they
 //! may do.
 //!
-//! They are kept in one file in the server's folder, `.plektaro/accounts.json` – no name of an owner begins with a
-//! dot, so it never meets a repository. Every change reads the file and writes it anew under a lock, so that the
-//! server and `plektaro account` may change it at the same time. Secrets are kept only as their SHA-256.
-//! OPEN: a database once a server has many accounts.
+//! They are kept in the server's database ([`Database`]): SQLite in its folder, or PostgreSQL. Secrets are kept only as
+//! their SHA-256. A server that kept them in `.plektaro/accounts.json` before has them imported once, into a database
+//! without accounts; the file is then renamed `accounts.json.imported`.
 
-use std::{
-    fs::File,
-    io::{self, Write},
-    path::{Path, PathBuf},
-};
+use std::{io, path::Path};
 
 use base64::{
     Engine,
@@ -21,6 +16,9 @@ use base64::{
 use plektaro_core::{NameError, Repo, name};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sqlx::Row;
+
+use crate::database::{Database, DatabaseError, with_pool};
 
 /// What every access token begins with, so that it is recognised – by plektaro, and by tools that look for secrets.
 pub const TOKEN_PREFIX: &str = "plk_";
@@ -63,12 +61,15 @@ pub enum AccountError {
     /// A title that is empty or too long.
     #[error("a title needs 1 to 100 characters")]
     Title,
-    /// The file.
+    /// The database.
+    #[error("the accounts: {0}")]
+    Database(#[from] sqlx::Error),
+    /// The database could not be opened.
+    #[error(transparent)]
+    Open(#[from] DatabaseError),
+    /// The file of accounts from before the database.
     #[error("the accounts' file: {0}")]
-    Io(#[from] io::Error),
-    /// The file is not what plektaro wrote.
-    #[error("the accounts' file is broken: {0}")]
-    Broken(#[from] serde_json::Error),
+    Import(String),
 }
 
 /// Someone on this server.
@@ -118,169 +119,317 @@ pub struct Token {
     pub created: u64,
 }
 
-/// What is in the file.
-#[derive(Debug, Default, Serialize, Deserialize)]
+/// What `.plektaro/accounts.json` held, before the database.
+#[derive(Debug, Default, Deserialize)]
 struct Book {
     #[serde(default)]
     accounts: Vec<Account>,
-    /// The last id of a key or a token.
-    #[serde(default)]
-    last_id: u64,
 }
 
-/// The accounts of the server whose folder is `root`.
+/// The accounts of a server.
 #[derive(Debug, Clone)]
 pub struct Accounts {
-    file: PathBuf,
+    database: Database,
+}
+
+const KEYS: &str = "SELECT id, title, key, fingerprint, created FROM plektaro_ssh_keys WHERE handle = $1 ORDER BY id";
+const TOKENS: &str = "SELECT id, title, hash, created FROM plektaro_tokens WHERE handle = $1 ORDER BY id";
+
+fn account_of<R: Row>(row: &R) -> Result<Account, sqlx::Error>
+where
+    for<'r> &'r str: sqlx::ColumnIndex<R>,
+    for<'r> String: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> Option<String>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    let issuer: Option<String> = row.try_get("issuer")?;
+    let subject: Option<String> = row.try_get("subject")?;
+    Ok(Account {
+        handle: row.try_get("handle")?,
+        name: row.try_get("name")?,
+        login: issuer.zip(subject).map(|(issuer, subject)| Login { issuer, subject }),
+        keys: Vec::new(),
+        tokens: Vec::new(),
+    })
+}
+
+fn key_of<R: Row>(row: &R) -> Result<SshKey, sqlx::Error>
+where
+    for<'r> &'r str: sqlx::ColumnIndex<R>,
+    for<'r> String: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    Ok(SshKey {
+        id: row.try_get::<i64, _>("id")? as u64,
+        title: row.try_get("title")?,
+        key: row.try_get("key")?,
+        fingerprint: row.try_get("fingerprint")?,
+        created: row.try_get::<i64, _>("created")? as u64,
+    })
+}
+
+fn token_of<R: Row>(row: &R) -> Result<Token, sqlx::Error>
+where
+    for<'r> &'r str: sqlx::ColumnIndex<R>,
+    for<'r> String: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+{
+    Ok(Token {
+        id: row.try_get::<i64, _>("id")? as u64,
+        title: row.try_get("title")?,
+        hash: row.try_get("hash")?,
+        created: row.try_get::<i64, _>("created")? as u64,
+    })
 }
 
 impl Accounts {
-    /// The accounts kept in `root` (the server's folder of repositories).
-    pub fn open(root: &Path) -> Self {
-        Accounts { file: root.join(".plektaro").join("accounts.json") }
-    }
-
-    fn read_book(&self) -> Result<Book, AccountError> {
-        match std::fs::read(&self.file) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Book::default()),
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    /// Reads the book, changes it and writes it anew, under a lock that other processes respect too.
-    fn change<T>(&self, change: impl FnOnce(&mut Book) -> Result<T, AccountError>) -> Result<T, AccountError> {
-        let folder = self.file.parent().expect("a folder");
-        std::fs::create_dir_all(folder)?;
-        let lock = File::create(folder.join("accounts.lock"))?;
-        lock.lock()?;
-        let mut book = self.read_book()?;
-        let result = change(&mut book)?;
-        let next = folder.join("accounts.json.new");
-        let mut file = private_file(&next)?;
-        file.write_all(&serde_json::to_vec_pretty(&book)?)?;
-        file.sync_all()?;
-        std::fs::rename(&next, &self.file)?;
-        Ok(result)
-    }
-
-    /// Every account, ordered by handle.
-    pub fn list(&self) -> Result<Vec<Account>, AccountError> {
-        let mut accounts = self.read_book()?.accounts;
-        accounts.sort_by(|a, b| a.handle.cmp(&b.handle));
+    /// The accounts in `database`; imports `.plektaro/accounts.json` from the server's folder `data` into a database
+    /// without accounts.
+    pub async fn open(database: Database, data: &Path) -> Result<Self, AccountError> {
+        let accounts = Accounts { database };
+        accounts.import(data).await?;
         Ok(accounts)
     }
 
+    /// The accounts of the server with the folder `data`, in the database `url` names (see
+    /// [`crate::database_url`]) or in SQLite in the folder.
+    pub async fn connect(data: &Path, url: Option<&str>) -> Result<Self, AccountError> {
+        Accounts::open(Database::open(data, url).await?, data).await
+    }
+
+    /// The database they are kept in.
+    pub fn database(&self) -> &Database {
+        &self.database
+    }
+
+    async fn import(&self, data: &Path) -> Result<(), AccountError> {
+        let file = data.join(".plektaro").join("accounts.json");
+        let bytes = match std::fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(AccountError::Import(format!("{}: {error}", file.display()))),
+        };
+        let book: Book = serde_json::from_slice(&bytes).map_err(|e| AccountError::Import(e.to_string()))?;
+        with_pool!(&self.database, pool => {
+            let mut tx = pool.begin().await?;
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM plektaro_accounts").fetch_one(&mut *tx).await?;
+            if count > 0 {
+                return Err(AccountError::Import(format!(
+                    "{} is still there, but the database has accounts already – move it away",
+                    file.display()
+                )));
+            }
+            for account in &book.accounts {
+                let (issuer, subject) = account.login.clone().map(|l| (l.issuer, l.subject)).unzip();
+                sqlx::query("INSERT INTO plektaro_accounts (handle, name, issuer, subject, created) VALUES ($1, $2, $3, $4, $5)")
+                    .bind(&account.handle).bind(&account.name).bind(issuer).bind(subject).bind(now())
+                    .execute(&mut *tx).await?;
+                for key in &account.keys {
+                    sqlx::query("INSERT INTO plektaro_ssh_keys (handle, title, key, fingerprint, created) VALUES ($1, $2, $3, $4, $5)")
+                        .bind(&account.handle).bind(&key.title).bind(&key.key).bind(&key.fingerprint).bind(key.created as i64)
+                        .execute(&mut *tx).await?;
+                }
+                for token in &account.tokens {
+                    sqlx::query("INSERT INTO plektaro_tokens (handle, title, hash, created) VALUES ($1, $2, $3, $4)")
+                        .bind(&account.handle).bind(&token.title).bind(&token.hash).bind(token.created as i64)
+                        .execute(&mut *tx).await?;
+                }
+            }
+            tx.commit().await?;
+        });
+        let moved = file.with_extension("json.imported");
+        std::fs::rename(&file, &moved).map_err(|e| AccountError::Import(format!("{}: {e}", file.display())))?;
+        eprintln!(
+            "plektaro: imported {} accounts into the database; the file is now {}",
+            book.accounts.len(),
+            moved.display()
+        );
+        Ok(())
+    }
+
+    /// The account in `row`, with its keys and tokens.
+    async fn complete(&self, mut account: Account) -> Result<Account, AccountError> {
+        with_pool!(&self.database, pool => {
+            for row in sqlx::query(KEYS).bind(&account.handle).fetch_all(pool).await? {
+                account.keys.push(key_of(&row)?);
+            }
+            for row in sqlx::query(TOKENS).bind(&account.handle).fetch_all(pool).await? {
+                account.tokens.push(token_of(&row)?);
+            }
+        });
+        Ok(account)
+    }
+
+    /// The account with this handle, if there is one.
+    async fn find(&self, handle: &str) -> Result<Option<Account>, AccountError> {
+        let found = with_pool!(&self.database, pool => {
+            let row = sqlx::query("SELECT handle, name, issuer, subject FROM plektaro_accounts WHERE handle = $1").bind(handle).fetch_optional(pool).await?;
+            row.as_ref().map(account_of).transpose()?
+        });
+        match found {
+            Some(account) => Ok(Some(self.complete(account).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Every account, ordered by handle.
+    pub async fn list(&self) -> Result<Vec<Account>, AccountError> {
+        let accounts = with_pool!(&self.database, pool => {
+            let rows = sqlx::query("SELECT handle, name, issuer, subject FROM plektaro_accounts ORDER BY handle").fetch_all(pool).await?;
+            rows.iter().map(account_of).collect::<Result<Vec<_>, _>>()?
+        });
+        let mut complete = Vec::with_capacity(accounts.len());
+        for account in accounts {
+            complete.push(self.complete(account).await?);
+        }
+        Ok(complete)
+    }
+
     /// The account with this handle.
-    pub fn get(&self, handle: &str) -> Result<Account, AccountError> {
-        let book = self.read_book()?;
-        book.accounts.into_iter().find(|a| a.handle == handle).ok_or_else(|| AccountError::NoAccount(handle.into()))
+    pub async fn get(&self, handle: &str) -> Result<Account, AccountError> {
+        self.find(handle).await?.ok_or_else(|| AccountError::NoAccount(handle.into()))
     }
 
     /// The account of a login at an OpenID provider, if it has one.
-    pub fn by_login(&self, issuer: &str, subject: &str) -> Result<Option<Account>, AccountError> {
-        let book = self.read_book()?;
-        let found = |a: &&Account| a.login.as_ref().is_some_and(|l| l.issuer == issuer && l.subject == subject);
-        Ok(book.accounts.iter().find(found).cloned())
+    pub async fn by_login(&self, issuer: &str, subject: &str) -> Result<Option<Account>, AccountError> {
+        let handle: Option<String> = with_pool!(&self.database, pool => {
+            sqlx::query_scalar("SELECT handle FROM plektaro_accounts WHERE issuer = $1 AND subject = $2")
+                .bind(issuer).bind(subject).fetch_optional(pool).await?
+        });
+        match handle {
+            Some(handle) => self.find(&handle).await,
+            None => Ok(None),
+        }
     }
 
     /// Makes an account – for a login at an OpenID provider, or (`login` none) one that logs in with tokens and keys
     /// alone, made by the server's operator.
-    pub fn create(&self, handle: &str, name: Option<&str>, login: Option<Login>) -> Result<Account, AccountError> {
+    pub async fn create(
+        &self,
+        handle: &str,
+        name: Option<&str>,
+        login: Option<Login>,
+    ) -> Result<Account, AccountError> {
         let handle = self::name(handle)?;
-        self.change(|book| {
-            if book.accounts.iter().any(|a| a.handle == handle) {
-                return Err(AccountError::Taken(handle.clone()));
+        let (issuer, subject) = login.clone().map(|l| (l.issuer, l.subject)).unzip();
+        let inserted = with_pool!(&self.database, pool => {
+            sqlx::query("INSERT INTO plektaro_accounts (handle, name, issuer, subject, created) VALUES ($1, $2, $3, $4, $5)")
+                .bind(&handle).bind(name).bind(&issuer).bind(&subject).bind(now())
+                .execute(pool).await.map(|_| ())
+        });
+        match inserted {
+            Ok(_) => Ok(Account { handle, name: name.map(str::to_owned), login, keys: Vec::new(), tokens: Vec::new() }),
+            // The database keeps handles and logins unique; which of the two was taken:
+            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                if let Some(login) = &login
+                    && let Some(has) = self.by_login(&login.issuer, &login.subject).await?
+                {
+                    return Err(AccountError::HasAccount(has.handle));
+                }
+                Err(AccountError::Taken(handle))
             }
-            if let Some(login) = &login
-                && let Some(has) = book.accounts.iter().find(|a| a.login.as_ref() == Some(login))
-            {
-                return Err(AccountError::HasAccount(has.handle.clone()));
-            }
-            let account = Account {
-                handle: handle.clone(),
-                name: name.map(str::to_owned),
-                login,
-                keys: Vec::new(),
-                tokens: Vec::new(),
-            };
-            book.accounts.push(account.clone());
-            Ok(account)
-        })
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Adds an SSH public key (a line of `id_ed25519.pub`, say) to an account.
-    pub fn add_key(&self, handle: &str, title: &str, line: &str) -> Result<SshKey, AccountError> {
+    pub async fn add_key(&self, handle: &str, title: &str, line: &str) -> Result<SshKey, AccountError> {
         let title = checked_title(title)?;
         let (key, fingerprint) = parse_key(line)?;
-        self.change(|book| {
-            if book.accounts.iter().flat_map(|a| &a.keys).any(|k| k.fingerprint == fingerprint) {
-                return Err(AccountError::KeyTaken);
+        self.get(handle).await?;
+        let created = now();
+        let inserted = with_pool!(&self.database, pool => {
+            sqlx::query_scalar::<_, i64>(
+                "INSERT INTO plektaro_ssh_keys (handle, title, key, fingerprint, created) VALUES ($1, $2, $3, $4, $5)
+                 RETURNING id",
+            )
+            .bind(handle).bind(&title).bind(&key).bind(&fingerprint).bind(created)
+            .fetch_one(pool).await
+        });
+        match inserted {
+            Ok(id) => Ok(SshKey { id: id as u64, title, key, fingerprint, created: created as u64 }),
+            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => Err(AccountError::KeyTaken),
+            // The account went away meanwhile.
+            Err(sqlx::Error::Database(error)) if error.is_foreign_key_violation() => {
+                Err(AccountError::NoAccount(handle.into()))
             }
-            book.last_id += 1;
-            let id = book.last_id;
-            let account = find_mut(book, handle)?;
-            let key = SshKey { id, title, key, fingerprint, created: now() };
-            account.keys.push(key.clone());
-            Ok(key)
-        })
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Removes a key of an account.
-    pub fn remove_key(&self, handle: &str, id: u64) -> Result<SshKey, AccountError> {
-        self.change(|book| {
-            let keys = &mut find_mut(book, handle)?.keys;
-            let at = keys.iter().position(|k| k.id == id).ok_or(AccountError::NotFound("key", id))?;
-            Ok(keys.remove(at))
-        })
+    pub async fn remove_key(&self, handle: &str, id: u64) -> Result<SshKey, AccountError> {
+        self.get(handle).await?;
+        let row = with_pool!(&self.database, pool => {
+            let row = sqlx::query(
+                "DELETE FROM plektaro_ssh_keys WHERE handle = $1 AND id = $2 RETURNING id, title, key, fingerprint, created",
+            )
+            .bind(handle).bind(id as i64).fetch_optional(pool).await?;
+            row.as_ref().map(key_of).transpose()?
+        });
+        row.ok_or(AccountError::NotFound("key", id))
     }
 
     /// The account an SSH key belongs to: `kind` and `base64` as `sshd` gives them to `AuthorizedKeysCommand`
     /// (`%t %k`).
-    pub fn by_key(&self, kind: &str, base64: &str) -> Result<Option<(Account, SshKey)>, AccountError> {
+    pub async fn by_key(&self, kind: &str, base64: &str) -> Result<Option<(Account, SshKey)>, AccountError> {
         let Ok((_, fingerprint)) = parse_key(&format!("{kind} {base64}")) else { return Ok(None) };
-        for account in self.read_book()?.accounts {
-            if let Some(key) = account.keys.iter().find(|k| k.fingerprint == fingerprint).cloned() {
-                return Ok(Some((account, key)));
-            }
-        }
-        Ok(None)
+        let handle: Option<String> = with_pool!(&self.database, pool => {
+            sqlx::query_scalar("SELECT handle FROM plektaro_ssh_keys WHERE fingerprint = $1")
+                .bind(&fingerprint).fetch_optional(pool).await?
+        });
+        let Some(account) = (match handle {
+            Some(handle) => self.find(&handle).await?,
+            None => None,
+        }) else {
+            return Ok(None);
+        };
+        let key = account.keys.iter().find(|k| k.fingerprint == fingerprint).cloned();
+        Ok(key.map(|key| (account, key)))
     }
 
     /// Makes an access token for an account; the token is given once, as the second value, and never kept.
-    pub fn add_token(&self, handle: &str, title: &str) -> Result<(Token, String), AccountError> {
+    pub async fn add_token(&self, handle: &str, title: &str) -> Result<(Token, String), AccountError> {
         let title = checked_title(title)?;
         let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
+        getrandom::fill(&mut bytes).map_err(|error| AccountError::Import(error.to_string()))?;
         let secret = format!("{TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes));
         let hash = hash(&secret);
-        self.change(|book| {
-            book.last_id += 1;
-            let id = book.last_id;
-            let token = Token { id, title, hash, created: now() };
-            find_mut(book, handle)?.tokens.push(token.clone());
-            Ok((token, secret))
-        })
+        self.get(handle).await?;
+        let created = now();
+        let id = with_pool!(&self.database, pool => {
+            sqlx::query_scalar::<_, i64>(
+                "INSERT INTO plektaro_tokens (handle, title, hash, created) VALUES ($1, $2, $3, $4) RETURNING id",
+            )
+            .bind(handle).bind(&title).bind(&hash).bind(created)
+            .fetch_one(pool).await?
+        });
+        Ok((Token { id: id as u64, title, hash, created: created as u64 }, secret))
     }
 
     /// Removes a token of an account.
-    pub fn remove_token(&self, handle: &str, id: u64) -> Result<Token, AccountError> {
-        self.change(|book| {
-            let tokens = &mut find_mut(book, handle)?.tokens;
-            let at = tokens.iter().position(|t| t.id == id).ok_or(AccountError::NotFound("token", id))?;
-            Ok(tokens.remove(at))
-        })
+    pub async fn remove_token(&self, handle: &str, id: u64) -> Result<Token, AccountError> {
+        self.get(handle).await?;
+        let row = with_pool!(&self.database, pool => {
+            let row = sqlx::query("DELETE FROM plektaro_tokens WHERE handle = $1 AND id = $2 RETURNING id, title, hash, created")
+                .bind(handle).bind(id as i64).fetch_optional(pool).await?;
+            row.as_ref().map(token_of).transpose()?
+        });
+        row.ok_or(AccountError::NotFound("token", id))
     }
 
     /// The account a token belongs to, if it is one.
-    pub fn by_token(&self, secret: &str) -> Result<Option<Account>, AccountError> {
+    pub async fn by_token(&self, secret: &str) -> Result<Option<Account>, AccountError> {
         if !secret.starts_with(TOKEN_PREFIX) {
             return Ok(None);
         }
-        let hash = hash(secret);
-        // The hashes are compared whole; a hash tells nothing about the token, so a comparison that stops early does
-        // not either.
-        Ok(self.read_book()?.accounts.into_iter().find(|a| a.tokens.iter().any(|t| t.hash == hash)))
+        // Looked up by its hash: the hash tells nothing about the token, so neither does the time the lookup takes.
+        let handle: Option<String> = with_pool!(&self.database, pool => {
+            sqlx::query_scalar("SELECT handle FROM plektaro_tokens WHERE hash = $1").bind(hash(secret)).fetch_optional(pool).await?
+        });
+        match handle {
+            Some(handle) => self.find(&handle).await,
+            None => Ok(None),
+        }
     }
 }
 
@@ -300,10 +449,6 @@ pub fn may(who: Option<&str>, repo: &Repo, access: Access) -> bool {
         Access::Read => true,
         Access::Write => who == Some(repo.owner.as_str()),
     }
-}
-
-fn find_mut<'a>(book: &'a mut Book, handle: &str) -> Result<&'a mut Account, AccountError> {
-    book.accounts.iter_mut().find(|a| a.handle == handle).ok_or_else(|| AccountError::NoAccount(handle.into()))
 }
 
 fn checked_title(title: &str) -> Result<String, AccountError> {
@@ -340,20 +485,8 @@ fn hash(secret: &str) -> String {
     Sha256::digest(secret.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
-
-/// A new file only its owner may read.
-fn private_file(path: &Path) -> io::Result<File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
 #[cfg(test)]
@@ -363,7 +496,7 @@ mod tests {
     /// Ada's key from ssh-keygen -t ed25519.
     const ADA_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBoTW9Y3o4m+gq4CnwYyvT4Bc6Jp4gL0d3Gq1R0+9Cki ada@laptop";
 
-    fn folder(name: &str) -> PathBuf {
+    fn folder(name: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("plektaro-accounts-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         path
@@ -380,42 +513,98 @@ mod tests {
         assert!(parse_key("ssh-ed25519").is_err());
     }
 
-    #[test]
-    fn accounts_keys_and_tokens() {
-        let root = folder("book");
-        let accounts = Accounts::open(&root);
+    /// What every database must do with accounts.
+    async fn exercise(accounts: &Accounts) {
         let login = Login { issuer: "https://id.example.org".into(), subject: "s-1".into() };
-        let ada = accounts.create("ada", Some("Ada"), Some(login.clone())).unwrap();
-        assert!(matches!(accounts.create("ada", None, None), Err(AccountError::Taken(_))));
-        assert!(matches!(accounts.create("lin", None, Some(login.clone())), Err(AccountError::HasAccount(_))));
-        assert!(matches!(accounts.create("Lin", None, None), Err(AccountError::Handle(_))));
-        accounts.create("lin", None, None).unwrap();
-        assert_eq!(accounts.by_login(&login.issuer, &login.subject).unwrap(), Some(ada));
+        let ada = accounts.create("ada", Some("Ada"), Some(login.clone())).await.unwrap();
+        assert!(matches!(accounts.create("ada", None, None).await, Err(AccountError::Taken(_))));
+        assert!(matches!(accounts.create("lin", None, Some(login.clone())).await, Err(AccountError::HasAccount(_))));
+        assert!(matches!(accounts.create("Lin", None, None).await, Err(AccountError::Handle(_))));
+        accounts.create("lin", None, None).await.unwrap();
+        assert_eq!(accounts.by_login(&login.issuer, &login.subject).await.unwrap(), Some(ada));
+        assert!(matches!(accounts.get("kim").await, Err(AccountError::NoAccount(_))));
 
-        let key = accounts.add_key("ada", "laptop", ADA_KEY).unwrap();
-        assert!(matches!(accounts.add_key("lin", "same", ADA_KEY), Err(AccountError::KeyTaken)));
+        let key = accounts.add_key("ada", "laptop", ADA_KEY).await.unwrap();
+        assert!(matches!(accounts.add_key("lin", "same", ADA_KEY).await, Err(AccountError::KeyTaken)));
+        assert!(matches!(accounts.add_key("kim", "laptop", ADA_KEY).await, Err(AccountError::NoAccount(_))));
         let (kind, base64) = key.key.split_once(' ').unwrap();
-        assert_eq!(accounts.by_key(kind, base64).unwrap().unwrap().0.handle, "ada");
-        assert_eq!(accounts.by_key("ssh-ed25519", "AAAA").unwrap(), None);
+        assert_eq!(accounts.by_key(kind, base64).await.unwrap().unwrap().0.handle, "ada");
+        assert_eq!(accounts.by_key("ssh-ed25519", "AAAA").await.unwrap(), None);
 
-        let (token, secret) = accounts.add_token("ada", "git").unwrap();
-        assert!(
-            secret.starts_with(TOKEN_PREFIX) && !std::fs::read_to_string(&accounts.file).unwrap().contains(&secret)
-        );
-        assert_eq!(accounts.by_token(&secret).unwrap().unwrap().handle, "ada");
-        assert_eq!(accounts.by_token("plk_nothing").unwrap(), None);
-        accounts.remove_token("ada", token.id).unwrap();
-        assert_eq!(accounts.by_token(&secret).unwrap(), None);
-        accounts.remove_key("ada", key.id).unwrap();
-        assert_eq!(accounts.by_key(kind, base64).unwrap(), None);
-        assert!(matches!(accounts.remove_key("ada", key.id), Err(AccountError::NotFound(..))));
-        assert_eq!(accounts.list().unwrap().iter().map(|a| a.handle.as_str()).collect::<Vec<_>>(), ["ada", "lin"]);
+        let (token, secret) = accounts.add_token("ada", "git").await.unwrap();
+        assert!(secret.starts_with(TOKEN_PREFIX));
+        let found = accounts.by_token(&secret).await.unwrap().unwrap();
+        assert_eq!((found.handle.as_str(), found.keys.len(), found.tokens.len()), ("ada", 1, 1));
+        assert_eq!(accounts.by_token("plk_nothing").await.unwrap(), None);
+        accounts.remove_token("ada", token.id).await.unwrap();
+        assert_eq!(accounts.by_token(&secret).await.unwrap(), None);
+        assert!(matches!(accounts.remove_key("lin", key.id).await, Err(AccountError::NotFound(..))));
+        accounts.remove_key("ada", key.id).await.unwrap();
+        assert_eq!(accounts.by_key(kind, base64).await.unwrap(), None);
+        assert!(matches!(accounts.remove_key("ada", key.id).await, Err(AccountError::NotFound(..))));
+        let handles: Vec<String> = accounts.list().await.unwrap().into_iter().map(|a| a.handle).collect();
+        assert_eq!(handles, ["ada", "lin"]);
+    }
 
+    #[tokio::test]
+    async fn accounts_in_sqlite() {
+        let root = folder("sqlite");
+        let accounts = Accounts::connect(&root, None).await.unwrap();
+        exercise(&accounts).await;
+        let file = crate::database::database_file(&root);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&accounts.file).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         }
+        // Opened again, by another program or after a restart.
+        drop(accounts);
+        let accounts = Accounts::connect(&root, None).await.unwrap();
+        assert_eq!(accounts.list().await.unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Against a PostgreSQL database, if `PLEKTARO_TEST_DATABASE_URL` names one (CI does); otherwise skipped. It
+    /// empties the accounts' tables first.
+    #[tokio::test]
+    async fn accounts_in_postgres() {
+        let Ok(url) = std::env::var("PLEKTARO_TEST_DATABASE_URL") else {
+            eprintln!("skipped: PLEKTARO_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let root = folder("postgres");
+        let accounts = Accounts::connect(&root, Some(&url)).await.unwrap();
+        let Database::Postgres(pool) = accounts.database() else { panic!("not PostgreSQL") };
+        sqlx::query("DELETE FROM plektaro_accounts").execute(pool).await.unwrap();
+        exercise(&accounts).await;
+        // Its tables are made once.
+        Accounts::connect(&root, Some(&url)).await.unwrap();
+        assert!(!crate::database::database_file(&root).exists());
+    }
+
+    #[tokio::test]
+    async fn the_file_of_accounts_is_imported_once() {
+        let root = folder("import");
+        std::fs::create_dir_all(root.join(".plektaro")).unwrap();
+        let (_, fingerprint) = parse_key(ADA_KEY).unwrap();
+        let book = serde_json::json!({"accounts": [
+            {"handle": "ada", "name": "Ada", "login": {"issuer": "https://id.example.org", "subject": "s-1"},
+             "keys": [{"id": 1, "title": "laptop", "key": ADA_KEY.rsplit_once(' ').unwrap().0,
+                       "fingerprint": fingerprint, "created": 5}],
+             "tokens": [{"id": 2, "title": "git", "hash": hash("plk_old"), "created": 6}]},
+            {"handle": "lin"}
+        ], "last_id": 2});
+        std::fs::write(root.join(".plektaro/accounts.json"), book.to_string()).unwrap();
+        let accounts = Accounts::connect(&root, None).await.unwrap();
+        assert_eq!(accounts.by_token("plk_old").await.unwrap().unwrap().handle, "ada");
+        assert_eq!(accounts.get("ada").await.unwrap().keys[0].fingerprint, fingerprint);
+        assert_eq!(accounts.list().await.unwrap().len(), 2);
+        assert!(!root.join(".plektaro/accounts.json").exists());
+        assert!(root.join(".plektaro/accounts.json.imported").exists());
+        // A file that turns up again is not imported over accounts there are.
+        std::fs::copy(root.join(".plektaro/accounts.json.imported"), root.join(".plektaro/accounts.json")).unwrap();
+        assert!(matches!(Accounts::connect(&root, None).await, Err(AccountError::Import(_))));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

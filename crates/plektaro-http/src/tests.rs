@@ -138,12 +138,12 @@ async fn accounts_push_with_their_tokens_only_to_their_own() {
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let workspace = Workspace::open(folder.join("data")).unwrap();
-    let accounts = workspace.accounts().unwrap();
-    accounts.create("ada", Some("Ada"), None).unwrap();
-    accounts.create("lin", None, None).unwrap();
-    let ada = accounts.add_token("ada", "test").unwrap().1;
-    let lin = accounts.add_token("lin", "test").unwrap().1;
-    let router = router(workspace, Mode::Accounts { login: None });
+    let accounts = Accounts::connect(&folder.join("data"), None).await.unwrap();
+    accounts.create("ada", Some("Ada"), None).await.unwrap();
+    accounts.create("lin", None, None).await.unwrap();
+    let ada = accounts.add_token("ada", "test").await.unwrap().1;
+    let lin = accounts.add_token("lin", "test").await.unwrap().1;
+    let router = router(workspace, Mode::Accounts { accounts, login: None });
     let bearer = |token: &str| format!("Bearer {token}");
 
     let notes = Some(r#"{"owner":"ada","name":"notes"}"#);
@@ -346,8 +346,9 @@ async fn people_log_in_with_their_provider_and_choose_a_handle() {
         roles_claim: None,
         allow_private: true,
     };
-    let sessions = crate::sessions::open(&folder.join("data"), None).await.unwrap();
-    let mode = Mode::with_login(settings.clone(), sessions).unwrap();
+    let accounts = Accounts::connect(&folder.join("data"), None).await.unwrap();
+    let sessions = crate::sessions::open(accounts.database()).await.unwrap();
+    let mode = Mode::with_login(accounts, settings.clone(), sessions).unwrap();
     let router = router(Workspace::open(folder.join("data")).unwrap(), mode);
     let (_, _, body) = send(&router, json_request("GET", "/api/v1/server", None, None)).await;
     assert_eq!(body, r#"{"accounts":true,"login":"/auth/login","key":null}"#);
@@ -398,9 +399,10 @@ async fn people_log_in_with_their_provider_and_choose_a_handle() {
 
     // A restart: the session is in the server's database, and still holds.
     drop(router);
-    let sessions = crate::sessions::open(&folder.join("data"), None).await.unwrap();
-    let router =
-        crate::router(Workspace::open(folder.join("data")).unwrap(), Mode::with_login(settings, sessions).unwrap());
+    let accounts = Accounts::connect(&folder.join("data"), None).await.unwrap();
+    let sessions = crate::sessions::open(accounts.database()).await.unwrap();
+    let mode = Mode::with_login(accounts, settings, sessions).unwrap();
+    let router = crate::router(Workspace::open(folder.join("data")).unwrap(), mode);
     assert_eq!(
         send(&router, with_session("GET", "/api/v1/user", false, None)).await.2,
         r#"{"handle":"ada","name":"Ada"}"#
