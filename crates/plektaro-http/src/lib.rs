@@ -113,7 +113,7 @@ impl From<AppError> for ApiError {
             AppError::Git(GitError::Exists(..)) => StatusCode::CONFLICT,
             AppError::Git(GitError::Invalid(_)) => StatusCode::BAD_REQUEST,
             AppError::NoRepositories => StatusCode::SERVICE_UNAVAILABLE,
-            AppError::Git(GitError::Git(_) | GitError::OldGit(_) | GitError::Io(_)) => {
+            AppError::Git(GitError::Git(_) | GitError::OldGit(_) | GitError::Io(_)) | AppError::Work(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         };

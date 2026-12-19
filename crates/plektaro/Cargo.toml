@@ -15,6 +15,7 @@ clap.workspace = true
 plektaro-http.workspace = true
 plektaro-service.workspace = true
 plektaro-tui.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 
 [lints]

@@ -2,16 +2,24 @@
 //! The workspace of plektaro: every command and query. The terminal interface, the API and the command line work
 //! through it only – never with the store, the repositories or the domain on their own.
 
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use plektaro_core::{DomainError, Item, NameError, Repo, title};
 use plektaro_git::Repositories;
 pub use plektaro_git::{GitError, Service};
-pub use plektaro_sdk::verify::{Answer, Outcome};
-use plektaro_sdk::{
-    log::{WorkLog, id_of_path},
-    verify::Verifier,
+#[cfg(test)]
+use plektaro_sdk::log::WorkLog;
+pub use plektaro_sdk::{
+    events::Payload,
+    log::Device,
+    rules::RuleSet,
+    verify::{Answer, Outcome},
 };
+pub use work::{LocalWork, RefChange, default_key_file, load_device, new_device, pre_receive};
+
+mod work;
 use plektaro_store::{Store, StoreError};
 use tokio::{io::AsyncRead, process::ChildStdout};
 
@@ -33,6 +41,9 @@ pub enum AppError {
     /// Not the id of an event, `sha256:` and 64 hexadecimal digits.
     #[error("not an event id: {0:?}")]
     Id(String),
+    /// A work's log could not be read or written.
+    #[error("{0}")]
+    Work(String),
     /// This workspace keeps no repositories.
     #[error("this workspace has no folder for repositories")]
     NoRepositories,
@@ -54,6 +65,13 @@ impl Workspace {
     /// A workspace whose repositories live in `folder`, which is made if it is missing.
     pub fn open(folder: impl Into<PathBuf>) -> Result<Self, AppError> {
         let repositories = Repositories::open(folder)?;
+        Ok(Workspace { store: Store::new(), git: Some(Git { repositories }) })
+    }
+
+    /// A workspace whose repositories live in `folder` and whose every push is checked by `program`
+    /// (`<program> hook pre-receive`) against the work's rules.
+    pub fn open_enforcing(folder: impl Into<PathBuf>, program: impl Into<PathBuf>) -> Result<Self, AppError> {
+        let repositories = Repositories::open(folder)?.with_hook(program)?;
         Ok(Workspace { store: Store::new(), git: Some(Git { repositories }) })
     }
 
@@ -121,79 +139,6 @@ impl Git {
         gzip: bool,
     ) -> Result<ChildStdout, AppError> {
         Ok(self.repositories.serve(&Repo::new(owner, name)?, service, protocol, request, gzip).await?)
-    }
-}
-
-/// The log of a work in a Git repository on this device (`refs/plektaro/log`), replayed against its rules – what
-/// `plk verify` answers from.
-#[derive(Debug)]
-pub struct LocalWork {
-    repo: PathBuf,
-    verifier: Verifier,
-    /// Files of the log that are not records, or not the record their name says.
-    unreadable: Vec<String>,
-    /// Files a commit of the log changed or removed.
-    rewritten: Vec<String>,
-}
-
-impl LocalWork {
-    /// Reads the log of the repository at `repo` (a work tree or a bare repository).
-    pub fn open(repo: impl Into<PathBuf>) -> Result<Self, AppError> {
-        let repo = repo.into();
-        let mut log = WorkLog::new();
-        let mut unreadable = Vec::new();
-        for (path, content) in plektaro_git::log::log_files(&repo)? {
-            match (id_of_path(&path), log.insert(&content)) {
-                (Some(expected), Ok((id, _))) if expected == id => {}
-                (_, Err(error)) => unreadable.push(format!("{path}: {error}")),
-                (_, Ok(_)) => unreadable.push(format!("{path}: not where the record's id puts it")),
-            }
-        }
-        let rewritten = plektaro_git::log::log_rewrites(&repo)?;
-        Ok(LocalWork { verifier: Verifier::new(&log), repo, unreadable, rewritten })
-    }
-
-    /// The work's id and name, if the log has its genesis.
-    pub fn work(&self) -> Option<(String, String)> {
-        self.verifier.work().map(|(id, name)| (id.to_string(), name.to_owned()))
-    }
-
-    /// What the verifier does not check yet.
-    pub fn unchecked(&self) -> &'static [&'static str] {
-        self.verifier.unchecked()
-    }
-
-    /// `plk verify log`.
-    pub fn verify_log(&self) -> Answer {
-        let mut answer = self.verifier.log();
-        let broken: Vec<String> = self
-            .unreadable
-            .iter()
-            .cloned()
-            .chain(self.rewritten.iter().map(|path| format!("{path}: changed or removed by a commit of the log")))
-            .collect();
-        if !broken.is_empty() {
-            answer.outcome = Outcome::Invalid;
-            answer.reasons.splice(0..0, broken);
-        }
-        answer
-    }
-
-    /// `plk verify ref <ref>`, against where the ref stands in the repository.
-    pub fn verify_ref(&self, reference: &str) -> Result<Answer, AppError> {
-        let current = plektaro_git::log::ref_value(&self.repo, reference)?;
-        Ok(self.verifier.reference(reference, current.as_deref()))
-    }
-
-    /// `plk verify deploy --request <id>`, at `now_ms` – milliseconds since 1970-01-01 UTC.
-    pub fn verify_deploy(&self, request: &str, now_ms: u64) -> Result<Answer, AppError> {
-        let id = request.parse().map_err(|_| AppError::Id(request.to_owned()))?;
-        Ok(self.verifier.deploy(&id, now_ms))
-    }
-
-    /// Where the repository is.
-    pub fn repo(&self) -> &Path {
-        &self.repo
     }
 }
 

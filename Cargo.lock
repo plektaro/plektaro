@@ -1641,6 +1641,7 @@ dependencies = [
  "plektaro-http",
  "plektaro-service",
  "plektaro-tui",
+ "serde_json",
  "tokio",
 ]
 

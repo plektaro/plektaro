@@ -90,6 +90,8 @@ impl Service {
 #[derive(Debug, Clone)]
 pub struct Repositories {
     root: PathBuf,
+    /// The program every push is checked by: `<program> hook pre-receive` (RFC 0001, 11).
+    hook: Option<PathBuf>,
 }
 
 impl Repositories {
@@ -105,7 +107,36 @@ impl Repositories {
         }
         let root = root.into();
         std::fs::create_dir_all(&root)?;
-        Ok(Repositories { root })
+        Ok(Repositories { root, hook: None })
+    }
+
+    /// Lets `program` check every push – `<program> hook pre-receive`, run by git in the repository with the pushed
+    /// objects in quarantine – and writes the hook into every repository there is.
+    pub fn with_hook(mut self, program: impl Into<PathBuf>) -> Result<Self, GitError> {
+        self.hook = Some(program.into());
+        for repo in self.list()? {
+            self.install_hook(&self.path(&repo))?;
+        }
+        Ok(self)
+    }
+
+    fn install_hook(&self, path: &Path) -> Result<(), GitError> {
+        let Some(program) = &self.hook else { return Ok(()) };
+        let program = program.to_str().ok_or(GitError::Invalid("the program's path is not UTF-8"))?;
+        let quoted = format!("'{}'", program.replace('\'', "'\\''"));
+        let script = format!(
+            "#!/bin/sh\n# Written by plektaro: every push is checked against the work's rules (RFC 0001).\nexec {quoted} hook pre-receive\n"
+        );
+        let hooks = path.join("hooks");
+        std::fs::create_dir_all(&hooks)?;
+        let file = hooks.join("pre-receive");
+        std::fs::write(&file, script)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
     }
 
     /// Where a repository is on disk.
@@ -131,7 +162,7 @@ impl Repositories {
             let _ = std::fs::remove_dir(&path);
             return Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
         }
-        Ok(())
+        self.install_hook(&path)
     }
 
     /// Every repository, ordered by owner and name. Folders that are not repositories of plektaro are left out.

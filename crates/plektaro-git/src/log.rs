@@ -53,11 +53,17 @@ pub fn log_head(repo: &Path) -> Result<Option<String>, GitError> {
 
 /// Every file of the log at its head: path and content. Empty without the ref.
 pub fn log_files(repo: &Path) -> Result<Vec<(String, Vec<u8>)>, GitError> {
-    if log_head(repo)?.is_none() {
-        return Ok(Vec::new());
+    match log_head(repo)? {
+        Some(head) => log_files_at(repo, &head),
+        None => Ok(Vec::new()),
     }
+}
+
+/// Every file of the log at a commit of it – such as one a push brings, before the ref moves.
+pub fn log_files_at(repo: &Path, commit: &str) -> Result<Vec<(String, Vec<u8>)>, GitError> {
+    let commit = object_id(commit)?;
     let mut list = git(repo);
-    list.args(["ls-tree", "-r", "-z", "--format=%(objecttype) %(objectname) %(path)", LOG_REF]);
+    list.args(["ls-tree", "-r", "-z", "--format=%(objecttype) %(objectname) %(path)", commit]);
     let list = run(list, None)?;
     let mut entries = Vec::new();
     for entry in list.split(|b| *b == 0).filter(|e| !e.is_empty()) {
@@ -92,11 +98,20 @@ pub fn log_files(repo: &Path) -> Result<Vec<(String, Vec<u8>)>, GitError> {
 /// The paths that a commit of the log changed, removed or renamed – each against every parent, so a merge that drops
 /// a file of either side is caught. Empty if the log only ever added files.
 pub fn log_rewrites(repo: &Path) -> Result<Vec<String>, GitError> {
-    if log_head(repo)?.is_none() {
-        return Ok(Vec::new());
+    match log_head(repo)? {
+        Some(head) => log_rewrites_since(repo, &head, None),
+        None => Ok(Vec::new()),
     }
+}
+
+/// The paths that the commits of the log up to `tip`, but not those up to `since`, changed or removed.
+pub fn log_rewrites_since(repo: &Path, tip: &str, since: Option<&str>) -> Result<Vec<String>, GitError> {
     let mut command = git(repo);
-    command.args(["log", "-m", "--no-renames", "--format=", "--name-only", "--diff-filter=DMT", LOG_REF, "--"]);
+    command.args(["log", "-m", "--no-renames", "--format=", "--name-only", "--diff-filter=DMT", object_id(tip)?]);
+    if let Some(since) = since {
+        command.arg(format!("^{}", object_id(since)?));
+    }
+    command.arg("--");
     let output = run(command, None)?;
     let mut paths: Vec<String> =
         String::from_utf8_lossy(&output).lines().filter(|l| !l.is_empty()).map(str::to_owned).collect();
@@ -207,5 +222,28 @@ pub fn ref_value(repo: &Path, reference: &str) -> Result<Option<String>, GitErro
         Some(0) => Ok(Some(format!("git:{}", String::from_utf8_lossy(&output.stdout).trim()))),
         Some(1) => Ok(None),
         _ => Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned())),
+    }
+}
+
+/// Whether `ancestor` is `descendant` or one of its ancestors – whether a move from one to the other is a
+/// fast-forward.
+pub fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Result<bool, GitError> {
+    let mut command = git(repo);
+    command.args(["merge-base", "--is-ancestor", object_id(ancestor)?, object_id(descendant)?]);
+    let output = command.output()?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned())),
+    }
+}
+
+/// An object id as git writes it: 40 or 64 lower-case hexadecimal digits – nothing that could be taken for an option.
+fn object_id(text: &str) -> Result<&str, GitError> {
+    match (text.len() == 64 || text.len() == 40)
+        && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        true => Ok(text),
+        false => Err(GitError::Invalid("not an object id")),
     }
 }
