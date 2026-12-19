@@ -26,9 +26,12 @@ anyhow = "=1.0.104"
 aws-lc-rs = "=1.19.0"
 axum = "=0.8.9"
 base64 = "=0.22.1"
+bytes = "=1.12.1"
 clap = { version = "=4.6.7", features = ["derive", "env"] }
 flate2 = "=1.1.11"
+futures-util = "=0.3.34"
 getrandom = "=0.4.3"
+http = "=1.5.0"
 http-body-util = "=0.1.5"
 # kernoid's signed events, checkpoints and heads (kernoid RFC 0013) are not released yet: its main at that commit
 # until a release of kernoid on crates.io.
@@ -39,6 +42,7 @@ kernoid-base = { git = "https://github.com/kernoid/kernoid", rev = "9f6fe29893fc
 kernoid-crypt = { git = "https://github.com/kernoid/kernoid", rev = "9f6fe29893fcb0838a182d67a29916bd9f918334" }
 kernoid-log = { git = "https://github.com/kernoid/kernoid", rev = "9f6fe29893fcb0838a182d67a29916bd9f918334" }
 ratatui = "=0.30.2"
+object_store = { version = "=0.14.2", default-features = false, features = ["aws", "fs"] }
 rust-embed = { version = "=8.13.0", features = ["mime-guess"] }
 # serde: an exception to the 14 days, allowed by the maintainer on 2026-12-19 – 1.0.229 is yanked and kernoid needs
 # at least it; 1.0.230 (2026-12-08) is old enough from 2026-12-22.

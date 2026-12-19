@@ -192,6 +192,8 @@ struct Shared {
     /// The accounts, unless the server is open.
     accounts: Option<Accounts>,
     login: Option<Login>,
+    /// Git LFS, if the server has it.
+    lfs: Option<plektaro_service::Lfs>,
 }
 
 /// Who sent a request.
@@ -790,6 +792,11 @@ async fn web_app(uri: axum::http::Uri) -> Response {
 
 /// The router: the API under `/api/v1`, Git's smart HTTP protocol, the login at `/auth/…`, and the web app around it.
 pub fn router(workspace: Workspace, mode: Mode) -> Router {
+    router_with(workspace, mode, None)
+}
+
+/// The routes of a server with Git LFS (`lfs`), if it has it.
+pub fn router_with(workspace: Workspace, mode: Mode, lfs: Option<plektaro_service::Lfs>) -> Router {
     let api = Router::new()
         .route("/openapi.json", get(openapi_json))
         .route("/server", get(server))
@@ -805,12 +812,19 @@ pub fn router(workspace: Workspace, mode: Mode) -> Router {
     let git = Router::new()
         .route("/{owner}/{name}/info/refs", get(info_refs))
         .route("/{owner}/{name}/git-upload-pack", post(upload_pack))
-        .route("/{owner}/{name}/git-receive-pack", post(receive_pack));
+        .route("/{owner}/{name}/git-receive-pack", post(receive_pack))
+        .route("/{owner}/{name}/info/lfs/objects/batch", post(lfs::batch))
+        .route("/{owner}/{name}/info/lfs/locks/verify", post(lfs::verify_locks))
+        // Objects of any size stream through; Git LFS checks them as they are kept.
+        .route(
+            "/{owner}/{name}/info/lfs/objects/{oid}",
+            get(lfs::download).put(lfs::upload).layer(axum::extract::DefaultBodyLimit::disable()),
+        );
     let (accounts, login) = match mode {
         Mode::Open => (None, None),
         Mode::Accounts { accounts, login } => (Some(accounts), login),
     };
-    let shared = Shared { git: workspace.git().ok(), accounts, login, workspace: Arc::new(Mutex::new(workspace)) };
+    let shared = Shared { git: workspace.git().ok(), accounts, login, lfs, workspace: Arc::new(Mutex::new(workspace)) };
     let logging_in = match shared.login.clone() {
         Some(login) => Login::routes::<Login>().with_state(login),
         None => Router::new(),
@@ -823,6 +837,7 @@ pub fn router(workspace: Workspace, mode: Mode) -> Router {
 pub async fn serve(
     workspace: Workspace,
     mode: Mode,
+    lfs: Option<plektaro_service::Lfs>,
     host: IpAddr,
     port: u16,
     ready: impl FnOnce(SocketAddr),
@@ -832,13 +847,14 @@ pub async fn serve(
     }
     let listener = tokio::net::TcpListener::bind(SocketAddr::from((host, port))).await?;
     ready(listener.local_addr()?);
-    axum::serve(listener, router(workspace, mode))
+    axum::serve(listener, router_with(workspace, mode, lfs))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })
         .await
 }
 
+mod lfs;
 pub mod sessions;
 #[cfg(test)]
 mod tests;

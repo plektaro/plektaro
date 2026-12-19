@@ -66,6 +66,14 @@ enum Command {
         oidc_allow_private: bool,
         #[command(flatten)]
         database: DatabaseArg,
+        /// Where large files (Git LFS) are kept: s3://bucket/prefix, with AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
+        /// AWS_REGION and AWS_ENDPOINT (for stores other than Amazon's) in the environment; without it, the folder's
+        /// .plektaro/blobs.
+        #[arg(long, env = "PLEKTARO_BLOBS")]
+        blobs: Option<String>,
+        /// The largest object of Git LFS the server takes, in bytes; without it, any.
+        #[arg(long)]
+        max_blob_size: Option<u64>,
     },
     /// The accounts of a server, for its operator – who works on the server's folder directly.
     Account {
@@ -313,6 +321,8 @@ fn main() -> anyhow::Result<()> {
             oidc_client_secret_file,
             oidc_allow_private,
             database,
+            blobs,
+            max_blob_size,
         } => {
             let runtime = tokio::runtime::Runtime::new()?;
             let _inside = runtime.enter();
@@ -320,13 +330,14 @@ fn main() -> anyhow::Result<()> {
                 true => Workspace::open(&data)?,
                 false => Workspace::open_enforcing(&data, std::env::current_exe()?)?,
             };
-            let accounts = || runtime.block_on(database.accounts(&data));
+            let accounts = runtime.block_on(database.accounts(&data))?;
+            let blobs = plektaro_service::Blobs::open(&data, blobs.as_deref())?.with_max_size(max_blob_size);
+            let lfs = plektaro_service::Lfs::new(blobs, accounts.database().clone());
             let mode = match (open, oidc_issuer) {
                 (true, Some(_)) => anyhow::bail!("an open server has no login"),
                 (true, None) => Mode::Open,
-                (false, None) => Mode::Accounts { accounts: accounts()?, login: None },
+                (false, None) => Mode::Accounts { accounts, login: None },
                 (false, Some(issuer)) => {
-                    let accounts = accounts()?;
                     let public = public_url.context("--public-url")?;
                     let client_secret = match oidc_client_secret_file {
                         Some(file) => Some(std::fs::read_to_string(&file)?.trim().to_owned()),
@@ -355,7 +366,7 @@ fn main() -> anyhow::Result<()> {
                 eprintln!("plektaro: plain HTTP – put a proxy with TLS in front of it");
             }
             let ready = |address: std::net::SocketAddr| println!("plektaro at http://{address} – Ctrl-C ends");
-            runtime.block_on(plektaro_http::serve(workspace, mode, host, port, ready))?;
+            runtime.block_on(plektaro_http::serve(workspace, mode, Some(lfs), host, port, ready))?;
         }
         Command::Account { data, database, what } => {
             let runtime = tokio::runtime::Runtime::new()?;

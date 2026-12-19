@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Git LFS's API for a repository (<https://github.com/git-lfs/git-lfs/blob/main/docs/api/batch.md>): the batch at
+//! `/<owner>/<name>.git/info/lfs/objects/batch`, and the objects at `…/info/lfs/objects/<oid>` – pushed through the
+//! server, which checks each as it keeps it, and fetched from it or, from S3, directly with a signed URL. Who may push
+//! and fetch is who may push and fetch the repository. Of the locking API only what a push asks: there are no locks.
+//! OPEN: locks, transfers that send parts of an object to S3 directly, Git LFS over SSH (`git-lfs-authenticate`).
+
+use std::{collections::BTreeMap, time::Duration};
+
+use axum::{
+    Json,
+    body::Body,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use futures_util::TryStreamExt;
+use plektaro_core::Repo;
+use plektaro_service::{Access, BlobError, LfsError, Service, valid_oid};
+use serde::{Deserialize, Serialize};
+
+use crate::{Shared, git_allowed, repo_name};
+
+const MEDIA_TYPE: &str = "application/vnd.git-lfs+json";
+/// How long the links of a batch hold.
+const LINKS_HOLD: Duration = Duration::from_secs(3600);
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct BatchRequest {
+    operation: String,
+    #[serde(default)]
+    transfers: Vec<String>,
+    objects: Vec<Pointer>,
+    #[serde(default)]
+    hash_algo: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct Pointer {
+    oid: String,
+    size: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct BatchResponse {
+    transfer: &'static str,
+    objects: Vec<ObjectAnswer>,
+    hash_algo: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct ObjectAnswer {
+    oid: String,
+    size: u64,
+    authenticated: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    actions: BTreeMap<&'static str, Action>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<ObjectError>,
+}
+
+#[derive(Debug, Serialize)]
+struct Action {
+    href: String,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    header: BTreeMap<&'static str, String>,
+    expires_in: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct ObjectError {
+    code: u16,
+    message: String,
+}
+
+/// An answer of Git LFS's API that is not a batch: `{"message": …}`.
+fn refusal(status: StatusCode, message: &str) -> Response {
+    (status, [(header::CONTENT_TYPE, MEDIA_TYPE)], Json(serde_json::json!({ "message": message }))).into_response()
+}
+
+/// Git's refusal (plain text) as Git LFS's (JSON), keeping its status and headers – a request for credentials too.
+async fn as_lfs(response: Response) -> Response {
+    let (mut parts, body) = response.into_parts();
+    let text = axum::body::to_bytes(body, 4096).await.unwrap_or_default();
+    let message = String::from_utf8_lossy(&text).trim().to_owned();
+    parts.headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static(MEDIA_TYPE));
+    Response::from_parts(parts, Body::from(serde_json::json!({ "message": message }).to_string()))
+}
+
+/// The repository, if the caller may do `access` with it and the server has it and Git LFS.
+#[allow(clippy::result_large_err, reason = "the refusal is the response, sent once")]
+async fn allowed(
+    shared: &Shared,
+    headers: &HeaderMap,
+    owner: &str,
+    name: &str,
+    access: Access,
+) -> Result<(Repo, plektaro_service::Lfs), Response> {
+    let service = match access {
+        Access::Read => Service::UploadPack,
+        Access::Write => Service::ReceivePack,
+    };
+    if let Err(refusal) = git_allowed(shared, headers, owner, name, service).await {
+        return Err(as_lfs(refusal).await);
+    }
+    let Some(lfs) = shared.lfs.clone() else {
+        return Err(refusal(StatusCode::NOT_FOUND, "this server has no Git LFS"));
+    };
+    let repo = Repo::new(owner, repo_name(name)).map_err(|_| refusal(StatusCode::NOT_FOUND, "no such repository"))?;
+    let exists = match shared.git() {
+        Ok(git) => git.repos().map(|repos| repos.contains(&repo)).unwrap_or(false),
+        Err(_) => false,
+    };
+    if !exists {
+        return Err(refusal(StatusCode::NOT_FOUND, "no such repository"));
+    }
+    Ok((repo, lfs))
+}
+
+/// Where the client reached this server: its host, and the scheme a proxy in front of it names.
+fn base(headers: &HeaderMap) -> Option<String> {
+    let host = headers.get(header::HOST)?.to_str().ok()?;
+    let scheme = match headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()) {
+        Some("https") => "https",
+        _ => "http",
+    };
+    Some(format!("{scheme}://{host}"))
+}
+
+/// `POST /<owner>/<name>.git/info/lfs/objects/batch`.
+pub(crate) async fn batch(
+    State(shared): State<Shared>,
+    Path((owner, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    // Only Git LFS sends this type; a web page cannot without asking first (CORS).
+    let media = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    if !media.starts_with(MEDIA_TYPE) {
+        return refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, &format!("expected {MEDIA_TYPE}"));
+    }
+    let request: BatchRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => return refusal(StatusCode::UNPROCESSABLE_ENTITY, &format!("not a batch: {error}")),
+    };
+    if !request.transfers.is_empty() && !request.transfers.iter().any(|t| t == "basic") {
+        return refusal(StatusCode::UNPROCESSABLE_ENTITY, "only the basic transfer");
+    }
+    if request.hash_algo.as_deref().is_some_and(|algo| algo != "sha256") {
+        return refusal(StatusCode::CONFLICT, "only sha256");
+    }
+    let access = match request.operation.as_str() {
+        "download" => Access::Read,
+        "upload" => Access::Write,
+        _ => return refusal(StatusCode::UNPROCESSABLE_ENTITY, "the operation is download or upload"),
+    };
+    let (repo, lfs) = match allowed(&shared, &headers, &owner, &name, access).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let Some(base) = base(&headers) else { return refusal(StatusCode::BAD_REQUEST, "no Host") };
+    let object_url = |oid: &str| format!("{base}/{owner}/{}.git/info/lfs/objects/{oid}", repo.name);
+    // The links to this server carry the credentials the batch came with.
+    let mut credentials = BTreeMap::new();
+    if let Some(value) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        credentials.insert("Authorization", value.to_owned());
+    }
+    let mut objects = Vec::with_capacity(request.objects.len());
+    for Pointer { oid, size } in request.objects {
+        let mut answer =
+            ObjectAnswer { oid: oid.clone(), size, authenticated: true, actions: BTreeMap::new(), error: None };
+        let fail = |code: u16, message: String| Some(ObjectError { code, message });
+        if !valid_oid(&oid) {
+            answer.error = fail(422, "not a SHA-256".into());
+            objects.push(answer);
+            continue;
+        }
+        let held = match lfs.size(&repo, &oid).await {
+            Ok(held) => held,
+            Err(error) => {
+                eprintln!("plektaro: {error}");
+                answer.error = fail(500, "the server's database failed".into());
+                objects.push(answer);
+                continue;
+            }
+        };
+        match (access, held) {
+            (Access::Read, None) => answer.error = fail(404, "no such object in this repository".into()),
+            (Access::Read, Some(held)) if held != size => answer.error = fail(422, format!("its size is {held}")),
+            (Access::Read, Some(_)) => {
+                let action = match lfs.blobs().download_url(&oid, LINKS_HOLD).await {
+                    // From S3 directly.
+                    Ok(Some(href)) => Action { href, header: BTreeMap::new(), expires_in: LINKS_HOLD.as_secs() },
+                    Ok(None) => {
+                        Action { href: object_url(&oid), header: credentials.clone(), expires_in: LINKS_HOLD.as_secs() }
+                    }
+                    Err(error) => {
+                        eprintln!("plektaro: {error}");
+                        answer.error = fail(500, "the store of large files failed".into());
+                        objects.push(answer);
+                        continue;
+                    }
+                };
+                answer.actions.insert("download", action);
+            }
+            // The repository has it already: nothing to send.
+            (Access::Write, Some(_)) => {}
+            (Access::Write, None) => {
+                let action =
+                    Action { href: object_url(&oid), header: credentials.clone(), expires_in: LINKS_HOLD.as_secs() };
+                answer.actions.insert("upload", action);
+            }
+        }
+        objects.push(answer);
+    }
+    let response = BatchResponse { transfer: "basic", objects, hash_algo: "sha256" };
+    ([(header::CONTENT_TYPE, MEDIA_TYPE)], Json(response)).into_response()
+}
+
+/// `PUT /<owner>/<name>.git/info/lfs/objects/<oid>`: an object, checked as it is kept.
+pub(crate) async fn upload(
+    State(shared): State<Shared>,
+    Path((owner, name, oid)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let (repo, lfs) = match allowed(&shared, &headers, &owner, &name, Access::Write).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let Some(size) = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok()) else {
+        return refusal(StatusCode::LENGTH_REQUIRED, "send the object's length");
+    };
+    let stream = body.into_data_stream().map_err(|error| error.to_string());
+    match lfs.put(&repo, &oid, size, stream).await {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(LfsError::Blob(BlobError::Id(_) | BlobError::Mismatch(_)) | LfsError::Blob(BlobError::NotFound)) => {
+            refusal(StatusCode::UNPROCESSABLE_ENTITY, "the object is not what it claims to be")
+        }
+        Err(LfsError::Blob(BlobError::TooLarge(max))) => {
+            refusal(StatusCode::PAYLOAD_TOO_LARGE, &format!("this server takes objects of up to {max} bytes"))
+        }
+        Err(error) => {
+            eprintln!("plektaro: {error}");
+            refusal(StatusCode::INTERNAL_SERVER_ERROR, "the store of large files failed")
+        }
+    }
+}
+
+/// `GET /<owner>/<name>.git/info/lfs/objects/<oid>`: an object of the repository.
+pub(crate) async fn download(
+    State(shared): State<Shared>,
+    Path((owner, name, oid)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let (repo, lfs) = match allowed(&shared, &headers, &owner, &name, Access::Read).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    match lfs.size(&repo, &oid).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return refusal(StatusCode::NOT_FOUND, "no such object in this repository"),
+        Err(error) => {
+            eprintln!("plektaro: {error}");
+            return refusal(StatusCode::INTERNAL_SERVER_ERROR, "the server's database failed");
+        }
+    }
+    match lfs.blobs().get(&oid).await {
+        Ok((size, stream)) => (
+            [(header::CONTENT_TYPE, "application/octet-stream".to_owned()), (header::CONTENT_LENGTH, size.to_string())],
+            Body::from_stream(stream),
+        )
+            .into_response(),
+        Err(BlobError::NotFound) => refusal(StatusCode::NOT_FOUND, "the object is missing from the store"),
+        Err(error) => {
+            eprintln!("plektaro: {error}");
+            refusal(StatusCode::INTERNAL_SERVER_ERROR, "the store of large files failed")
+        }
+    }
+}
+
+/// `POST /<owner>/<name>.git/info/lfs/locks/verify`, which git-lfs asks before it pushes: there are no locks (OPEN).
+pub(crate) async fn verify_locks(
+    State(shared): State<Shared>,
+    Path((owner, name)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = allowed(&shared, &headers, &owner, &name, Access::Write).await {
+        return response;
+    }
+    ([(header::CONTENT_TYPE, MEDIA_TYPE)], Json(serde_json::json!({ "ours": [], "theirs": [] }))).into_response()
+}

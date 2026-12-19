@@ -24,16 +24,37 @@ It speaks plain HTTP: put a proxy with TLS in front of a server that others reac
 - **In production** – the accounts and sessions in PostgreSQL: `--database postgres://…`, or better
   `PLEKTARO_DATABASE_URL`, which keeps the password out of the process list; `plektaro account` and `plektaro ssh`
   take the same. plektaro makes its tables itself (`plektaro_*`, and kernoid-auth's `kernoid_auth_sessions`), so
-  its role needs the right to create tables. **OPEN:** repositories and large files in object storage (S3), several
-  instances behind a load balancer, a Kubernetes setup.
+  its role needs the right to create tables. Large files in S3 (see [Git LFS](#large-files-git-lfs)). **OPEN:**
+  several instances behind a load balancer, a Kubernetes setup.
 
 A server that kept its accounts in `.plektaro/accounts.json` (before plektaro had a database) has them imported the
 first time it opens an empty database; the file is then renamed `accounts.json.imported`.
 
-**OPEN:** hosting large files, such as AI models and data sets, next to Git (Git LFS or something of plektaro's own).
 
 Every push is checked against the rules of its work (`refs/plektaro/log`, see [Rules and approvals](rules.md))
 by a `pre-receive` hook that `serve` writes into every repository; `--no-rules` turns that off.
+
+## Large files: Git LFS
+
+Every repository takes large files through [Git LFS](https://git-lfs.com): `git lfs track "*.bin"`, commit and push
+as usual – with the same access token as for git. The server checks every object as it keeps it (its size and its
+SHA-256) and keeps nothing that is not what it claims; an object is kept once, however many repositories hold it, and
+fetched only from a repository it was pushed to.
+
+The objects are kept in the server's folder (`.plektaro/blobs`), or in S3 and stores that speak its protocol, such as
+[Garage](https://garagehq.deuxfleurs.fr):
+
+```sh
+export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… AWS_REGION=… AWS_ENDPOINT=https://s3.example.org
+plektaro serve … --blobs s3://plektaro/lfs        # or PLEKTARO_BLOBS
+```
+
+From S3, clients fetch objects directly, with links signed for an hour; they push through the server, in parts, so an
+object may be larger than S3's limit of 5 GB for one upload. `--max-blob-size` (bytes) limits what the server takes.
+
+**OPEN:** locks (`git lfs lock`); pushing to S3 directly, in parts; Git LFS over SSH (`git-lfs-authenticate` – until
+then, an SSH remote's large files go over HTTPS); large files in parts that are kept once across files and versions,
+for models and data sets.
 
 ## The server's key
 
