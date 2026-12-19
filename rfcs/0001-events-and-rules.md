@@ -67,7 +67,7 @@ An event is a **kernoid-log event** (kernoid RFC 0010, crate `kernoid-log`): a J
 | `seq` | the position in the device's chain, from 1 |
 | `prev` | the hash of the device's previous event, `null` for `seq` 1 |
 
-and the members of its kind beside them. The **canonical encoding** is JSON Canonicalization (RFC 8785) as
+and the members of its kind beside them – never with a name of the frame, which kernoid-log refuses. The **canonical encoding** is JSON Canonicalization (RFC 8785) as
 `kernoid-base` implements it. An event's **id** is `sha256:` and the lowercase hex of SHA-256 over its canonical
 encoding. Hashes of Git objects are written `git:` and the 64 hex digits of the object id. Times that people read
 (`expires`) are RFC 3339 in UTC; durations are ISO 8601 (`PT1H`).
@@ -206,18 +206,18 @@ change may be carried over (`carry`, section 8.2). Comments on lines and issues 
 
 | Kind | Members | Meaning |
 |---|---|---|
-| `rules` | `version` (from 1), `prev` (the id of the rule set it replaces), `set` (section 8) | a new rule set is proposed |
+| `rules` | `version` (from 1), `replaces` (the id of the `rules` or `work` event whose rule set it replaces), `set` (section 8) | a new rule set is proposed |
 | `rules_approval` | `rules` (the id of a `rules` event) | the signer agrees to it |
 
 A rule set **takes effect** when the approvals the rule set *in force* asks for (its `rules` entry) are in the log,
 not those of the new one – a change of the rules needs the consent of the old rules. Of two rule sets with the same
-`prev`, the one that took effect first (by its last required approval's time) wins; the other is reported.
+`replaces`, the one that took effect first (by its last required approval's time) wins; the other is reported.
 
 ### 7.6 Deployments
 
 | Kind | Members | Meaning |
 |---|---|---|
-| `deployment_request` | `environment`, `commit` (`git:…`), `run` (optional – the CI run's id and URL) | a deployment is asked for |
+| `deployment_request` | `environment`, `commit` (`git:…`), `run` (optional – the CI run's id and URL), `by` (optional, a handle – the person behind the run when a key of the work signs; proposed 2026-12-19, **OPEN**) | a deployment is asked for |
 | `approval` | `request` (the id of a `deployment_request`), `expires` (optional) | the signer approves it |
 | `approval_withdrawn` | `approval` | an approval no longer stands |
 | `deployed` | `request`, `result` (`done`, `failed`) | what happened, signed by the runner |

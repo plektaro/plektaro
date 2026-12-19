@@ -108,7 +108,7 @@ impl From<AppError> for ApiError {
     fn from(error: AppError) -> Self {
         use plektaro_service::GitError;
         let status = match &error {
-            AppError::Invalid(_) | AppError::Name(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            AppError::Invalid(_) | AppError::Name(_) | AppError::Id(_) => StatusCode::UNPROCESSABLE_ENTITY,
             AppError::Store(_) | AppError::Git(GitError::NotFound(..)) => StatusCode::NOT_FOUND,
             AppError::Git(GitError::Exists(..)) => StatusCode::CONFLICT,
             AppError::Git(GitError::Invalid(_)) => StatusCode::BAD_REQUEST,

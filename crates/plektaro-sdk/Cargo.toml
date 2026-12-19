@@ -10,6 +10,12 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+kernoid-base.workspace = true
+kernoid-crypt.workspace = true
+kernoid-log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

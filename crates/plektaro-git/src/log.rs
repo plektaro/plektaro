@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The log of a work in Git (RFC 0001, 6.1): the ref `refs/plektaro/log`, a chain of commits that only ever add files
+//! `events/<xx>/<id>.json`. Read, checked for files that were changed or removed, and added to – with the `git`
+//! program, in any repository (bare or not).
+
+use std::{
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+use crate::GitError;
+
+/// The ref that holds a work's log.
+pub const LOG_REF: &str = "refs/plektaro/log";
+
+fn git(repo: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(repo)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE");
+    command
+}
+
+fn run(mut command: Command, input: Option<&[u8]>) -> Result<Vec<u8>, GitError> {
+    command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    if let Some(input) = input {
+        child.stdin.take().expect("a pipe").write_all(input)?;
+    }
+    let output = child.wait_with_output()?;
+    match output.status.success() {
+        true => Ok(output.stdout),
+        false => Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned())),
+    }
+}
+
+/// The commit `refs/plektaro/log` points at, if the repository has the ref.
+pub fn log_head(repo: &Path) -> Result<Option<String>, GitError> {
+    let mut command = git(repo);
+    command.args(["rev-parse", "--verify", "--quiet", &format!("{LOG_REF}^{{commit}}")]);
+    let output = command.output()?;
+    match output.status.code() {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())),
+        Some(1) => Ok(None),
+        _ => Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned())),
+    }
+}
+
+/// Every file of the log at its head: path and content. Empty without the ref.
+pub fn log_files(repo: &Path) -> Result<Vec<(String, Vec<u8>)>, GitError> {
+    if log_head(repo)?.is_none() {
+        return Ok(Vec::new());
+    }
+    let mut list = git(repo);
+    list.args(["ls-tree", "-r", "-z", "--format=%(objecttype) %(objectname) %(path)", LOG_REF]);
+    let list = run(list, None)?;
+    let mut entries = Vec::new();
+    for entry in list.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let entry = String::from_utf8(entry.to_vec()).map_err(|_| GitError::Invalid("a path that is not UTF-8"))?;
+        let mut parts = entry.splitn(3, ' ');
+        let (kind, object, path) = (parts.next(), parts.next(), parts.next());
+        match (kind, object, path) {
+            (Some("blob"), Some(object), Some(path)) => entries.push((object.to_owned(), path.to_owned())),
+            _ => return Err(GitError::Invalid("the log holds something other than files")),
+        }
+    }
+    // One `cat-file --batch` for every blob: `<id> blob <size>\n<content>\n` each.
+    let mut batch = git(repo);
+    batch.args(["cat-file", "--batch"]);
+    let request: String = entries.iter().map(|(object, _)| format!("{object}\n")).collect();
+    let output = run(batch, Some(request.as_bytes()))?;
+    let mut rest = &output[..];
+    let mut files = Vec::with_capacity(entries.len());
+    for (_, path) in entries {
+        let newline = rest.iter().position(|b| *b == b'\n').ok_or(GitError::Invalid("git's answer ended early"))?;
+        let header = std::str::from_utf8(&rest[..newline]).map_err(|_| GitError::Invalid("git's answer"))?;
+        let size: usize =
+            header.rsplit(' ').next().and_then(|s| s.parse().ok()).ok_or(GitError::Invalid("git's answer"))?;
+        let start = newline + 1;
+        let content = rest.get(start..start + size).ok_or(GitError::Invalid("git's answer ended early"))?;
+        files.push((path, content.to_vec()));
+        rest = &rest[(start + size + 1).min(rest.len())..];
+    }
+    Ok(files)
+}
+
+/// The paths that a commit of the log changed, removed or renamed – each against every parent, so a merge that drops
+/// a file of either side is caught. Empty if the log only ever added files.
+pub fn log_rewrites(repo: &Path) -> Result<Vec<String>, GitError> {
+    if log_head(repo)?.is_none() {
+        return Ok(Vec::new());
+    }
+    let mut command = git(repo);
+    command.args(["log", "-m", "--no-renames", "--format=", "--name-only", "--diff-filter=DMT", LOG_REF, "--"]);
+    let output = run(command, None)?;
+    let mut paths: Vec<String> =
+        String::from_utf8_lossy(&output).lines().filter(|l| !l.is_empty()).map(str::to_owned).collect();
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// Adds files to the log as one new commit on `refs/plektaro/log` (the first one, if the ref is missing), unless they
+/// are all there already. Files that are there are left as they are. The new head, if there is one.
+pub fn append_log(repo: &Path, files: &[(String, Vec<u8>)], message: &str) -> Result<Option<String>, GitError> {
+    let head = log_head(repo)?;
+    let known: std::collections::BTreeSet<String> = match &head {
+        Some(_) => {
+            let mut list = git(repo);
+            list.args(["ls-tree", "-r", "-z", "--name-only", LOG_REF]);
+            run(list, None)?
+                .split(|b| *b == 0)
+                .filter(|p| !p.is_empty())
+                .map(|p| String::from_utf8_lossy(p).into_owned())
+                .collect()
+        }
+        None => Default::default(),
+    };
+    let new: Vec<&(String, Vec<u8>)> = files.iter().filter(|(path, _)| !known.contains(path)).collect();
+    if new.is_empty() {
+        return Ok(None);
+    }
+    // A private index, so that a work tree and its index stay as they are.
+    let index = tempfile_path(repo)?;
+    let with_index = |args: &[&str]| {
+        let mut command = git(repo);
+        command.env("GIT_INDEX_FILE", &index).args(args);
+        command
+    };
+    let result = (|| {
+        if head.is_some() {
+            run(with_index(&["read-tree", LOG_REF]), None)?;
+        }
+        for (path, content) in new {
+            if !is_log_path(path) {
+                return Err(GitError::Invalid("not a path of the log"));
+            }
+            let blob = run(with_index(&["hash-object", "-w", "--stdin"]), Some(content))?;
+            let blob = String::from_utf8_lossy(&blob).trim().to_owned();
+            run(with_index(&["update-index", "--add", "--cacheinfo", &format!("100644,{blob},{path}")]), None)?;
+        }
+        let tree = run(with_index(&["write-tree"]), None)?;
+        let tree = String::from_utf8_lossy(&tree).trim().to_owned();
+        let mut commit = with_index(&["commit-tree", &tree, "-m", message]);
+        if let Some(parent) = &head {
+            commit.args(["-p", parent]);
+        }
+        commit
+            .env("GIT_AUTHOR_NAME", "plektaro")
+            .env("GIT_AUTHOR_EMAIL", "plektaro@localhost")
+            .env("GIT_COMMITTER_NAME", "plektaro")
+            .env("GIT_COMMITTER_EMAIL", "plektaro@localhost");
+        let commit = run(commit, None)?;
+        let commit = String::from_utf8_lossy(&commit).trim().to_owned();
+        // Moves the ref only from where it was: of two writers at once, one fails.
+        let old = head.clone().unwrap_or_default();
+        let mut update = git(repo);
+        update.args(["update-ref", LOG_REF, &commit]);
+        if head.is_some() {
+            update.arg(&old);
+        } else {
+            update.arg("");
+        }
+        run(update, None)?;
+        Ok(Some(commit))
+    })();
+    let _ = std::fs::remove_file(&index);
+    result
+}
+
+fn is_log_path(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    matches!(parts.as_slice(), ["events", dir, file]
+        if dir.len() == 2 && file.strip_suffix(".json").is_some_and(|hex| hex.len() == 64 && hex.starts_with(dir)
+            && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))))
+}
+
+/// A path for a private index in the repository's own Git folder.
+fn tempfile_path(repo: &Path) -> Result<std::path::PathBuf, GitError> {
+    let dir = run(
+        {
+            let mut command = git(repo);
+            command.args(["rev-parse", "--absolute-git-dir"]);
+            command
+        },
+        None,
+    )?;
+    let dir = String::from_utf8_lossy(&dir).trim().to_owned();
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    Ok(Path::new(&dir).join(format!("plektaro-index-{}-{nanos}", std::process::id())))
+}
+
+/// Where a ref stands, as events write it: `git:` and the object id. `None` if the repository has no such ref.
+pub fn ref_value(repo: &Path, reference: &str) -> Result<Option<String>, GitError> {
+    if !reference.starts_with("refs/") || reference.contains("..") || reference.starts_with('-') {
+        return Err(GitError::Invalid("not a full ref name"));
+    }
+    let mut command = git(repo);
+    command.args(["rev-parse", "--verify", "--quiet", "--end-of-options", reference]);
+    let output = command.output()?;
+    match output.status.code() {
+        Some(0) => Ok(Some(format!("git:{}", String::from_utf8_lossy(&output.stdout).trim()))),
+        Some(1) => Ok(None),
+        _ => Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned())),
+    }
+}

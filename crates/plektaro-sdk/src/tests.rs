@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: MIT
+//! The example of RFC 0001, 15, and what must not pass.
+
+use crate::{
+    events::{Founder, Payload, Revocation, Verdict},
+    log::{Device, LogError, WorkLog, id_of_path, path_of},
+    rules::RuleSet,
+    verify::{Outcome, Verifier},
+};
+use kernoid_log::EventHash;
+
+const C: &str = "git:9f3c000000000000000000000000000000000000000000000000000000000001";
+const D: &str = "git:9f3c000000000000000000000000000000000000000000000000000000000002";
+const HOUR: u64 = 3_600_000;
+
+fn rules() -> RuleSet {
+    serde_json::from_str(
+        r#"{
+        "rules": {"group": "maintainers", "threshold": 2},
+        "members": {"group": "maintainers"},
+        "groups": {"maintainers": ["ada", "lin"], "release": ["ada", "lin", "sam"], "ops": ["kim", "lin"]},
+        "protect": [
+            {"refs": "refs/heads/main", "push": {"group": "maintainers"},
+             "reviews": {"group": "maintainers", "threshold": 1}},
+            {"refs": "refs/tags/v*", "push": {"group": "release", "threshold": 2}}
+        ],
+        "environment": [{"name": "production", "commits": "refs/tags/v*",
+                         "approvals": {"group": "ops", "threshold": 1}, "valid_for": "PT1H"}]
+    }"#,
+    )
+    .unwrap()
+}
+
+/// A work with its persons and devices: ada and lin found it, sam and kim join, a runner of the work.
+struct World {
+    log: WorkLog,
+    ada: Device,
+    lin: Device,
+    sam: Device,
+    kim: Device,
+    runner: Device,
+    now: u64,
+}
+
+impl World {
+    fn new() -> Self {
+        let (mut ada, lin) = (Device::from_seed([1; 32]), Device::from_seed([2; 32]));
+        let (sam, kim, runner) = (Device::from_seed([3; 32]), Device::from_seed([4; 32]), Device::from_seed([5; 32]));
+        let founder = |handle: &str, device: &Device| Founder {
+            handle: handle.into(),
+            device: format!("{handle}'s laptop"),
+            public: device.public(),
+        };
+        let mut log = WorkLog::new();
+        let genesis = Payload::Work {
+            name: "plektaro".into(),
+            founders: vec![founder("ada", &ada), founder("lin", &lin)],
+            rules: rules(),
+        };
+        ada.write(&mut log, 1_000, &genesis).unwrap();
+        let mut world = World { log, ada, lin, sam, kim, runner, now: 1_000 };
+        for handle in ["sam", "kim"] {
+            world.by("ada", Payload::Person { handle: handle.into(), name: None, groups: None });
+        }
+        for (handle, public) in
+            [("sam", world.sam.public()), ("kim", world.kim.public()), ("work", world.runner.public())]
+        {
+            world.by("ada", Payload::KeyAdded { handle: handle.into(), device: "a device".into(), public });
+        }
+        world
+    }
+
+    fn by(&mut self, who: &str, payload: Payload) -> EventHash {
+        self.now += 1_000;
+        let device = match who {
+            "ada" => &mut self.ada,
+            "lin" => &mut self.lin,
+            "sam" => &mut self.sam,
+            "kim" => &mut self.kim,
+            "runner" => &mut self.runner,
+            _ => unreachable!(),
+        };
+        device.write(&mut self.log, self.now, &payload).unwrap()
+    }
+
+    fn tag(&mut self, who: &str, to: &str) -> EventHash {
+        let payload = Payload::RefUpdate {
+            reference: "refs/tags/v1.2.0".into(),
+            from: None,
+            to: Some(to.into()),
+            by: None,
+            proposal: None,
+        };
+        self.by(who, payload)
+    }
+
+    fn review(&mut self, who: &str, head: &str, verdict: Verdict) -> EventHash {
+        self.by(who, Payload::Review { proposal: None, head: head.into(), verdict, text: None })
+    }
+
+    fn request(&mut self) -> EventHash {
+        let payload = Payload::DeploymentRequest {
+            environment: "production".into(),
+            commit: C.into(),
+            run: None,
+            by: Some("sam".into()),
+        };
+        self.by("runner", payload)
+    }
+
+    fn approve(&mut self, who: &str, request: EventHash) -> EventHash {
+        self.by(who, Payload::Approval { request: request.to_string(), expires: None })
+    }
+}
+
+#[test]
+fn the_example_of_the_rfc_holds() {
+    let mut world = World::new();
+    world.review("ada", C, Verdict::Approve);
+    world.tag("sam", C);
+    let request = world.request();
+    world.approve("kim", request);
+
+    let verifier = Verifier::new(&world.log);
+    assert_eq!(verifier.log().outcome, Outcome::Valid, "{:?}", verifier.log().reasons);
+    assert_eq!(verifier.work().unwrap().1, "plektaro");
+    assert_eq!(verifier.reference("refs/tags/v1.2.0", Some(C)).outcome, Outcome::Valid);
+    let deploy = verifier.deploy(&request, world.now + 1_000);
+    assert_eq!(deploy.outcome, Outcome::Valid, "{:?}", deploy.reasons);
+    assert_eq!(deploy.reasons, vec!["approved by kim".to_owned()]);
+
+    // The same copy, read back from the files of refs/plektaro/log, verifies the same.
+    let mut copy = WorkLog::new();
+    for (path, content) in world.log.files() {
+        let (id, new) = copy.insert(&content).unwrap();
+        assert!(new && id_of_path(&path) == Some(id) && path == path_of(&id));
+    }
+    assert_eq!(Verifier::new(&copy).deploy(&request, world.now + 1_000).outcome, Outcome::Valid);
+    assert_eq!(copy.merge(&world.log).unwrap(), 0, "a union with itself adds nothing");
+}
+
+#[test]
+fn a_deployment_needs_a_fresh_approval_of_the_group_and_not_the_requester() {
+    let mut world = World::new();
+    world.review("ada", C, Verdict::Approve);
+    world.tag("sam", C);
+    let request = world.request();
+    let verifier = Verifier::new(&world.log);
+    assert_eq!(verifier.deploy(&request, world.now).outcome, Outcome::Invalid, "no approval yet");
+
+    world.approve("sam", request);
+    let answer = Verifier::new(&world.log).deploy(&request, world.now);
+    assert_eq!(answer.outcome, Outcome::Invalid);
+    assert!(answer.reasons.iter().any(|r| r.contains("not in ops")), "{:?}", answer.reasons);
+
+    let approval = world.approve("kim", request);
+    let at = world.now;
+    assert_eq!(Verifier::new(&world.log).deploy(&request, at + HOUR - 1).outcome, Outcome::Valid);
+    let late = Verifier::new(&world.log).deploy(&request, at + HOUR + 1);
+    assert_eq!(late.outcome, Outcome::Invalid, "older than valid_for");
+    assert!(late.reasons.iter().any(|r| r.contains("valid_for")), "{:?}", late.reasons);
+
+    world.by("kim", Payload::ApprovalWithdrawn { approval: approval.to_string() });
+    assert_eq!(Verifier::new(&world.log).deploy(&request, world.now).outcome, Outcome::Invalid, "withdrawn");
+}
+
+#[test]
+fn the_requester_and_a_compromised_key_do_not_count() {
+    let mut world = World::new();
+    world.review("ada", C, Verdict::Approve);
+    world.tag("sam", C);
+    let payload = Payload::DeploymentRequest {
+        environment: "production".into(),
+        commit: C.into(),
+        run: None,
+        by: Some("lin".into()),
+    };
+    let request = world.by("runner", payload);
+    world.approve("lin", request);
+    let answer = Verifier::new(&world.log).deploy(&request, world.now);
+    assert!(answer.reasons.iter().any(|r| r.contains("requester")), "{:?}", answer.reasons);
+
+    world.approve("kim", request);
+    assert_eq!(Verifier::new(&world.log).deploy(&request, world.now).outcome, Outcome::Valid);
+    let kim = world.kim.key_id().to_string();
+    world.by("ada", Payload::KeyRevoked { key: kim, reason: Revocation::Compromised, from: None });
+    let answer = Verifier::new(&world.log).deploy(&request, world.now);
+    assert_eq!(answer.outcome, Outcome::Invalid, "{:?}", answer.reasons);
+    assert!(answer.reasons.iter().any(|r| r.contains("compromised")), "{:?}", answer.reasons);
+}
+
+#[test]
+fn a_tag_needs_two_persons_of_release_and_the_value_must_be_attested() {
+    let mut world = World::new();
+    world.tag("sam", C);
+    let verifier = Verifier::new(&world.log);
+    assert_eq!(verifier.log().outcome, Outcome::Invalid);
+    assert!(verifier.problems()[0].text.contains("1 of 2 persons of release"), "{:?}", verifier.problems());
+    assert_eq!(verifier.reference("refs/tags/v1.2.0", Some(C)).outcome, Outcome::Invalid);
+
+    let mut world = World::new();
+    world.review("lin", C, Verdict::Approve);
+    world.tag("sam", C);
+    let verifier = Verifier::new(&world.log);
+    assert_eq!(verifier.reference("refs/tags/v1.2.0", Some(C)).outcome, Outcome::Valid);
+    let moved = verifier.reference("refs/tags/v1.2.0", Some(D));
+    assert_eq!(moved.outcome, Outcome::Invalid, "the ref stands where no allowed move put it");
+    assert_eq!(verifier.reference("refs/heads/topic", None).outcome, Outcome::Valid, "never moved, not there");
+
+    // Kim is no person of release: the tag is not allowed, and a deployment of its commit is not either.
+    let mut world = World::new();
+    world.review("ada", C, Verdict::Approve);
+    world.tag("kim", C);
+    let request = world.request();
+    world.approve("lin", request);
+    let answer = Verifier::new(&world.log).deploy(&request, world.now);
+    assert_eq!(answer.outcome, Outcome::Invalid);
+    assert!(answer.reasons.iter().any(|r| r.contains("allowed move")), "{:?}", answer.reasons);
+}
+
+#[test]
+fn main_moves_by_a_maintainer_or_a_reviewed_proposal() {
+    let mut world = World::new();
+    let main = |to: &str, proposal: Option<EventHash>| Payload::RefUpdate {
+        reference: "refs/heads/main".into(),
+        from: None,
+        to: Some(to.into()),
+        by: None,
+        proposal: proposal.map(|p| p.to_string()),
+    };
+    world.by("sam", main(C, None));
+    let proposal = world.by(
+        "sam",
+        Payload::Proposal {
+            title: "Fix".into(),
+            from: "refs/heads/fix".into(),
+            into: "refs/heads/main".into(),
+            head: D.into(),
+        },
+    );
+    world.by(
+        "ada",
+        Payload::Review { proposal: Some(proposal.to_string()), head: D.into(), verdict: Verdict::Changes, text: None },
+    );
+    world.by("sam", main(D, Some(proposal)));
+    world.by(
+        "ada",
+        Payload::Review { proposal: Some(proposal.to_string()), head: D.into(), verdict: Verdict::Approve, text: None },
+    );
+    world.by("sam", main(D, Some(proposal)));
+
+    let moves = Verifier::new(&world.log).moves().to_vec();
+    assert!(moves[0].allowed.as_ref().unwrap_err().contains("sam is not in maintainers"));
+    assert!(moves[1].allowed.as_ref().unwrap_err().contains("asks for changes"), "{:?}", moves[1].allowed);
+    assert_eq!(moves[2].allowed, Ok(()), "the later verdict replaces the earlier one");
+}
+
+#[test]
+fn rules_change_with_the_consent_of_the_rules_in_force() {
+    let mut world = World::new();
+    let genesis = *Verifier::new(&world.log).work().unwrap().0;
+    let mut stricter = rules();
+    stricter.environments[0].approvals.threshold = 2;
+    let proposed = world.by("ada", Payload::Rules { version: 2, replaces: genesis.to_string(), set: stricter.clone() });
+    world.by("ada", Payload::RulesApproval { rules: proposed.to_string() });
+    assert_eq!(Verifier::new(&world.log).rules().unwrap().0, &genesis, "one of two maintainers");
+    world.by("sam", Payload::RulesApproval { rules: proposed.to_string() });
+    assert_eq!(Verifier::new(&world.log).rules().unwrap().0, &genesis, "sam is no maintainer");
+    world.by("lin", Payload::RulesApproval { rules: proposed.to_string() });
+    let verifier = Verifier::new(&world.log);
+    assert_eq!(verifier.rules().unwrap(), (&proposed, &stricter));
+    assert_eq!(verifier.problems().len(), 1, "sam's approval: {:?}", verifier.problems());
+}
+
+#[test]
+fn forged_and_foreign_records_do_not_count() {
+    let mut world = World::new();
+    let mut mallory = Device::from_seed([9; 32]);
+    // Mallory writes into the same log with a key the work does not know.
+    mallory
+        .write(&mut world.log, world.now + 1, &Payload::Person { handle: "eve".into(), name: None, groups: None })
+        .unwrap();
+    let verifier = Verifier::new(&world.log);
+    assert_eq!(verifier.log().outcome, Outcome::Invalid);
+    assert!(verifier.problems().iter().any(|p| p.text.contains("key the work does not know")));
+
+    // A record changed after signing is refused when it is verified.
+    let mut world = World::new();
+    let (path, content) = world.log.files().last().unwrap();
+    let text = String::from_utf8(content).unwrap().replace("a device", "another device");
+    let mut copy = WorkLog::new();
+    for (other, content) in world.log.files() {
+        if other != path {
+            copy.insert(&content).unwrap();
+        }
+    }
+    copy.insert(text.as_bytes()).unwrap();
+    let verifier = Verifier::new(&copy);
+    assert!(verifier.problems().iter().any(|p| p.text.contains("signature is not valid")), "{:?}", verifier.problems());
+
+    // A sam who was never added cannot be the founder's key either: a log without its genesis cannot be decided.
+    let mut lonely = WorkLog::new();
+    world.sam.write(&mut lonely, 1, &Payload::Person { handle: "x".into(), name: None, groups: None }).unwrap();
+    assert_eq!(Verifier::new(&lonely).log().outcome, Outcome::Undecidable);
+    assert_eq!(Verifier::new(&WorkLog::new()).log().outcome, Outcome::Undecidable);
+
+    // The same event signed twice in different bytes is a conflict, not a second record.
+    let (_, content) = world.log.files().next().unwrap();
+    let mut json: serde_json::Value = serde_json::from_slice(&content).unwrap();
+    json["sig"] = "AAAA".into();
+    assert!(matches!(world.log.insert(json.to_string().as_bytes()), Err(LogError::Conflict(_))));
+    world.by("ada", Payload::PersonLeft { handle: "sam".into() });
+}

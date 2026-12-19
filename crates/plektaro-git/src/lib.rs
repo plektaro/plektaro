@@ -9,6 +9,8 @@
 //!
 //! Nothing here checks who asks: that is the job of the caller.
 
+pub mod log;
+
 use std::{
     io::{self, Read},
     path::{Path, PathBuf},
