@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The command line of plektaro: the terminal interface, the API with Git and the web app, the API's description, the
-//! verifier of a work's log, this device's key and the events it signs, and the hook that checks every push.
+//! verifier of a work's log, this device's key and the events it signs, the hook that checks every push, the accounts of
+//! a server and Git over SSH behind OpenSSH's sshd.
 
-use std::{io::BufRead, path::PathBuf};
+use std::{
+    io::{BufRead, Read},
+    net::IpAddr,
+    path::PathBuf,
+};
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 
+use plektaro_http::{LoginSettings, Mode};
 use plektaro_service::{
-    Answer, Device, LocalWork, Outcome, Payload, RefChange, RuleSet, Workspace, default_key_file, load_device,
-    new_device, pre_receive,
+    Accounts, Answer, Device, LocalWork, Outcome, Payload, RefChange, RuleSet, Workspace, authorized_key,
+    default_key_file, load_device, new_device, pre_receive, ssh_command,
 };
 
 /// Where every work comes together: branches, merges and signed approvals for any kind of work.
@@ -24,17 +30,55 @@ struct Cli {
 enum Command {
     /// The terminal interface.
     Tui,
-    /// The API, Git's smart HTTP protocol and the web app on this device.
+    /// The API, Git's smart HTTP protocol and the web app. With accounts unless --open; plain HTTP – put a proxy with
+    /// TLS in front of a server others reach (OPEN: TLS of its own).
     Serve {
-        /// The port on 127.0.0.1.
+        /// The address to listen at.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: IpAddr,
+        /// The port.
         #[arg(long, default_value_t = 18100)]
         port: u16,
-        /// The folder of the repositories, made if it is missing. OPEN: a default per platform.
+        /// The folder of the repositories and accounts, made if it is missing. OPEN: a default per platform.
         #[arg(long, default_value = "plektaro-data")]
         data: PathBuf,
         /// Do not check pushes against the works' rules.
         #[arg(long)]
         no_rules: bool,
+        /// No accounts: everyone may do everything. Only on 127.0.0.1 or ::1.
+        #[arg(long)]
+        open: bool,
+        /// Where people reach this server, e.g. https://code.example.org – needed for the login.
+        #[arg(long)]
+        public_url: Option<String>,
+        /// The OpenID provider people log in with, e.g. a kernoid: https://id.example.org.
+        #[arg(long, requires_all = ["public_url", "oidc_client_id"])]
+        oidc_issuer: Option<String>,
+        /// The server's application at the provider; its redirect URI is <public-url>/auth/callback.
+        #[arg(long)]
+        oidc_client_id: Option<String>,
+        /// A file with the application's secret; without it, a public client.
+        #[arg(long)]
+        oidc_client_secret_file: Option<PathBuf>,
+        /// Let the provider be reached over plain HTTP and at private addresses – for development only.
+        #[arg(long)]
+        oidc_allow_private: bool,
+    },
+    /// The accounts of a server, for its operator – who works on the server's folder directly.
+    Account {
+        /// The server's folder.
+        #[arg(long, default_value = "plektaro-data", global = true)]
+        data: PathBuf,
+        #[command(subcommand)]
+        what: AccountCommand,
+    },
+    /// Git over SSH: what OpenSSH's sshd runs (see docs/ssh.md).
+    Ssh {
+        /// The server's folder.
+        #[arg(long, default_value = "plektaro-data", global = true)]
+        data: PathBuf,
+        #[command(subcommand)]
+        what: SshCommand,
     },
     /// Prints the API's description in OpenAPI – what api/openapi.json holds.
     Openapi,
@@ -109,6 +153,48 @@ enum Command {
 }
 
 #[derive(Debug, Subcommand)]
+enum AccountCommand {
+    /// Every account.
+    List,
+    /// Makes an account that logs in with tokens and SSH keys alone.
+    Add {
+        handle: String,
+        /// The name to show.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Adds an SSH public key to an account: a .pub file, or - for standard input.
+    Key {
+        handle: String,
+        file: PathBuf,
+        #[arg(long, default_value = "key")]
+        title: String,
+    },
+    /// Makes an access token for an account and prints it – the one time it is shown.
+    Token {
+        handle: String,
+        #[arg(long, default_value = "token")]
+        title: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SshCommand {
+    /// sshd's AuthorizedKeysCommand: prints the line that lets a key of an account run `ssh serve` only.
+    Keys {
+        /// The key's type, %t.
+        kind: String,
+        /// The key, %k.
+        key: String,
+    },
+    /// The command a key may run: serves SSH_ORIGINAL_COMMAND (git upload-pack or receive-pack) for the account.
+    Serve {
+        #[arg(long)]
+        account: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum Key {
     /// Makes this device's key.
     New,
@@ -166,14 +252,100 @@ fn report(work: &LocalWork, answer: Answer) -> i32 {
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Command::Tui => plektaro_tui::run(&mut Workspace::new())?,
-        Command::Serve { port, data, no_rules } => {
+        Command::Serve {
+            host,
+            port,
+            data,
+            no_rules,
+            open,
+            public_url,
+            oidc_issuer,
+            oidc_client_id,
+            oidc_client_secret_file,
+            oidc_allow_private,
+        } => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            let _inside = runtime.enter();
             let workspace = match no_rules {
                 true => Workspace::open(&data)?,
                 false => Workspace::open_enforcing(&data, std::env::current_exe()?)?,
             };
+            let mode = match (open, oidc_issuer) {
+                (true, Some(_)) => anyhow::bail!("an open server has no login"),
+                (true, None) => Mode::Open,
+                (false, None) => Mode::Accounts { login: None },
+                (false, Some(issuer)) => {
+                    let public = public_url.context("--public-url")?;
+                    let client_secret = match oidc_client_secret_file {
+                        Some(file) => Some(std::fs::read_to_string(&file)?.trim().to_owned()),
+                        None => None,
+                    };
+                    Mode::with_login(LoginSettings {
+                        issuer,
+                        client_id: oidc_client_id.context("--oidc-client-id")?,
+                        client_secret,
+                        redirect_uri: format!("{}/auth/callback", public.trim_end_matches('/')),
+                        scopes: vec!["profile".into(), "email".into()],
+                        roles_claim: None,
+                        allow_private: oidc_allow_private,
+                    })
+                    .map_err(anyhow::Error::msg)?
+                }
+            };
+            if !host.is_loopback() {
+                eprintln!("plektaro: plain HTTP – put a proxy with TLS in front of it");
+            }
             let ready = |address: std::net::SocketAddr| println!("plektaro at http://{address} – Ctrl-C ends");
-            tokio::runtime::Runtime::new()?.block_on(plektaro_http::serve(workspace, port, ready))?;
+            runtime.block_on(plektaro_http::serve(workspace, mode, host, port, ready))?;
         }
+        Command::Account { data, what } => {
+            let accounts = Accounts::open(&data);
+            match what {
+                AccountCommand::List => {
+                    for account in accounts.list()? {
+                        let login = if account.login.is_some() { "login" } else { "-" };
+                        println!(
+                            "{}\t{login}\t{} keys\t{} tokens",
+                            account.handle,
+                            account.keys.len(),
+                            account.tokens.len()
+                        );
+                    }
+                }
+                AccountCommand::Add { handle, name } => {
+                    println!("account {}", accounts.create(&handle, name.as_deref(), None)?.handle);
+                }
+                AccountCommand::Key { handle, file, title } => {
+                    let mut line = String::new();
+                    match file.as_os_str() == "-" {
+                        true => _ = std::io::stdin().read_to_string(&mut line)?,
+                        false => line = std::fs::read_to_string(&file)?,
+                    }
+                    println!("key {}", accounts.add_key(&handle, &title, &line)?.fingerprint);
+                }
+                AccountCommand::Token { handle, title } => println!("{}", accounts.add_token(&handle, &title)?.1),
+            }
+        }
+        Command::Ssh { data, what } => match what {
+            SshCommand::Keys { kind, key } => {
+                // sshd wants absolute paths in the command it is given.
+                let data = std::path::absolute(&data)?;
+                if let Some(line) = authorized_key(&std::env::current_exe()?, &data, &kind, &key)? {
+                    println!("{line}");
+                }
+            }
+            SshCommand::Serve { account } => {
+                let request = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
+                let protocol = std::env::var("GIT_PROTOCOL").ok();
+                match ssh_command(&data, &account, &request, protocol.as_deref()) {
+                    Ok(mut command) => std::process::exit(command.status()?.code().unwrap_or(1)),
+                    Err(error) => {
+                        eprintln!("plektaro: {error}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+        },
         Command::Openapi => println!("{}", plektaro_http::openapi()),
         Command::Verify { repo, what } => {
             let work = LocalWork::open(repo)?;

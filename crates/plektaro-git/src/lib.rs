@@ -264,11 +264,26 @@ impl Repositories {
         });
         Ok(stdout)
     }
+
+    /// A service for a client that speaks to it directly – over SSH, where `sshd` connects the client to the command's
+    /// standard input and output. `protocol` is the client's `GIT_PROTOCOL`, if any.
+    pub fn direct(
+        &self,
+        repo: &Repo,
+        service: Service,
+        protocol: Option<&str>,
+    ) -> Result<std::process::Command, GitError> {
+        std_service_command(service, &self.find(repo)?, protocol)
+    }
 }
 
 /// `git` without the configuration of the system or the user, which must not change how a server behaves.
 fn git() -> Command {
-    let mut command = Command::new("git");
+    Command::from(std_git())
+}
+
+fn std_git() -> std::process::Command {
+    let mut command = std::process::Command::new("git");
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
@@ -279,7 +294,15 @@ fn git() -> Command {
 
 /// A service on a repository; pushes are checked (`receive.fsckObjects`).
 fn service_command(service: Service, path: &Path, protocol: Option<&str>) -> Result<Command, GitError> {
-    let mut command = git();
+    Ok(Command::from(std_service_command(service, path, protocol)?))
+}
+
+fn std_service_command(
+    service: Service,
+    path: &Path,
+    protocol: Option<&str>,
+) -> Result<std::process::Command, GitError> {
+    let mut command = std_git();
     command.args(["-c", "receive.fsckObjects=true", service.command()]).arg(path);
     if let Some(protocol) = protocol {
         // Passed on to git as GIT_PROTOCOL, so only what the protocol knows: `key=value` pairs separated by colons.

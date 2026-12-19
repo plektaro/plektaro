@@ -48,7 +48,7 @@ impl Drop for Server {
 
 fn serve(data: &Path) -> Server {
     let mut child = Command::new(PLEKTARO)
-        .args(["serve", "--port", "0", "--data"])
+        .args(["serve", "--open", "--port", "0", "--data"])
         .arg(data)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

@@ -54,6 +54,15 @@
               }
             }
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "422": {
             "content": {
               "application/json": {
@@ -90,6 +99,15 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ItemView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -137,7 +155,7 @@
       },
       "post": {
         "tags": [],
-        "summary": "Makes an empty repository: SHA-256, its first branch `main`.",
+        "summary": "Makes an empty repository: SHA-256, its first branch `main`. Its owner is the caller's handle.",
         "operationId": "create_repo",
         "requestBody": {
           "content": {
@@ -159,6 +177,24 @@
               }
             }
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "409": {
             "content": {
               "application/json": {
@@ -169,6 +205,360 @@
             }
           },
           "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/server": {
+      "get": {
+        "tags": [],
+        "summary": "What this server offers.",
+        "operationId": "server",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/user": {
+      "get": {
+        "tags": [],
+        "summary": "The caller's account.",
+        "operationId": "user",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "logged in without an account, or a server without accounts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "summary": "Makes the account of the caller's login, with the handle they chose.",
+        "operationId": "create_user",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewUser"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/user/keys": {
+      "get": {
+        "tags": [],
+        "summary": "The caller's SSH keys.",
+        "operationId": "keys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/KeyView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "summary": "Adds an SSH key to the caller's account.",
+        "operationId": "add_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/user/keys/{id}": {
+      "delete": {
+        "tags": [],
+        "summary": "Removes an SSH key of the caller's account.",
+        "operationId": "remove_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the key",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/user/tokens": {
+      "get": {
+        "tags": [],
+        "summary": "The caller's access tokens, without the tokens themselves.",
+        "operationId": "tokens",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TokenView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "summary": "Makes an access token – for git over HTTP (as the password) and for programs (`Authorization: Bearer`). The answer\nis the one time the token is shown.",
+        "operationId": "add_token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewToken"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/user/tokens/{id}": {
+      "delete": {
+        "tags": [],
+        "summary": "Removes an access token of the caller's account.",
+        "operationId": "remove_token",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the token",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -203,6 +593,41 @@
           }
         }
       },
+      "KeyView": {
+        "type": "object",
+        "description": "An SSH key of an account.",
+        "required": [
+          "id",
+          "title",
+          "key",
+          "fingerprint",
+          "created"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was added, in milliseconds since 1970.",
+            "minimum": 0
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "`SHA256:…`, as OpenSSH shows it."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "key": {
+            "type": "string",
+            "description": "`<type> <base64>`."
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "NewItem": {
         "type": "object",
         "description": "A new item.",
@@ -213,6 +638,24 @@
           "title": {
             "type": "string",
             "description": "What it is called: not empty, at most 200 characters."
+          }
+        }
+      },
+      "NewKey": {
+        "type": "object",
+        "description": "A new SSH key.",
+        "required": [
+          "title",
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "A line of OpenSSH's `.pub` file: `<type> <base64> [comment]`."
+          },
+          "title": {
+            "type": "string",
+            "description": "1 to 100 characters."
           }
         }
       },
@@ -231,6 +674,32 @@
           "owner": {
             "type": "string",
             "description": "Who it belongs to: 1 to 64 of a–z, 0–9, `-`, `_` and `.`, starting with a letter or digit."
+          }
+        }
+      },
+      "NewToken": {
+        "type": "object",
+        "description": "A new access token.",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "What it is for: 1 to 100 characters."
+          }
+        }
+      },
+      "NewUser": {
+        "type": "object",
+        "description": "The account to make for the login of the caller.",
+        "required": [
+          "handle"
+        ],
+        "properties": {
+          "handle": {
+            "type": "string",
+            "description": "1 to 64 of a–z, 0–9, `-`, `_` and `.`, starting with a letter or digit – like the owner of a repository."
           }
         }
       },
@@ -267,6 +736,76 @@
           "path": {
             "type": "string",
             "description": "Where Git finds it on this server: `/<owner>/<name>.git`."
+          }
+        }
+      },
+      "ServerView": {
+        "type": "object",
+        "description": "What a server offers, for the web app.",
+        "required": [
+          "accounts"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "boolean",
+            "description": "Whether it has accounts; if not, everyone may do everything."
+          },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the browser logs in (`/auth/login?next=<path>`), if the server has an OpenID provider."
+          }
+        }
+      },
+      "TokenView": {
+        "type": "object",
+        "description": "An access token of an account; the token itself is shown once, when it is made.",
+        "required": [
+          "id",
+          "title",
+          "created"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "title": {
+            "type": "string"
+          },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token – only in the answer that makes it."
+          }
+        }
+      },
+      "UserView": {
+        "type": "object",
+        "description": "Someone's account, as they see it.",
+        "required": [
+          "handle"
+        ],
+        "properties": {
+          "handle": {
+            "type": "string",
+            "description": "Who they are here – the owner of their repositories."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }

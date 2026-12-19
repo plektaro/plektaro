@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The open API of plektaro: HTTP and JSON under `/api/v1`, described in OpenAPI (`api/openapi.json`), and the web
 //! app around it, embedded into the binary. Like every interface, it works through the workspace of `plektaro-service`
-//! only. It listens on the device itself; OPEN: authentication and TLS before it listens anywhere else.
+//! only.
 //!
 //! Git's smart HTTP protocol is served at `/<owner>/<name>.git` (`info/refs`, `git-upload-pack`, `git-receive-pack`);
 //! the dumb protocol is not.
+//!
+//! A server has accounts ([`Mode::Accounts`]): people log in with an OpenID provider (kernoid or any other, through
+//! `kernoid-auth` at `/auth/…`), and git and programs send an access token (`Authorization: Basic` with the token as
+//! password, or `Bearer`). Every repository is readable; only its owner pushes. [`Mode::Open`] lets everyone do
+//! everything and is only for the device itself. OPEN: TLS of its own – until then, a proxy in front.
 
 use std::{
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
 };
 
@@ -19,13 +24,16 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{delete, get, post},
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
 use http_body_util::BodyExt;
+use kernoid_auth::{relying::Principal, relying::RelyingParty, sessions::MemorySessions};
+pub use kernoid_auth::{relying::Settings as LoginSettings, web::Auth as Login};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 use utoipa::{OpenApi, ToSchema};
 
-use plektaro_service::{AppError, Git, Service, Workspace};
+use plektaro_service::{Access, Account, AccountError, Accounts, AppError, Git, Service, Workspace, may};
 
 /// The description of the API in OpenAPI.
 #[derive(Debug, OpenApi)]
@@ -34,7 +42,22 @@ use plektaro_service::{AppError, Git, Service, Workspace};
         title = "plektaro",
         description = "The open API of plektaro – where every work comes together: branches, merges and signed approvals for any kind of work."
     ),
-    paths(items, add_item, remove_item, repos, create_repo),
+    paths(
+        items,
+        add_item,
+        remove_item,
+        repos,
+        create_repo,
+        server,
+        user,
+        create_user,
+        keys,
+        add_key,
+        remove_key,
+        tokens,
+        add_token,
+        remove_token
+    ),
     components(schemas(Problem))
 )]
 pub struct ApiDoc;
@@ -113,9 +136,14 @@ impl From<AppError> for ApiError {
             AppError::Git(GitError::Exists(..)) => StatusCode::CONFLICT,
             AppError::Git(GitError::Invalid(_)) => StatusCode::BAD_REQUEST,
             AppError::NoRepositories => StatusCode::SERVICE_UNAVAILABLE,
-            AppError::Git(GitError::Git(_) | GitError::OldGit(_) | GitError::Io(_)) | AppError::Work(_) => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
+            AppError::Account(
+                AccountError::Handle(_) | AccountError::Key(_) | AccountError::Title | AccountError::KeyTaken,
+            ) => StatusCode::UNPROCESSABLE_ENTITY,
+            AppError::Account(AccountError::Taken(_) | AccountError::HasAccount(_)) => StatusCode::CONFLICT,
+            AppError::Account(AccountError::NoAccount(_) | AccountError::NotFound(..)) => StatusCode::NOT_FOUND,
+            AppError::Git(GitError::Git(_) | GitError::OldGit(_) | GitError::Io(_))
+            | AppError::Work(_)
+            | AppError::Account(AccountError::Io(_) | AccountError::Broken(_)) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         ApiError(status, error.to_string())
     }
@@ -127,11 +155,92 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// Who may do what on a server.
+#[derive(Debug, Clone)]
+pub enum Mode {
+    /// Everyone may do everything – only for a server on the device itself.
+    Open,
+    /// People have accounts; `login` is their OpenID provider, if the server has one – without it, only the accounts
+    /// its operator makes (`plektaro account`) log in, with tokens and SSH keys.
+    Accounts { login: Option<Login> },
+}
+
+impl Mode {
+    /// Accounts that log in with the OpenID provider of `settings`; the sessions are kept in the process (OPEN: in a
+    /// database, so that they outlive a restart).
+    pub fn with_login(settings: LoginSettings) -> Result<Self, String> {
+        let relying = RelyingParty::new(settings).map_err(|error| error.to_string())?;
+        Ok(Mode::Accounts { login: Some(Login::new(relying, Arc::new(MemorySessions::new()))) })
+    }
+}
+
 /// The state of the server: one workspace, and its repositories if it has them.
 #[derive(Debug, Clone)]
 struct Shared {
     workspace: Arc<Mutex<Workspace>>,
     git: Option<Git>,
+    /// The accounts, unless the server is open.
+    accounts: Option<Accounts>,
+    login: Option<Login>,
+}
+
+/// Who sent a request.
+#[derive(Debug, Clone)]
+enum Caller {
+    /// The server is open: anyone may do anything.
+    Open,
+    /// Not logged in.
+    Nobody,
+    /// Logged in with the OpenID provider, without an account yet.
+    New(Principal),
+    /// Someone with an account.
+    Person(Account),
+}
+
+impl Caller {
+    fn may(&self, repo: &plektaro_core::Repo, access: Access) -> bool {
+        match self {
+            Caller::Open => true,
+            Caller::Person(account) => may(Some(&account.handle), repo, access),
+            Caller::Nobody | Caller::New(_) => may(None, repo, access),
+        }
+    }
+
+    /// The account, or why there is none.
+    fn account(&self) -> Result<&Account, ApiError> {
+        match self {
+            Caller::Person(account) => Ok(account),
+            Caller::Open => Err(ApiError(StatusCode::NOT_FOUND, "this server has no accounts".into())),
+            Caller::New(_) => Err(ApiError(StatusCode::NOT_FOUND, "logged in, but without an account yet".into())),
+            Caller::Nobody => Err(unauthorized()),
+        }
+    }
+
+    /// Whether the caller may change something that belongs to everyone (the items, say).
+    fn may_change(&self) -> Result<(), ApiError> {
+        match self {
+            Caller::Open | Caller::Person(_) => Ok(()),
+            _ => Err(unauthorized()),
+        }
+    }
+}
+
+fn unauthorized() -> ApiError {
+    ApiError(StatusCode::UNAUTHORIZED, "log in, or send an access token".into())
+}
+
+/// What a request carries as an access token: `Authorization: Bearer <token>`, or Basic with the token as password.
+fn token(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, rest) = value.split_once(' ')?;
+    if scheme.eq_ignore_ascii_case("bearer") {
+        return Some(rest.trim().to_owned());
+    }
+    if scheme.eq_ignore_ascii_case("basic") {
+        let pair = String::from_utf8(STANDARD.decode(rest.trim()).ok()?).ok()?;
+        return pair.split_once(':').map(|(_, password)| password.to_owned());
+    }
+    None
 }
 
 impl Shared {
@@ -141,6 +250,43 @@ impl Shared {
 
     fn git(&self) -> Result<&Git, AppError> {
         self.git.as_ref().ok_or(AppError::NoRepositories)
+    }
+
+    /// Who sent a request – from its access token, or from the session of the web app (with the check against
+    /// cross-site requests for anything that changes), or from an access token of the OpenID provider.
+    async fn caller(&self, method: &axum::http::Method, headers: &HeaderMap) -> Result<Caller, ApiError> {
+        let Some(accounts) = &self.accounts else { return Ok(Caller::Open) };
+        let token = token(headers);
+        if let Some(token) = token.as_deref().filter(|t| t.starts_with(plektaro_service::TOKEN_PREFIX)) {
+            return match accounts.by_token(token).map_err(AppError::from)? {
+                Some(account) => Ok(Caller::Person(account)),
+                None => Err(ApiError(StatusCode::UNAUTHORIZED, "the access token is not valid".into())),
+            };
+        }
+        let Some(login) = &self.login else {
+            return match token {
+                Some(_) => Err(ApiError(StatusCode::UNAUTHORIZED, "the access token is not valid".into())),
+                None => Ok(Caller::Nobody),
+            };
+        };
+        let principal = match login.principal(method, headers).await {
+            Ok(principal) => principal,
+            // No cookie, a session that ended: no one. A token that is not valid, or a cookie without the check
+            // against cross-site requests: refused.
+            Err(response) if response.status() == StatusCode::UNAUTHORIZED && token.is_none() => {
+                return Ok(Caller::Nobody);
+            }
+            Err(response) => return Err(ApiError(response.status(), "not allowed".into())),
+        };
+        let issuer = &login.relying_party().settings().issuer;
+        match accounts.by_login(issuer, &principal.subject).map_err(AppError::from)? {
+            Some(account) => Ok(Caller::Person(account)),
+            None => Ok(Caller::New(principal)),
+        }
+    }
+
+    fn accounts(&self) -> Result<&Accounts, ApiError> {
+        self.accounts.as_ref().ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "this server has no accounts".into()))
     }
 }
 
@@ -152,19 +298,28 @@ async fn items(State(shared): State<Shared>) -> Json<Vec<ItemView>> {
 
 /// Adds an item.
 #[utoipa::path(post, path = "/api/v1/items", request_body = NewItem,
-    responses((status = 201, body = ItemView), (status = 422, body = Problem)))]
+    responses((status = 201, body = ItemView), (status = 401, body = Problem), (status = 422, body = Problem)))]
 async fn add_item(
     State(shared): State<Shared>,
+    method: axum::http::Method,
+    headers: HeaderMap,
     Json(new): Json<NewItem>,
 ) -> Result<(StatusCode, Json<ItemView>), ApiError> {
+    shared.caller(&method, &headers).await?.may_change()?;
     let item = shared.workspace().add_item(&new.title)?;
     Ok((StatusCode::CREATED, Json(ItemView::from(&item))))
 }
 
 /// Removes an item.
 #[utoipa::path(delete, path = "/api/v1/items/{id}", params(("id" = u64, Path, description = "the item")),
-    responses((status = 200, body = ItemView), (status = 404, body = Problem)))]
-async fn remove_item(State(shared): State<Shared>, Path(id): Path<u64>) -> Result<Json<ItemView>, ApiError> {
+    responses((status = 200, body = ItemView), (status = 401, body = Problem), (status = 404, body = Problem)))]
+async fn remove_item(
+    State(shared): State<Shared>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+) -> Result<Json<ItemView>, ApiError> {
+    shared.caller(&method, &headers).await?.may_change()?;
     let item = shared.workspace().remove_item(id)?;
     Ok(Json(ItemView::from(&item)))
 }
@@ -176,15 +331,239 @@ async fn repos(State(shared): State<Shared>) -> Result<Json<Vec<RepoView>>, ApiE
     Ok(Json(shared.git()?.repos()?.into_iter().map(RepoView::from).collect()))
 }
 
-/// Makes an empty repository: SHA-256, its first branch `main`.
+/// Makes an empty repository: SHA-256, its first branch `main`. Its owner is the caller's handle.
 #[utoipa::path(post, path = "/api/v1/repos", request_body = NewRepo,
-    responses((status = 201, body = RepoView), (status = 409, body = Problem), (status = 422, body = Problem)))]
+    responses((status = 201, body = RepoView), (status = 401, body = Problem), (status = 403, body = Problem),
+        (status = 409, body = Problem), (status = 422, body = Problem)))]
 async fn create_repo(
     State(shared): State<Shared>,
+    method: axum::http::Method,
+    headers: HeaderMap,
     Json(new): Json<NewRepo>,
 ) -> Result<(StatusCode, Json<RepoView>), ApiError> {
+    match shared.caller(&method, &headers).await? {
+        Caller::Open => {}
+        Caller::Person(account) if account.handle == new.owner => {}
+        Caller::Person(account) => {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                format!("{} may only make repositories of its own", account.handle),
+            ));
+        }
+        Caller::Nobody | Caller::New(_) => return Err(unauthorized()),
+    }
     let repo = shared.git()?.create_repo(&new.owner, &new.name).await?;
     Ok((StatusCode::CREATED, Json(RepoView::from(repo))))
+}
+
+/// What a server offers, for the web app.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ServerView {
+    /// Whether it has accounts; if not, everyone may do everything.
+    pub accounts: bool,
+    /// Where the browser logs in (`/auth/login?next=<path>`), if the server has an OpenID provider.
+    pub login: Option<String>,
+}
+
+/// Someone's account, as they see it.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UserView {
+    /// Who they are here – the owner of their repositories.
+    pub handle: String,
+    pub name: Option<String>,
+}
+
+impl From<&Account> for UserView {
+    fn from(account: &Account) -> Self {
+        UserView { handle: account.handle.clone(), name: account.name.clone() }
+    }
+}
+
+/// The account to make for the login of the caller.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct NewUser {
+    /// 1 to 64 of a–z, 0–9, `-`, `_` and `.`, starting with a letter or digit – like the owner of a repository.
+    pub handle: String,
+}
+
+/// An SSH key of an account.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct KeyView {
+    pub id: u64,
+    pub title: String,
+    /// `<type> <base64>`.
+    pub key: String,
+    /// `SHA256:…`, as OpenSSH shows it.
+    pub fingerprint: String,
+    /// When it was added, in milliseconds since 1970.
+    pub created: u64,
+}
+
+impl From<plektaro_service::SshKey> for KeyView {
+    fn from(key: plektaro_service::SshKey) -> Self {
+        KeyView { id: key.id, title: key.title, key: key.key, fingerprint: key.fingerprint, created: key.created }
+    }
+}
+
+/// A new SSH key.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct NewKey {
+    /// 1 to 100 characters.
+    pub title: String,
+    /// A line of OpenSSH's `.pub` file: `<type> <base64> [comment]`.
+    pub key: String,
+}
+
+/// An access token of an account; the token itself is shown once, when it is made.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TokenView {
+    pub id: u64,
+    pub title: String,
+    pub created: u64,
+    /// The token – only in the answer that makes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
+impl From<plektaro_service::Token> for TokenView {
+    fn from(token: plektaro_service::Token) -> Self {
+        TokenView { id: token.id, title: token.title, created: token.created, token: None }
+    }
+}
+
+/// A new access token.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct NewToken {
+    /// What it is for: 1 to 100 characters.
+    pub title: String,
+}
+
+/// What this server offers.
+#[utoipa::path(get, path = "/api/v1/server", responses((status = 200, body = ServerView)))]
+async fn server(State(shared): State<Shared>) -> Json<ServerView> {
+    Json(ServerView {
+        accounts: shared.accounts.is_some(),
+        login: shared.login.as_ref().map(|_| "/auth/login".to_owned()),
+    })
+}
+
+/// The caller's account.
+#[utoipa::path(get, path = "/api/v1/user",
+    responses((status = 200, body = UserView), (status = 401, body = Problem),
+        (status = 404, body = Problem, description = "logged in without an account, or a server without accounts")))]
+async fn user(
+    State(shared): State<Shared>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+) -> Result<Json<UserView>, ApiError> {
+    Ok(Json(UserView::from(shared.caller(&method, &headers).await?.account()?)))
+}
+
+/// Makes the account of the caller's login, with the handle they chose.
+#[utoipa::path(post, path = "/api/v1/user", request_body = NewUser,
+    responses((status = 201, body = UserView), (status = 401, body = Problem), (status = 409, body = Problem),
+        (status = 422, body = Problem)))]
+async fn create_user(
+    State(shared): State<Shared>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+    Json(new): Json<NewUser>,
+) -> Result<(StatusCode, Json<UserView>), ApiError> {
+    let principal = match shared.caller(&method, &headers).await? {
+        Caller::New(principal) => principal,
+        Caller::Person(account) => {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                format!("this login has the account {} already", account.handle),
+            ));
+        }
+        Caller::Open => return Err(ApiError(StatusCode::NOT_FOUND, "this server has no accounts".into())),
+        Caller::Nobody => return Err(unauthorized()),
+    };
+    let issuer =
+        shared.login.as_ref().expect("a login comes from the provider").relying_party().settings().issuer.clone();
+    let login = plektaro_service::Login { issuer, subject: principal.subject };
+    let account =
+        shared.accounts()?.create(&new.handle, principal.name.as_deref(), Some(login)).map_err(AppError::from)?;
+    Ok((StatusCode::CREATED, Json(UserView::from(&account))))
+}
+
+/// The caller's SSH keys.
+#[utoipa::path(get, path = "/api/v1/user/keys", responses((status = 200, body = Vec<KeyView>), (status = 401, body = Problem)))]
+async fn keys(
+    State(shared): State<Shared>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+) -> Result<Json<Vec<KeyView>>, ApiError> {
+    let caller = shared.caller(&method, &headers).await?;
+    Ok(Json(caller.account()?.keys.iter().cloned().map(KeyView::from).collect()))
+}
+
+/// Adds an SSH key to the caller's account.
+#[utoipa::path(post, path = "/api/v1/user/keys", request_body = NewKey,
+    responses((status = 201, body = KeyView), (status = 401, body = Problem), (status = 422, body = Problem)))]
+async fn add_key(
+    State(shared): State<Shared>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+    Json(new): Json<NewKey>,
+) -> Result<(StatusCode, Json<KeyView>), ApiError> {
+    let caller = shared.caller(&method, &headers).await?;
+    let key = shared.accounts()?.add_key(&caller.account()?.handle, &new.title, &new.key).map_err(AppError::from)?;
+    Ok((StatusCode::CREATED, Json(KeyView::from(key))))
+}
+
+/// Removes an SSH key of the caller's account.
+#[utoipa::path(delete, path = "/api/v1/user/keys/{id}", params(("id" = u64, Path, description = "the key")),
+    responses((status = 200, body = KeyView), (status = 401, body = Problem), (status = 404, body = Problem)))]
+async fn remove_key(
+    State(shared): State<Shared>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+) -> Result<Json<KeyView>, ApiError> {
+    let caller = shared.caller(&method, &headers).await?;
+    Ok(Json(KeyView::from(shared.accounts()?.remove_key(&caller.account()?.handle, id).map_err(AppError::from)?)))
+}
+
+/// The caller's access tokens, without the tokens themselves.
+#[utoipa::path(get, path = "/api/v1/user/tokens", responses((status = 200, body = Vec<TokenView>), (status = 401, body = Problem)))]
+async fn tokens(
+    State(shared): State<Shared>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+) -> Result<Json<Vec<TokenView>>, ApiError> {
+    let caller = shared.caller(&method, &headers).await?;
+    Ok(Json(caller.account()?.tokens.iter().cloned().map(TokenView::from).collect()))
+}
+
+/// Makes an access token – for git over HTTP (as the password) and for programs (`Authorization: Bearer`). The answer
+/// is the one time the token is shown.
+#[utoipa::path(post, path = "/api/v1/user/tokens", request_body = NewToken,
+    responses((status = 201, body = TokenView), (status = 401, body = Problem), (status = 422, body = Problem)))]
+async fn add_token(
+    State(shared): State<Shared>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+    Json(new): Json<NewToken>,
+) -> Result<(StatusCode, Json<TokenView>), ApiError> {
+    let caller = shared.caller(&method, &headers).await?;
+    let (token, secret) =
+        shared.accounts()?.add_token(&caller.account()?.handle, &new.title).map_err(AppError::from)?;
+    Ok((StatusCode::CREATED, Json(TokenView { token: Some(secret), ..TokenView::from(token) })))
+}
+
+/// Removes an access token of the caller's account.
+#[utoipa::path(delete, path = "/api/v1/user/tokens/{id}", params(("id" = u64, Path, description = "the token")),
+    responses((status = 200, body = TokenView), (status = 401, body = Problem), (status = 404, body = Problem)))]
+async fn remove_token(
+    State(shared): State<Shared>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+    Path(id): Path<u64>,
+) -> Result<Json<TokenView>, ApiError> {
+    let caller = shared.caller(&method, &headers).await?;
+    Ok(Json(TokenView::from(shared.accounts()?.remove_token(&caller.account()?.handle, id).map_err(AppError::from)?)))
 }
 
 /// The repository's name in a Git path: `notes.git` or `notes`.
@@ -200,6 +579,45 @@ fn git_protocol(headers: &HeaderMap) -> Option<&str> {
 /// A refusal in plain text, which `git` shows to the person.
 fn git_refusal(status: StatusCode, text: &str) -> Response {
     (status, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], format!("{text}\n")).into_response()
+}
+
+/// Asks git for credentials: it asks its credential helper or the person, and sends the token as password.
+fn git_unauthorized(text: &str) -> Response {
+    let mut response = git_refusal(StatusCode::UNAUTHORIZED, text);
+    response
+        .headers_mut()
+        .insert(header::WWW_AUTHENTICATE, header::HeaderValue::from_static("Basic realm=\"plektaro\""));
+    response
+}
+
+/// Whether the caller may use `service` on the repository; the refusal git shows if not.
+#[allow(clippy::result_large_err, reason = "the error is the finished answer, built once on the error path")]
+async fn git_allowed(
+    shared: &Shared,
+    headers: &HeaderMap,
+    owner: &str,
+    name: &str,
+    service: Service,
+) -> Result<(), Response> {
+    let caller = match shared.caller(&axum::http::Method::GET, headers).await {
+        Ok(caller) => caller,
+        Err(ApiError(StatusCode::UNAUTHORIZED, text)) => return Err(git_unauthorized(&text)),
+        Err(ApiError(status, text)) => return Err(git_refusal(status, &text)),
+    };
+    let Ok(repo) = plektaro_core::Repo::new(owner, repo_name(name)) else {
+        return Err(git_refusal(StatusCode::NOT_FOUND, "no such repository"));
+    };
+    let access = match service {
+        Service::UploadPack => Access::Read,
+        Service::ReceivePack => Access::Write,
+    };
+    match (caller.may(&repo, access), &caller) {
+        (true, _) => Ok(()),
+        (false, Caller::Nobody | Caller::New(_)) => Err(git_unauthorized("log in with an access token as password")),
+        (false, _) => {
+            Err(git_refusal(StatusCode::FORBIDDEN, &format!("you may not push to {owner}/{}", repo_name(name))))
+        }
+    }
 }
 
 fn git_error(error: AppError) -> Response {
@@ -224,6 +642,9 @@ async fn info_refs(
     let Some(service) = query.service.as_deref().and_then(Service::from_name) else {
         return git_refusal(StatusCode::FORBIDDEN, "only Git's smart HTTP protocol is served");
     };
+    if let Err(refusal) = git_allowed(&shared, &headers, &owner, &name, service).await {
+        return refusal;
+    }
     let advertised = match shared.git() {
         Ok(git) => git.advertise(&owner, repo_name(&name), service, git_protocol(&headers)).await,
         Err(error) => Err(error),
@@ -270,6 +691,9 @@ async fn git_rpc(
         Some(b"gzip" | b"x-gzip") => true,
         Some(_) => return git_refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unknown content encoding"),
     };
+    if let Err(refusal) = git_allowed(&shared, &headers, &owner, &name, service).await {
+        return refusal;
+    }
     let git = match shared.git() {
         Ok(git) => git.clone(),
         Err(error) => return git_error(error),
@@ -344,10 +768,16 @@ async fn web_app(uri: axum::http::Uri) -> Response {
         .into_response()
 }
 
-/// The router: the API under `/api/v1`, Git's smart HTTP protocol, and the web app around it.
-pub fn router(workspace: Workspace) -> Router {
+/// The router: the API under `/api/v1`, Git's smart HTTP protocol, the login at `/auth/…`, and the web app around it.
+pub fn router(workspace: Workspace, mode: Mode) -> Router {
     let api = Router::new()
         .route("/openapi.json", get(openapi_json))
+        .route("/server", get(server))
+        .route("/user", get(user).post(create_user))
+        .route("/user/keys", get(keys).post(add_key))
+        .route("/user/keys/{id}", delete(remove_key))
+        .route("/user/tokens", get(tokens).post(add_token))
+        .route("/user/tokens/{id}", delete(remove_token))
         .route("/items", get(items).post(add_item))
         .route("/items/{id}", delete(remove_item))
         .route("/repos", get(repos).post(create_repo))
@@ -356,15 +786,33 @@ pub fn router(workspace: Workspace) -> Router {
         .route("/{owner}/{name}/info/refs", get(info_refs))
         .route("/{owner}/{name}/git-upload-pack", post(upload_pack))
         .route("/{owner}/{name}/git-receive-pack", post(receive_pack));
-    let shared = Shared { git: workspace.git().ok(), workspace: Arc::new(Mutex::new(workspace)) };
-    Router::new().nest("/api/v1", api).merge(git).fallback(web_app).with_state(shared)
+    let (accounts, login) = match mode {
+        Mode::Open => (None, None),
+        Mode::Accounts { login } => (workspace.accounts().ok(), login),
+    };
+    let shared = Shared { git: workspace.git().ok(), accounts, login, workspace: Arc::new(Mutex::new(workspace)) };
+    let logging_in = match shared.login.clone() {
+        Some(login) => Login::routes::<Login>().with_state(login),
+        None => Router::new(),
+    };
+    Router::new().nest("/api/v1", api).merge(git).fallback(web_app).with_state(shared).merge(logging_in)
 }
 
-/// Serves a workspace on the device itself, at `port`, until interrupted; `ready` is told the address.
-pub async fn serve(workspace: Workspace, port: u16, ready: impl FnOnce(SocketAddr)) -> std::io::Result<()> {
-    let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
+/// Serves a workspace at `host` and `port` until interrupted; `ready` is told the address. An open server only
+/// listens on the device itself.
+pub async fn serve(
+    workspace: Workspace,
+    mode: Mode,
+    host: IpAddr,
+    port: u16,
+    ready: impl FnOnce(SocketAddr),
+) -> std::io::Result<()> {
+    if matches!(mode, Mode::Open) && !host.is_loopback() {
+        return Err(std::io::Error::other("an open server only listens on the device itself (127.0.0.1 or ::1)"));
+    }
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from((host, port))).await?;
     ready(listener.local_addr()?);
-    axum::serve(listener, router(workspace))
+    axum::serve(listener, router(workspace, mode))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

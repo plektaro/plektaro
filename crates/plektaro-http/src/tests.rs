@@ -6,6 +6,8 @@ use axum::{
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
+use axum::http::HeaderMap;
+
 use super::*;
 
 async fn call(router: &Router, method: &str, uri: &str, body: Option<&str>) -> (StatusCode, String) {
@@ -23,7 +25,7 @@ async fn call(router: &Router, method: &str, uri: &str, body: Option<&str>) -> (
 
 #[tokio::test]
 async fn items_through_the_api() {
-    let router = router(Workspace::new());
+    let router = router(Workspace::new(), Mode::Open);
     let (status, body) = call(&router, "POST", "/api/v1/items", Some(r#"{"title":" tea "}"#)).await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(body, r#"{"id":1,"title":"tea"}"#);
@@ -63,7 +65,7 @@ async fn repositories_are_pushed_and_cloned_over_http() {
     let folder = std::env::temp_dir().join(format!("plektaro-http-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
-    let router = router(Workspace::open(folder.join("data")).unwrap());
+    let router = router(Workspace::open(folder.join("data")).unwrap(), Mode::Open);
 
     let (status, body) = call(&router, "POST", "/api/v1/repos", Some(r#"{"owner":"ada","name":"notes"}"#)).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -112,4 +114,284 @@ async fn repositories_are_pushed_and_cloned_over_http() {
 
     let (_, body) = call(&router, "GET", "/api/v1/repos", None).await;
     assert_eq!(body, r#"[{"owner":"ada","name":"notes","path":"/ada/notes.git"}]"#);
+}
+
+/// A request with headers, and what came back.
+async fn send(router: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, String) {
+    let response = router.clone().oneshot(request).await.unwrap();
+    let (parts, body) = response.into_parts();
+    let bytes = body.collect().await.unwrap().to_bytes();
+    (parts.status, parts.headers, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+fn json_request(method: &str, uri: &str, auth: Option<(&str, &str)>, body: Option<&str>) -> Request<Body> {
+    let mut request = Request::builder().method(method).uri(uri).header(header::CONTENT_TYPE, "application/json");
+    if let Some((name, value)) = auth {
+        request = request.header(name, value);
+    }
+    request.body(body.map(|b| Body::from(b.to_owned())).unwrap_or_default()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accounts_push_with_their_tokens_only_to_their_own() {
+    let folder = std::env::temp_dir().join(format!("plektaro-http-accounts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let workspace = Workspace::open(folder.join("data")).unwrap();
+    let accounts = workspace.accounts().unwrap();
+    accounts.create("ada", Some("Ada"), None).unwrap();
+    accounts.create("lin", None, None).unwrap();
+    let ada = accounts.add_token("ada", "test").unwrap().1;
+    let lin = accounts.add_token("lin", "test").unwrap().1;
+    let router = router(workspace, Mode::Accounts { login: None });
+    let bearer = |token: &str| format!("Bearer {token}");
+
+    let notes = Some(r#"{"owner":"ada","name":"notes"}"#);
+    assert_eq!(send(&router, json_request("POST", "/api/v1/repos", None, notes)).await.0, StatusCode::UNAUTHORIZED);
+    let as_lin = Some(("authorization", bearer(&lin)));
+    let as_lin = as_lin.as_ref().map(|(n, v)| (*n, v.as_str()));
+    assert_eq!(send(&router, json_request("POST", "/api/v1/repos", as_lin, notes)).await.0, StatusCode::FORBIDDEN);
+    let wrong = Some(("authorization", "Bearer plk_wrong"));
+    assert_eq!(send(&router, json_request("GET", "/api/v1/user", wrong, None)).await.0, StatusCode::UNAUTHORIZED);
+    let as_ada = bearer(&ada);
+    let as_ada = Some(("authorization", as_ada.as_str()));
+    let (status, _, body) = send(&router, json_request("POST", "/api/v1/repos", as_ada, notes)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (_, _, body) = send(&router, json_request("GET", "/api/v1/user", as_ada, None)).await;
+    assert_eq!(body, r#"{"handle":"ada","name":"Ada"}"#);
+    let items = Some(r#"{"title":"tea"}"#);
+    assert_eq!(send(&router, json_request("POST", "/api/v1/items", None, items)).await.0, StatusCode::UNAUTHORIZED);
+    let (_, _, body) = send(&router, json_request("GET", "/api/v1/server", None, None)).await;
+    assert_eq!(body, r#"{"accounts":true,"login":null}"#);
+
+    // Tokens and keys through the API.
+    let (status, _, body) =
+        send(&router, json_request("POST", "/api/v1/user/tokens", as_ada, Some(r#"{"title":"laptop"}"#))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let made: TokenView = serde_json::from_str(&body).unwrap();
+    let laptop = made.token.unwrap();
+    let (_, _, body) = send(&router, json_request("GET", "/api/v1/user/tokens", as_ada, None)).await;
+    assert!(!body.contains("plk_") && body.contains("laptop"), "{body}");
+    let path = format!("/api/v1/user/tokens/{}", made.id);
+    assert_eq!(send(&router, json_request("DELETE", &path, as_ada, None)).await.0, StatusCode::OK);
+    let gone = format!("Bearer {laptop}");
+    assert_eq!(
+        send(&router, json_request("GET", "/api/v1/user", Some(("authorization", &gone)), None)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let key = r#"{"title":"laptop","key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBoTW9Y3o4m+gq4CnwYyvT4Bc6Jp4gL0d3Gq1R0+9Cki ada"}"#;
+    assert_eq!(
+        send(&router, json_request("POST", "/api/v1/user/keys", as_ada, Some(key))).await.0,
+        StatusCode::CREATED
+    );
+    let bad = r#"{"title":"x","key":"ssh-ed25519 AAAA"}"#;
+    assert_eq!(
+        send(&router, json_request("POST", "/api/v1/user/keys", as_ada, Some(bad))).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = router.clone();
+    tokio::spawn(async move { axum::serve(listener, server).await });
+
+    tokio::task::spawn_blocking(move || {
+        let anonymous = format!("http://{address}/ada/notes.git");
+        let with = |who: &str, token: &str| format!("http://{who}:{token}@{address}/ada/notes.git");
+        let work = folder.join("work");
+        std::fs::create_dir(&work).unwrap();
+        git(&work, &["init", "-q", "--object-format=sha256"]);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "First"]);
+        let refused = |url: &str, why: &str| {
+            let output = std::process::Command::new("git")
+                .args(["push", "-q", url, "main"])
+                .current_dir(&work)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success() && text.contains(why), "{why}: {text}");
+        };
+        refused(&anonymous, "terminal prompts disabled");
+        refused(&with("lin", &lin), "403");
+        refused(&with("ada", "plk_wrong"), "Authentication failed");
+        git(&work, &["push", "-q", &with("ada", &ada), "main"]);
+        // Everyone reads.
+        git(&folder, &["clone", "-q", &anonymous, "clone"]);
+        assert_eq!(git(&folder.join("clone"), &["rev-parse", "HEAD"]), git(&work, &["rev-parse", "HEAD"]));
+    })
+    .await
+    .unwrap();
+}
+
+mod provider {
+    //! An OpenID provider for the test, as in kernoid-auth's own: one RSA key, tokens for the codes the test gives.
+
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+    };
+
+    use aws_lc_rs::{
+        rand::SystemRandom,
+        rsa::{KeyPair, KeySize},
+        signature::{KeyPair as _, RSA_PKCS1_SHA256},
+    };
+    use axum::{
+        Form, Json, Router,
+        extract::State,
+        http::StatusCode,
+        routing::{get, post},
+    };
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+
+    pub const CLIENT: &str = "plektaro";
+
+    #[derive(Clone)]
+    pub struct Provider {
+        pub issuer: String,
+        key: Arc<KeyPair>,
+        /// code → (PKCE challenge, nonce)
+        pub codes: Arc<Mutex<HashMap<String, (String, String)>>>,
+    }
+
+    impl Provider {
+        fn sign(&self, claims: &Value) -> String {
+            let header = json!({ "alg": "RS256", "kid": "k1", "typ": "JWT" });
+            let input = format!(
+                "{}.{}",
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap()),
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap())
+            );
+            let mut signature = vec![0; self.key.public_modulus_len()];
+            self.key.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), input.as_bytes(), &mut signature).unwrap();
+            format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature))
+        }
+    }
+
+    async fn discovery(State(provider): State<Provider>) -> Json<Value> {
+        let issuer = &provider.issuer;
+        Json(json!({ "issuer": issuer, "authorization_endpoint": format!("{issuer}/authorize"),
+            "token_endpoint": format!("{issuer}/token"), "jwks_uri": format!("{issuer}/keys") }))
+    }
+
+    async fn keys(State(provider): State<Provider>) -> Json<Value> {
+        let public = provider.key.public_key();
+        Json(json!({ "keys": [{ "kty": "RSA", "kid": "k1", "use": "sig", "alg": "RS256",
+            "n": URL_SAFE_NO_PAD.encode(public.modulus().big_endian_without_leading_zero()),
+            "e": URL_SAFE_NO_PAD.encode(public.exponent().big_endian_without_leading_zero()) }] }))
+    }
+
+    async fn token(
+        State(provider): State<Provider>,
+        Form(form): Form<HashMap<String, String>>,
+    ) -> (StatusCode, Json<Value>) {
+        let Some((challenge, nonce)) = provider.codes.lock().unwrap().remove(&form["code"]) else {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_grant" })));
+        };
+        if URL_SAFE_NO_PAD.encode(Sha256::digest(form["code_verifier"].as_bytes())) != challenge {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_grant" })));
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let claims = json!({ "iss": provider.issuer, "sub": "account-1", "aud": CLIENT, "iat": now, "exp": now + 300,
+            "nonce": nonce, "name": "Ada" });
+        (StatusCode::OK, Json(json!({ "id_token": provider.sign(&claims), "token_type": "Bearer" })))
+    }
+
+    pub async fn start() -> Provider {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let key = Arc::new(KeyPair::generate(KeySize::Rsa2048).unwrap());
+        let provider = Provider { issuer, key, codes: Default::default() };
+        let app = Router::new()
+            .route("/.well-known/openid-configuration", get(discovery))
+            .route("/keys", get(keys))
+            .route("/token", post(token))
+            .with_state(provider.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        provider
+    }
+}
+
+fn set_cookie(headers: &HeaderMap, name: &str) -> String {
+    headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .find(|value| value.starts_with(&format!("{name}=")))
+        .and_then(|value| value.split(';').next())
+        .unwrap()
+        .to_owned()
+}
+
+fn query(url: &str, name: &str) -> String {
+    url::Url::parse(url).unwrap().query_pairs().find(|(key, _)| key == name).unwrap().1.into_owned()
+}
+
+#[tokio::test]
+async fn people_log_in_with_their_provider_and_choose_a_handle() {
+    let provider = provider::start().await;
+    let folder = std::env::temp_dir().join(format!("plektaro-http-login-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let mode = Mode::with_login(LoginSettings {
+        issuer: provider.issuer.clone(),
+        client_id: provider::CLIENT.into(),
+        client_secret: Some("secret".into()),
+        redirect_uri: "http://code.test/auth/callback".into(),
+        scopes: vec!["profile".into()],
+        roles_claim: None,
+        allow_private: true,
+    })
+    .unwrap();
+    let router = router(Workspace::open(folder.join("data")).unwrap(), mode);
+    let (_, _, body) = send(&router, json_request("GET", "/api/v1/server", None, None)).await;
+    assert_eq!(body, r#"{"accounts":true,"login":"/auth/login"}"#);
+
+    // The login, as a browser goes it.
+    let (status, headers, _) = send(&router, json_request("GET", "/auth/login?next=/ada", None, None)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let location = headers[header::LOCATION].to_str().unwrap().to_owned();
+    let pending = set_cookie(&headers, "kernoid-auth-login");
+    provider.codes.lock().unwrap().insert("c1".into(), (query(&location, "code_challenge"), query(&location, "nonce")));
+    let back = format!("/auth/callback?code=c1&state={}", query(&location, "state"));
+    let (status, headers, body) = send(&router, json_request("GET", &back, Some(("cookie", &pending)), None)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+    let session = set_cookie(&headers, "kernoid-auth");
+
+    let with_session = |method: &str, uri: &str, csrf: bool, body: Option<&str>| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &session);
+        if csrf {
+            request = request.header("kernoid-csrf", "1");
+        }
+        request.body(body.map(|b| Body::from(b.to_owned())).unwrap_or_default()).unwrap()
+    };
+    // Logged in, without an account yet; it is made with the handle the person chooses.
+    assert_eq!(send(&router, with_session("GET", "/api/v1/user", false, None)).await.0, StatusCode::NOT_FOUND);
+    let handle = Some(r#"{"handle":"ada"}"#);
+    assert_eq!(send(&router, with_session("POST", "/api/v1/user", false, handle)).await.0, StatusCode::FORBIDDEN);
+    let (status, _, body) = send(&router, with_session("POST", "/api/v1/user", true, handle)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body, r#"{"handle":"ada","name":"Ada"}"#);
+    assert_eq!(
+        send(&router, with_session("POST", "/api/v1/user", true, Some(r#"{"handle":"ada2"}"#))).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        send(&router, with_session("GET", "/api/v1/user", false, None)).await.2,
+        r#"{"handle":"ada","name":"Ada"}"#
+    );
+    let notes = Some(r#"{"owner":"ada","name":"notes"}"#);
+    assert_eq!(send(&router, with_session("POST", "/api/v1/repos", true, notes)).await.0, StatusCode::CREATED);
+    let (status, _, body) =
+        send(&router, with_session("POST", "/api/v1/user/tokens", true, Some(r#"{"title":"git"}"#))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(body.contains("\"token\":\"plk_"), "{body}");
 }

@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 
+pub use accounts::{Access, Account, AccountError, Accounts, Login, SshKey, TOKEN_PREFIX, Token, may};
 use plektaro_core::{DomainError, Item, NameError, Repo, title};
 use plektaro_git::Repositories;
 pub use plektaro_git::{GitError, Service};
@@ -17,8 +18,11 @@ pub use plektaro_sdk::{
     rules::RuleSet,
     verify::{Answer, Outcome},
 };
+pub use ssh::{SshRequest, authorized_key, ssh_command};
 pub use work::{LocalWork, RefChange, default_key_file, load_device, new_device, pre_receive};
 
+mod accounts;
+mod ssh;
 mod work;
 use plektaro_store::{Store, StoreError};
 use tokio::{io::AsyncRead, process::ChildStdout};
@@ -41,6 +45,9 @@ pub enum AppError {
     /// Not the id of an event, `sha256:` and 64 hexadecimal digits.
     #[error("not an event id: {0:?}")]
     Id(String),
+    /// An account.
+    #[error(transparent)]
+    Account(#[from] AccountError),
     /// A work's log could not be read or written.
     #[error("{0}")]
     Work(String),
@@ -54,6 +61,8 @@ pub enum AppError {
 pub struct Workspace {
     store: Store,
     git: Option<Git>,
+    /// The folder of the repositories, which also keeps the accounts.
+    folder: Option<PathBuf>,
 }
 
 impl Workspace {
@@ -64,15 +73,17 @@ impl Workspace {
 
     /// A workspace whose repositories live in `folder`, which is made if it is missing.
     pub fn open(folder: impl Into<PathBuf>) -> Result<Self, AppError> {
-        let repositories = Repositories::open(folder)?;
-        Ok(Workspace { store: Store::new(), git: Some(Git { repositories }) })
+        let folder = folder.into();
+        let repositories = Repositories::open(&folder)?;
+        Ok(Workspace { store: Store::new(), git: Some(Git { repositories }), folder: Some(folder) })
     }
 
     /// A workspace whose repositories live in `folder` and whose every push is checked by `program`
     /// (`<program> hook pre-receive`) against the work's rules.
     pub fn open_enforcing(folder: impl Into<PathBuf>, program: impl Into<PathBuf>) -> Result<Self, AppError> {
-        let repositories = Repositories::open(folder)?.with_hook(program)?;
-        Ok(Workspace { store: Store::new(), git: Some(Git { repositories }) })
+        let folder = folder.into();
+        let repositories = Repositories::open(&folder)?.with_hook(program)?;
+        Ok(Workspace { store: Store::new(), git: Some(Git { repositories }), folder: Some(folder) })
     }
 
     /// Adds an item.
@@ -88,6 +99,11 @@ impl Workspace {
     /// Every item.
     pub fn items(&self) -> &[Item] {
         self.store.items()
+    }
+
+    /// The accounts of this workspace's server, kept beside its repositories.
+    pub fn accounts(&self) -> Result<Accounts, AppError> {
+        self.folder.as_deref().map(Accounts::open).ok_or(AppError::NoRepositories)
     }
 
     /// The repositories of this workspace – a handle that may be kept and used without the workspace, since working
@@ -127,8 +143,8 @@ impl Git {
         Ok(self.repositories.advertise(&Repo::new(owner, name)?, service, protocol).await?)
     }
 
-    /// Runs a service on a client's request and gives its answer as it comes. OPEN: who may push – until there is a
-    /// login, the API listens on the device itself only.
+    /// Runs a service on a client's request and gives its answer as it comes. Who may ask is the caller's to check
+    /// ([`may`]).
     pub async fn serve(
         &self,
         owner: &str,

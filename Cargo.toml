@@ -23,12 +23,17 @@ plektaro-store = { path = "crates/plektaro-store" }
 plektaro-tui = { path = "crates/plektaro-tui" }
 plektaro-wasm = { path = "crates/plektaro-wasm" }
 anyhow = "=1.0.104"
+aws-lc-rs = "=1.19.0"
 axum = "=0.8.9"
+base64 = "=0.22.1"
 clap = { version = "=4.6.7", features = ["derive"] }
 flate2 = "=1.1.11"
+getrandom = "=0.4.3"
 http-body-util = "=0.1.5"
 # kernoid's signed events, checkpoints and heads (kernoid RFC 0013) are not released yet: its main at that commit
 # until a release of kernoid on crates.io.
+# kernoid's login for other programs' servers (kernoid RFC 0009, 2): 0.8 is younger than 14 days.
+kernoid-auth = { version = "=0.7.0", default-features = false, features = ["axum"] }
 kernoid-base = { git = "https://github.com/kernoid/kernoid", rev = "9f6fe29893fcb0838a182d67a29916bd9f918334" }
 kernoid-crypt = { git = "https://github.com/kernoid/kernoid", rev = "9f6fe29893fcb0838a182d67a29916bd9f918334" }
 kernoid-log = { git = "https://github.com/kernoid/kernoid", rev = "9f6fe29893fcb0838a182d67a29916bd9f918334" }
@@ -38,10 +43,12 @@ rust-embed = { version = "=8.13.0", features = ["mime-guess"] }
 # at least it; 1.0.230 (2026-12-08) is old enough from 2026-12-22.
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
+sha2 = "=0.11.1"
 thiserror = "=2.0.21"
-tokio = { version = "=1.53.3", features = ["rt-multi-thread", "macros", "net", "signal", "process", "io-util"] }
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "process", "io-util"] }
 tokio-util = { version = "=0.7.20", features = ["io"] }
 tower = { version = "=0.5.3", features = ["util"] }
+url = "=2.5.9"
 utoipa = { version = "=6.0.0", features = ["axum_extras"] }
 
 [workspace.lints.rust]
