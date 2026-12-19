@@ -238,5 +238,13 @@ fn a_server_signs_the_moves_it_lets_through() {
         let verified = ok(plektaro(&mirror, &["verify", "ref", reference]));
         assert!(verified.contains("\nvalid\n"), "{reference}: {verified}");
     }
+    // Every push brought a head of the server's log; the last one is fetched like the rest.
+    assert!(ok(plektaro(&work, &["log", "pull"])).starts_with("moved forward"));
     assert_eq!(ok(plektaro(&work, &["log", "pull"])).trim(), "nothing new");
+
+    // Someone on the server sets the log back: what Ada holds shows it, and nothing is merged.
+    let served = data.join("ada").join("notes.git");
+    ok(git(&served, &["update-ref", "refs/plektaro/log", "refs/plektaro/log~2"]));
+    let rolled = plektaro(&work, &["log", "pull"]);
+    assert!(!rolled.status.success() && text(&rolled).contains("withheld or rolled back"), "{}", text(&rolled));
 }

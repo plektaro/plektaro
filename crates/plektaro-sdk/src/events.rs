@@ -195,6 +195,41 @@ pub enum Payload {
         /// The result.
         result: Outcome,
     },
+    /// What the signer has of the log, now (kernoid RFC 0013, 4): a checkpoint of the log as it was before this
+    /// event – a server writes one with every push. A copy that lacks what a head names is not complete, and a device
+    /// that holds a head finds out when it is shown an older copy.
+    #[serde(rename = "kernoid_head")]
+    Head {
+        /// The number of events.
+        count: u64,
+        /// The root of the Merkle tree over the events' ids (RFC 9162), `sha256:…`.
+        root: String,
+        /// The last event of each device's chain: device → `{"seq": …, "event": "sha256:…"}`.
+        heads: std::collections::BTreeMap<String, ChainEnd>,
+    },
+}
+
+/// The last event of a device's chain, as a head names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChainEnd {
+    /// Its position in the chain.
+    pub seq: u64,
+    /// Its id, `sha256:…`.
+    pub event: String,
+}
+
+impl Payload {
+    /// The head of what `log` holds.
+    pub fn head_of(log: &kernoid_log::Log) -> Self {
+        let checkpoint = kernoid_log::checkpoint::Checkpoint::of(log);
+        let heads = checkpoint
+            .heads
+            .iter()
+            .map(|(device, end)| (device.to_string(), ChainEnd { seq: end.seq, event: end.event.to_string() }))
+            .collect();
+        Payload::Head { count: checkpoint.count, root: checkpoint.root.to_string(), heads }
+    }
 }
 
 /// Why a key was revoked.

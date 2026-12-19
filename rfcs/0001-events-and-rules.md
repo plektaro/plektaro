@@ -314,6 +314,9 @@ use `*` (within one segment) and `**` (any number of segments).
   withheld or old – rests on **signed heads** (kernoid RFC 0013, 4): a server writes one with every push, devices
   with every sync; a verifier that holds a newer head than the copy it is shown reports what is missing. Without
   any newer head, a withheld copy is not detectable (gittuf has no answer to this either).
+  A head is an event of the log of kind `kernoid_head` with kernoid's members (`count`, `root`, `heads`), signed by a
+  key valid at that point; it describes the log without itself. A copy that lacks what one of its heads names is
+  not complete; a device does not merge a copy older than a head it holds.
 
 ## 11. Who enforces what
 

@@ -311,3 +311,31 @@ fn forged_and_foreign_records_do_not_count() {
     assert!(matches!(world.log.insert(json.to_string().as_bytes()), Err(LogError::Conflict(_))));
     world.by("ada", Payload::PersonLeft { handle: "sam".into() });
 }
+
+#[test]
+fn heads_show_what_a_copy_lacks() {
+    let mut world = World::new();
+    let older = world.log.clone();
+    let tag = world.by("ada", Payload::Person { handle: "eve".into(), name: None, groups: None });
+    let head = Payload::head_of(world.log.events());
+    let signed = world.by("runner", head);
+    let verifier = Verifier::new(&world.log);
+    assert_eq!(verifier.log().outcome, Outcome::Valid, "{:?}", verifier.log().reasons);
+    let heads = verifier.heads();
+    assert_eq!((heads.len(), heads[0].event, heads[0].by.as_str()), (1, signed, "work"));
+    assert!(heads[0].lacking(&world.log).is_empty());
+    // An older copy – withheld, or rolled back – lacks what the head names.
+    let lacking = heads[0].lacking(&older);
+    assert_eq!(lacking.len(), 1, "{lacking:?}");
+    assert!(lacking[0].contains("a head of work"), "{lacking:?}");
+    // A copy that holds the head but not the event before it is not complete.
+    let mut copy = WorkLog::new();
+    for (path, json) in world.log.files() {
+        if path != path_of(&tag) {
+            copy.insert(&json).unwrap();
+        }
+    }
+    let answer = Verifier::new(&copy).log();
+    assert_eq!(answer.outcome, Outcome::Undecidable, "{:?}", answer.reasons);
+    assert!(answer.reasons.iter().any(|r| r.contains("a head of work")), "{:?}", answer.reasons);
+}

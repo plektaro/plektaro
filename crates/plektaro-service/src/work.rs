@@ -223,19 +223,38 @@ fn server_moves(work: &LocalWork, server: &mut ServerPush, changes: &[RefChange]
     (log, attested)
 }
 
+/// The log with the server's head of it added (kernoid RFC 0013, 4), if the work takes the server's key.
+fn with_head(mut log: WorkLog, server: &mut ServerPush) -> Option<WorkLog> {
+    let head = Payload::head_of(log.events());
+    let id = server.device.write(&mut log, now_ms(), &head).ok()?;
+    let checked = Verifier::new(&log);
+    let taken =
+        checked.heads().iter().any(|h| h.event == id) && !checked.problems().iter().any(|p| p.event == Some(id));
+    taken.then_some(log)
+}
+
 /// After a push, as a server's post-receive hook: writes the `ref_update`s the server signs for it into
-/// `refs/plektaro/log` (RFC 0001, 7.3). What it wrote, to tell the pusher.
+/// `refs/plektaro/log` (RFC 0001, 7.3), and a head of the log as it now is (RFC 0001, 10). What it wrote, to tell the
+/// pusher.
 pub fn post_receive(repo: &Path, changes: &[RefChange], server: &mut ServerPush) -> Result<Vec<String>, AppError> {
     // Another push may move the log at the same time; then the moves are signed again on top of it.
     for _ in 0..5 {
         let work = LocalWork::open(repo)?;
-        let (log, attested) = server_moves(&work, server, changes);
-        if attested.is_empty() {
+        if work.verifier.rules().is_none() {
             return Ok(Vec::new());
         }
+        let (log, attested) = server_moves(&work, server, changes);
+        let Some(log) = with_head(log, server) else {
+            // A work that does not take the server's key gets nothing signed by it.
+            return Ok(Vec::new());
+        };
         let files: Vec<_> = log.files().collect();
         match append_log(repo, &files, "Record a push") {
-            Ok(_) => return Ok(attested.into_iter().map(|r| format!("signed the move of {r}")).collect()),
+            Ok(_) => {
+                let mut done: Vec<String> = attested.into_iter().map(|r| format!("signed the move of {r}")).collect();
+                done.push("signed a head of the log".into());
+                return Ok(done);
+            }
             Err(GitError::Git(_)) => continue,
             Err(error) => return Err(error.into()),
         }
@@ -263,6 +282,16 @@ pub fn merge_remote_log(repo: &Path, remote: &str) -> Result<String, AppError> {
     let theirs = LocalWork::at(repo.to_owned(), Some(&other), None)?;
     if !theirs.broken().is_empty() {
         return Err(AppError::Work(format!("the remote's log is broken: {}", theirs.broken().join("; "))));
+    }
+    // Nor one older than what the heads held here name – events withheld from it, or the log rolled back
+    // (RFC 0001, 10).
+    let ours = LocalWork::open(repo)?;
+    let lacking: Vec<String> = ours.verifier.heads().iter().flat_map(|head| head.lacking(&theirs.log)).collect();
+    if !lacking.is_empty() {
+        return Err(AppError::Work(format!(
+            "the remote's log is older than heads held here – withheld or rolled back: {}",
+            lacking.join("; ")
+        )));
     }
     Ok(match merge_log(repo, &other)? {
         Merged::Nothing => "nothing new".into(),

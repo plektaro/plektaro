@@ -39,9 +39,14 @@ the work. As the server's log moves ahead of yours, merge it before you push you
 plk log pull        # fetches the server's log and merges it: forward, or as a union of both
 ```
 
+With every push the server also signs a **head** of the log: what it held, now (kernoid RFC 0013, 4). A copy that
+lacks what one of its heads names is incomplete, and `plk verify log` says so. `plk log pull` refuses a remote log that
+is older than a head you already hold, because then events were withheld or the log was set back.
+
 A work that has not added the server's key gets nothing signed by it, and protected refs move only with a
-`ref_update` the pusher signs (`plk sign-ref`). **OPEN:** signed heads with every push (kernoid RFC 0013, 4); how a
-work's persons map to accounts when their handles differ.
+`ref_update` the pusher signs (`plk sign-ref`). **OPEN:**
+- heads written by devices when they sync;
+- how a work's persons map to accounts when their handles differ.
 
 ## Who may do what
 

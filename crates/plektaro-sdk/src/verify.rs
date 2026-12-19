@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kernoid_base::Sha256Hash;
 use kernoid_crypt::pq::HybridVerifyingKey;
-use kernoid_log::{ChainProblem, DeviceId, EventHash};
+use kernoid_log::{ChainProblem, DeviceId, EventHash, checkpoint::Checkpoint};
 
 use crate::{
     events::{Payload, Revocation, Verdict, valid_git_id, valid_handle},
@@ -164,6 +164,38 @@ pub struct Verifier {
     missing: Vec<String>,
     /// Events before the genesis: wrong if the genesis is there, otherwise the copy is not complete.
     early: Vec<EventHash>,
+    /// The heads of the log, signed by keys valid when they were written.
+    heads: Vec<SignedHead>,
+}
+
+/// A head of the log (kernoid RFC 0013, 4): what a device – a server, with every push – had of it.
+#[derive(Debug, Clone)]
+pub struct SignedHead {
+    /// The `kernoid_head` event.
+    pub event: EventHash,
+    /// Whose device signed it: a person's handle, or `work`.
+    pub by: String,
+    /// When, by the signer's clock: milliseconds since 1970-01-01 UTC.
+    pub wall_ms: u64,
+    /// What it names.
+    pub checkpoint: Checkpoint,
+}
+
+impl SignedHead {
+    /// What `log` lacks of what this head names: an empty list if it holds all of it.
+    pub fn lacking(&self, log: &WorkLog) -> Vec<String> {
+        self.checkpoint
+            .behind(log.events())
+            .into_iter()
+            .map(|behind| {
+                let held = behind.held.map_or("none".to_owned(), |held| format!("up to {}", held.seq));
+                format!(
+                    "a head of {} ({}) names device {} up to event {}; this copy holds {held}",
+                    self.by, self.event, behind.device, behind.named.seq
+                )
+            })
+            .collect()
+    }
 }
 
 impl Verifier {
@@ -185,6 +217,7 @@ impl Verifier {
             problems: Vec::new(),
             missing: Vec::new(),
             early: Vec::new(),
+            heads: Vec::new(),
         };
         let mut forked: BTreeMap<DeviceId, u64> = BTreeMap::new();
         for problem in log.events().verify() {
@@ -220,6 +253,9 @@ impl Verifier {
                 }
             }
         }
+        // A copy that lacks what one of its own heads names is not complete: something was left out.
+        let lacking: Vec<String> = verifier.heads.iter().flat_map(|head| head.lacking(log)).collect();
+        verifier.missing.extend(lacking);
         verifier
     }
 
@@ -478,6 +514,10 @@ impl Verifier {
                     return self.problem(Some(id), "a deployment is reported by a device of the work only");
                 }
             }
+            Payload::Head { .. } => match Checkpoint::from_event(record.event()) {
+                Ok(checkpoint) => self.heads.push(SignedHead { event: id, by: signer.clone(), wall_ms, checkpoint }),
+                Err(error) => return self.problem(Some(id), format!("a malformed kernoid_head: {error}")),
+            },
         }
         self.counted.insert(id);
     }
@@ -609,6 +649,11 @@ impl Verifier {
         &self.moves
     }
 
+    /// The heads of the log, in the log's order.
+    pub fn heads(&self) -> &[SignedHead] {
+        &self.heads
+    }
+
     /// What the verifier did not check, because it needs the Git objects.
     pub fn unchecked(&self) -> &'static [&'static str] {
         &[
@@ -718,7 +763,7 @@ impl Verifier {
 }
 
 /// The kinds of RFC 0001; others are of a later version and skipped.
-const KINDS: [&str; 18] = [
+const KINDS: [&str; 19] = [
     "person",
     "key_added",
     "key_revoked",
@@ -737,6 +782,7 @@ const KINDS: [&str; 18] = [
     "approval",
     "approval_withdrawn",
     "deployed",
+    "kernoid_head",
 ];
 
 fn describe(problem: &Problem) -> String {
