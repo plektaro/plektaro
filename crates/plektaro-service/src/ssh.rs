@@ -64,7 +64,12 @@ pub fn ssh_command(
             account.handle, request.repo.owner, request.repo.name
         )));
     }
-    Ok(Repositories::open(data)?.direct(&request.repo, request.service, protocol)?)
+    let mut repositories = Repositories::open(data)?;
+    let key = crate::server_key_file(data);
+    if key.exists() {
+        repositories = repositories.with_server_key(key);
+    }
+    Ok(repositories.direct(&request.repo, request.service, protocol, Some(&account.handle))?)
 }
 
 /// The line `sshd` gets from `AuthorizedKeysCommand` for a key of an account – it may only run `ssh serve` –, or none.

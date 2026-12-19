@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use plektaro_git::{
     GitError,
-    log::{LOG_REF, append_log, is_ancestor, log_files_at, log_head, log_rewrites_since, ref_value},
+    log::{LOG_REF, Merged, append_log, is_ancestor, log_files_at, log_head, log_rewrites_since, merge_log, ref_value},
 };
 use plektaro_sdk::{
     events::{Founder, Payload},
@@ -156,6 +156,121 @@ impl LocalWork {
     }
 }
 
+/// Where a server keeps its key: `.plektaro/server.key` in its folder.
+pub fn server_key_file(data: &Path) -> PathBuf {
+    data.join(".plektaro").join("server.key")
+}
+
+/// A server's side of a push: its key – a key of the work, if the work added it (`key_added` with the handle
+/// `work`) – and the account that pushes.
+#[derive(Debug)]
+pub struct ServerPush {
+    pub device: Device,
+    pub pusher: Option<String>,
+}
+
+impl ServerPush {
+    /// What the server tells its hooks: `PLEKTARO_SERVER_KEY` (the key's file) and `PLEKTARO_PUSHER` – none without a
+    /// key.
+    pub fn from_env() -> Result<Option<Self>, AppError> {
+        let Some(file) = std::env::var_os("PLEKTARO_SERVER_KEY") else { return Ok(None) };
+        let device = load_device(Path::new(&file))?;
+        let pusher = std::env::var("PLEKTARO_PUSHER").ok().filter(|p| !p.is_empty());
+        Ok(Some(ServerPush { device, pusher }))
+    }
+}
+
+/// The `ref_update`s a server signs for a push, on top of `work`'s log: one for every move that no allowed
+/// `ref_update` attests yet – by the pusher (`by`), or by the work itself where the pusher is no person of it and the
+/// ref is not protected. A move the rules do not allow either way gets none. The log with them, and the refs they
+/// attest. As every candidate is replayed by the verifier, a server whose key the work did not add signs nothing.
+fn server_moves(work: &LocalWork, server: &mut ServerPush, changes: &[RefChange]) -> (WorkLog, Vec<String>) {
+    let mut log = work.log.clone();
+    let mut attested = Vec::new();
+    if work.verifier.rules().is_none() {
+        return (log, attested);
+    }
+    let mut verifier = Verifier::new(&log);
+    for change in changes.iter().filter(|c| c.reference != LOG_REF) {
+        let (from, to) = (RefChange::value(&change.old), RefChange::value(&change.new));
+        let same = |m: &&plektaro_sdk::verify::RefMove| m.reference == change.reference && m.from == from && m.to == to;
+        if verifier.moves().iter().filter(same).any(|m| m.allowed.is_ok()) {
+            continue;
+        }
+        let mut whom = vec![server.pusher.clone()];
+        if server.pusher.is_some() {
+            whom.push(None);
+        }
+        for by in whom {
+            let mut trial = log.clone();
+            let payload = Payload::RefUpdate {
+                reference: change.reference.clone(),
+                from: from.clone(),
+                to: to.clone(),
+                by,
+                proposal: None,
+            };
+            let Ok(id) = server.device.write(&mut trial, now_ms(), &payload) else { break };
+            let checked = Verifier::new(&trial);
+            let allowed = checked.moves().iter().any(|m| m.event == id && m.allowed.is_ok());
+            if allowed && !checked.problems().iter().any(|p| p.event == Some(id)) {
+                (log, verifier) = (trial, checked);
+                attested.push(change.reference.clone());
+                break;
+            }
+        }
+    }
+    (log, attested)
+}
+
+/// After a push, as a server's post-receive hook: writes the `ref_update`s the server signs for it into
+/// `refs/plektaro/log` (RFC 0001, 7.3). What it wrote, to tell the pusher.
+pub fn post_receive(repo: &Path, changes: &[RefChange], server: &mut ServerPush) -> Result<Vec<String>, AppError> {
+    // Another push may move the log at the same time; then the moves are signed again on top of it.
+    for _ in 0..5 {
+        let work = LocalWork::open(repo)?;
+        let (log, attested) = server_moves(&work, server, changes);
+        if attested.is_empty() {
+            return Ok(Vec::new());
+        }
+        let files: Vec<_> = log.files().collect();
+        match append_log(repo, &files, "Record a push") {
+            Ok(_) => return Ok(attested.into_iter().map(|r| format!("signed the move of {r}")).collect()),
+            Err(GitError::Git(_)) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(AppError::Work("the log kept moving; the push is not recorded".into()))
+}
+
+/// Merges the log of a remote copy – fetched from `remote` into `refs/plektaro/remote-log` – into this repository's,
+/// as `plk log pull` does: a server adds its `ref_update`s to the log, so a device merges before it pushes its own.
+/// What was merged.
+pub fn merge_remote_log(repo: &Path, remote: &str) -> Result<String, AppError> {
+    let fetched = "refs/plektaro/remote-log";
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["fetch", "--quiet", "--no-tags", remote, &format!("+{LOG_REF}:{fetched}")])
+        .output()
+        .map_err(GitError::from)?;
+    if !output.status.success() {
+        return Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned()).into());
+    }
+    let Some(other) = ref_value(repo, fetched)? else { return Err(AppError::Work("the remote has no log".into())) };
+    let other = other.strip_prefix("git:").unwrap_or(&other).to_owned();
+    // The other copy is checked as one's own is: a log that is broken is not merged.
+    let theirs = LocalWork::at(repo.to_owned(), Some(&other), None)?;
+    if !theirs.broken().is_empty() {
+        return Err(AppError::Work(format!("the remote's log is broken: {}", theirs.broken().join("; "))));
+    }
+    Ok(match merge_log(repo, &other)? {
+        Merged::Nothing => "nothing new".into(),
+        Merged::Forward(commit) => format!("moved forward to {commit}"),
+        Merged::Union(commit) => format!("merged as {commit}"),
+    })
+}
+
 /// A ref a push moves: from `old` to `new`, object ids as git writes them, all zeros for none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefChange {
@@ -184,7 +299,10 @@ impl RefChange {
 /// `refs/plektaro/log` only moves forward and only gains files; a protected ref moves only as an allowed
 /// `ref_update` of the log – the one the push brings or one there was – says, as a fast-forward unless `force`, and
 /// without merges if its history is `linear`. A repository without a work is not checked. Why not, if not.
-pub fn pre_receive(repo: &Path, changes: &[RefChange]) -> Result<(), Vec<String>> {
+///
+/// With `server`, a move that no `ref_update` attests is allowed if the server may attest it for the pusher – as it
+/// does after the push ([`post_receive`]).
+pub fn pre_receive(repo: &Path, changes: &[RefChange], server: Option<&mut ServerPush>) -> Result<(), Vec<String>> {
     let fail = |error: AppError| vec![error.to_string()];
     let current = log_head(repo).map_err(|e| fail(e.into()))?;
     let mut refused = Vec::new();
@@ -214,8 +332,12 @@ pub fn pre_receive(repo: &Path, changes: &[RefChange]) -> Result<(), Vec<String>
             false => Err(refused),
         };
     };
+    let by_server = match server {
+        Some(server) => server_moves(&work, server, changes).1,
+        None => Vec::new(),
+    };
     for change in changes.iter().filter(|c| c.reference != LOG_REF) {
-        if let Err(why) = check_move(repo, &work, rules, change) {
+        if let Err(why) = check_move(repo, &work, rules, change, by_server.contains(&change.reference)) {
             refused.push(format!("{}: {why}", change.reference));
         }
     }
@@ -225,7 +347,13 @@ pub fn pre_receive(repo: &Path, changes: &[RefChange]) -> Result<(), Vec<String>
     }
 }
 
-fn check_move(repo: &Path, work: &LocalWork, rules: &RuleSet, change: &RefChange) -> Result<(), String> {
+fn check_move(
+    repo: &Path,
+    work: &LocalWork,
+    rules: &RuleSet,
+    change: &RefChange,
+    by_server: bool,
+) -> Result<(), String> {
     let Some(protect) = rules.protection(&change.reference) else { return Ok(()) };
     let (from, to) = (RefChange::value(&change.old), RefChange::value(&change.new));
     let mut reasons = Vec::new();
@@ -235,11 +363,11 @@ fn check_move(repo: &Path, work: &LocalWork, rules: &RuleSet, change: &RefChange
             reasons.push(why.clone());
         }
         same && m.allowed.is_ok()
-    });
+    }) || by_server;
     if !allowed {
         return Err(match reasons.is_empty() {
             true => format!(
-                "protected – push a signed ref_update from {} to {} in {LOG_REF} with it (plektaro sign-ref)",
+                "protected, and you may not move it from {} to {} (or push a signed ref_update in {LOG_REF} with it: plektaro sign-ref)",
                 from.as_deref().unwrap_or("nothing"),
                 to.as_deref().unwrap_or("nothing")
             ),

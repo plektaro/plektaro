@@ -363,6 +363,9 @@ pub struct ServerView {
     pub accounts: bool,
     /// Where the browser logs in (`/auth/login?next=<path>`), if the server has an OpenID provider.
     pub login: Option<String>,
+    /// The server's key (base64url), if it has one: a work that adds it (`key_added` with the handle `work`) gets a
+    /// `ref_update` signed by the server for every push.
+    pub key: Option<String>,
 }
 
 /// Someone's account, as they see it.
@@ -444,6 +447,7 @@ async fn server(State(shared): State<Shared>) -> Json<ServerView> {
     Json(ServerView {
         accounts: shared.accounts.is_some(),
         login: shared.login.as_ref().map(|_| "/auth/login".to_owned()),
+        key: shared.workspace().server_device().map(|device| device.public()),
     })
 }
 
@@ -590,7 +594,8 @@ fn git_unauthorized(text: &str) -> Response {
     response
 }
 
-/// Whether the caller may use `service` on the repository; the refusal git shows if not.
+/// Whether the caller may use `service` on the repository – with their account's handle, if they have one – or the
+/// refusal git shows.
 #[allow(clippy::result_large_err, reason = "the error is the finished answer, built once on the error path")]
 async fn git_allowed(
     shared: &Shared,
@@ -598,7 +603,7 @@ async fn git_allowed(
     owner: &str,
     name: &str,
     service: Service,
-) -> Result<(), Response> {
+) -> Result<Option<String>, Response> {
     let caller = match shared.caller(&axum::http::Method::GET, headers).await {
         Ok(caller) => caller,
         Err(ApiError(StatusCode::UNAUTHORIZED, text)) => return Err(git_unauthorized(&text)),
@@ -612,7 +617,8 @@ async fn git_allowed(
         Service::ReceivePack => Access::Write,
     };
     match (caller.may(&repo, access), &caller) {
-        (true, _) => Ok(()),
+        (true, Caller::Person(account)) => Ok(Some(account.handle.clone())),
+        (true, _) => Ok(None),
         (false, Caller::Nobody | Caller::New(_)) => Err(git_unauthorized("log in with an access token as password")),
         (false, _) => {
             Err(git_refusal(StatusCode::FORBIDDEN, &format!("you may not push to {owner}/{}", repo_name(name))))
@@ -691,9 +697,10 @@ async fn git_rpc(
         Some(b"gzip" | b"x-gzip") => true,
         Some(_) => return git_refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unknown content encoding"),
     };
-    if let Err(refusal) = git_allowed(&shared, &headers, &owner, &name, service).await {
-        return refusal;
-    }
+    let pusher = match git_allowed(&shared, &headers, &owner, &name, service).await {
+        Ok(pusher) => pusher,
+        Err(refusal) => return refusal,
+    };
     let git = match shared.git() {
         Ok(git) => git.clone(),
         Err(error) => return git_error(error),
@@ -710,7 +717,7 @@ async fn git_rpc(
         }
         let _ = writer.shutdown().await;
     });
-    match git.serve(&owner, repo_name(&name), service, git_protocol(&headers), reader, gzip).await {
+    match git.serve(&owner, repo_name(&name), service, git_protocol(&headers), pusher.as_deref(), reader, gzip).await {
         Ok(answer) => (
             [
                 (header::CONTENT_TYPE, format!("application/x-{}-result", service.name())),

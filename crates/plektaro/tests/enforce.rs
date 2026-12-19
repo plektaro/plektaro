@@ -46,10 +46,11 @@ impl Drop for Server {
     }
 }
 
-fn serve(data: &Path) -> Server {
+fn serve(data: &Path, open: bool) -> Server {
     let mut child = Command::new(PLEKTARO)
-        .args(["serve", "--open", "--port", "0", "--data"])
+        .args(["serve", "--port", "0", "--data"])
         .arg(data)
+        .args(open.then_some("--open"))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -60,10 +61,11 @@ fn serve(data: &Path) -> Server {
     Server(child, address)
 }
 
-fn post(address: &str, path: &str, body: &str) -> String {
+fn post(address: &str, path: &str, token: Option<&str>, body: &str) -> String {
     let mut stream = TcpStream::connect(address).unwrap();
+    let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
     let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST {path} HTTP/1.1\r\nHost: {address}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(request.as_bytes()).unwrap();
@@ -82,8 +84,8 @@ fn scratch(name: &str) -> PathBuf {
 #[test]
 fn a_server_lets_through_only_what_the_rules_allow() {
     let root = scratch("server");
-    let server = serve(&root.join("data"));
-    assert!(post(&server.1, "/api/v1/repos", r#"{"owner":"ada","name":"notes"}"#).starts_with("HTTP/1.1 201"));
+    let server = serve(&root.join("data"), true);
+    assert!(post(&server.1, "/api/v1/repos", None, r#"{"owner":"ada","name":"notes"}"#).starts_with("HTTP/1.1 201"));
     let url = format!("http://{}/ada/notes.git", server.1);
 
     // Ada's device and her work: main is protected – only maintainers move it, without merges.
@@ -117,7 +119,7 @@ fn a_server_lets_through_only_what_the_rules_allow() {
     };
 
     // Without a signed move, main is refused – the log, pushed with it, too: a push is all or nothing.
-    refused(&push(&[]), "protected – push a signed ref_update");
+    refused(&push(&[]), "protected, and you may not move it");
     // Signed, it goes through.
     ok(plektaro(&work, &["sign-ref", "--key", key, "refs/heads/main"]));
     ok(push(&[]));
@@ -156,4 +158,85 @@ fn a_server_lets_through_only_what_the_rules_allow() {
     // The topic branch moved without a signed move: free on the server, but not attested.
     let topic = plektaro(&mirror, &["verify", "ref", "refs/heads/topic"]);
     assert_eq!(topic.status.code(), Some(1), "{}", String::from_utf8_lossy(&topic.stdout));
+}
+
+#[test]
+fn a_server_signs_the_moves_it_lets_through() {
+    let root = scratch("signs");
+    let data = root.join("data");
+    let data_arg = data.to_str().unwrap();
+    ok(plektaro(&root, &["account", "--data", data_arg, "add", "ada"]));
+    let token = ok(plektaro(&root, &["account", "--data", data_arg, "token", "ada"])).trim().to_owned();
+    let server = serve(&data, false);
+    let made = post(&server.1, "/api/v1/repos", Some(&token), r#"{"owner":"ada","name":"notes"}"#);
+    assert!(made.starts_with("HTTP/1.1 201"), "{made}");
+    let url = format!("http://ada:{token}@{}/ada/notes.git", server.1);
+    let public = ok(plektaro(&root, &["server-key", "--data", data_arg]));
+    let public = public.lines().find_map(|l| l.strip_prefix("public ")).unwrap().to_owned();
+
+    // Ada's work: main is hers to move; release is no one's. The server's key becomes a key of the work.
+    let key = root.join("ada.key");
+    let key = key.to_str().unwrap();
+    ok(plektaro(&root, &["key", "new", "--key", key]));
+    let rules = root.join("rules.json");
+    std::fs::write(
+        &rules,
+        r#"{"rules": {"group": "maintainers"}, "members": {"group": "maintainers"},
+            "groups": {"maintainers": ["ada"], "release": []},
+            "protect": [{"refs": "refs/heads/main", "push": {"group": "maintainers"}},
+                        {"refs": "refs/heads/release", "push": {"group": "release"}}]}"#,
+    )
+    .unwrap();
+    let work = root.join("work");
+    std::fs::create_dir(&work).unwrap();
+    ok(git(&work, &["init", "-q", "--object-format=sha256"]));
+    ok(git(&work, &["remote", "add", "origin", &url]));
+    ok(git(&work, &["commit", "-q", "--allow-empty", "-m", "First"]));
+    ok(plektaro(
+        &work,
+        &["init", "--key", key, "--name", "notes", "--handle", "ada", "--rules", rules.to_str().unwrap()],
+    ));
+    let server_key = format!(r#"{{"kind":"key_added","handle":"work","device":"server","public":"{public}"}}"#);
+    ok(plektaro(&work, &["sign", "--key", key, &server_key]));
+    let text = |output: &Output| {
+        format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+    };
+
+    // Without signing anything herself, Ada's push is let through and recorded by the server.
+    let pushed = git(&work, &["push", "origin", "main", "refs/plektaro/log:refs/plektaro/log"]);
+    assert!(
+        pushed.status.success() && text(&pushed).contains("signed the move of refs/heads/main"),
+        "{}",
+        text(&pushed)
+    );
+    let topic = git(&work, &["push", "origin", "HEAD:refs/heads/topic"]);
+    assert!(topic.status.success() && text(&topic).contains("signed the move of refs/heads/topic"), "{}", text(&topic));
+    // What the rules do not allow her, the server does not sign, and refuses.
+    let release = git(&work, &["push", "origin", "HEAD:refs/heads/release"]);
+    assert!(
+        !release.status.success() && text(&release).contains("protected, and you may not move it"),
+        "{}",
+        text(&release)
+    );
+
+    // Her own log is behind the server's now: a new event of hers goes up only after merging it.
+    ok(plektaro(&work, &["sign", "--key", key, r#"{"kind":"person","handle":"lin"}"#]));
+    let behind = git(&work, &["push", "origin", "refs/plektaro/log:refs/plektaro/log"]);
+    // git refuses that itself ("fetch first"); forced, the server would ("only moves forward").
+    assert!(!behind.status.success() && text(&behind).contains("fetch first"), "{}", text(&behind));
+    let forced = git(&work, &["push", "--force", "origin", "refs/plektaro/log:refs/plektaro/log"]);
+    assert!(!forced.status.success() && text(&forced).contains("only moves forward"), "{}", text(&forced));
+    assert!(ok(plektaro(&work, &["log", "pull"])).starts_with("merged as "));
+    ok(git(&work, &["push", "origin", "refs/plektaro/log:refs/plektaro/log"]));
+
+    // A copy of the server verifies all of it: the log, and main as the result of a move the server signed for Ada.
+    let mirror = root.join("mirror.git");
+    ok(git(&root, &["clone", "-q", "--mirror", &url, mirror.to_str().unwrap()]));
+    let log = ok(plektaro(&mirror, &["verify", "log"]));
+    assert!(log.contains("\nvalid\n"), "{log}");
+    for reference in ["refs/heads/main", "refs/heads/topic"] {
+        let verified = ok(plektaro(&mirror, &["verify", "ref", reference]));
+        assert!(verified.contains("\nvalid\n"), "{reference}: {verified}");
+    }
+    assert_eq!(ok(plektaro(&work, &["log", "pull"])).trim(), "nothing new");
 }

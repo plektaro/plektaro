@@ -9,8 +9,9 @@ plektaro keeps the agreements about a work – who belongs to it, which rules ho
 approved which deployment – as signed events inside the work, under the ref `refs/plektaro/log`. They come with
 every clone, and anyone can check them with `plk verify`.
 
-Built so far: signing and verifying (`plk key`, `init`, `sign`, `sign-ref`, `verify`), and a server that refuses
-pushes that break the rules. Deployments and the web app's view of it are not built yet. The specification is
+Built so far: signing and verifying (`plk key`, `init`, `sign`, `sign-ref`, `verify`, `log pull`), and a server that
+refuses pushes that break the rules and signs a `ref_update` for every push it accepts ([Running a
+server](server.md#the-servers-key)). Deployments and the web app's view of it are not built yet. The specification is
 [RFC 0001 – Events and rules](https://github.com/plektaro/plektaro/blob/main/rfcs/0001-events-and-rules.md).
 
 ## Who enforces what

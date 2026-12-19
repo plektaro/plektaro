@@ -19,6 +19,30 @@ It speaks plain HTTP: put a proxy with TLS in front of a server that others reac
 Every push is checked against the rules of its work (`refs/plektaro/log`, see [Rules and approvals](rules.md))
 by a `pre-receive` hook that `serve` writes into every repository; `--no-rules` turns that off.
 
+## The server's key
+
+`serve` makes a key of its own the first time it starts (`.plektaro/server.key` in its folder);
+`plektaro server-key --data …` and `GET /api/v1/server` show it. A work that adds it as a key of its own lets the server
+sign a `ref_update` for every push it accepts, naming the person who pushed (`by`) – so people push without signing
+anything themselves:
+
+```sh
+plk sign '{"kind":"key_added","handle":"work","device":"code.example.org","public":"<the server key>"}'
+git push origin main refs/plektaro/log:refs/plektaro/log
+```
+
+The server lets a push to a protected ref through only if the rules allow the person who pushes to move it, and adds its
+`ref_update` to the log after the push (`post-receive`). An account's handle is taken to be the same person's handle in
+the work. As the server's log moves ahead of yours, merge it before you push your own events:
+
+```sh
+plk log pull        # fetches the server's log and merges it: forward, or as a union of both
+```
+
+A work that has not added the server's key gets nothing signed by it, and protected refs move only with a
+`ref_update` the pusher signs (`plk sign-ref`). **OPEN:** signed heads with every push (kernoid RFC 0013, 4); how a
+work's persons map to accounts when their handles differ.
+
 ## Who may do what
 
 - Every repository can be read by everyone.

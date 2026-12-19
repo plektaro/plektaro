@@ -90,8 +90,12 @@ impl Service {
 #[derive(Debug, Clone)]
 pub struct Repositories {
     root: PathBuf,
-    /// The program every push is checked by: `<program> hook pre-receive` (RFC 0001, 11).
+    /// The program every push is checked by: `<program> hook pre-receive` (RFC 0001, 11), and whose `hook
+    /// post-receive` writes what the server signs.
     hook: Option<PathBuf>,
+    /// The server's key – a key of the works it hosts, if they added it – given to the hooks as
+    /// `PLEKTARO_SERVER_KEY`.
+    server_key: Option<PathBuf>,
 }
 
 impl Repositories {
@@ -107,11 +111,12 @@ impl Repositories {
         }
         let root = root.into();
         std::fs::create_dir_all(&root)?;
-        Ok(Repositories { root, hook: None })
+        Ok(Repositories { root, hook: None, server_key: None })
     }
 
     /// Lets `program` check every push – `<program> hook pre-receive`, run by git in the repository with the pushed
-    /// objects in quarantine – and writes the hook into every repository there is.
+    /// objects in quarantine – and record it afterwards (`hook post-receive`); writes the hooks into every
+    /// repository there is.
     pub fn with_hook(mut self, program: impl Into<PathBuf>) -> Result<Self, GitError> {
         self.hook = Some(program.into());
         for repo in self.list()? {
@@ -120,21 +125,29 @@ impl Repositories {
         Ok(self)
     }
 
+    /// Gives the hooks the server's key (a file with its seed).
+    pub fn with_server_key(mut self, file: impl Into<PathBuf>) -> Self {
+        self.server_key = Some(file.into());
+        self
+    }
+
     fn install_hook(&self, path: &Path) -> Result<(), GitError> {
         let Some(program) = &self.hook else { return Ok(()) };
         let program = program.to_str().ok_or(GitError::Invalid("the program's path is not UTF-8"))?;
         let quoted = format!("'{}'", program.replace('\'', "'\\''"));
-        let script = format!(
-            "#!/bin/sh\n# Written by plektaro: every push is checked against the work's rules (RFC 0001).\nexec {quoted} hook pre-receive\n"
-        );
         let hooks = path.join("hooks");
         std::fs::create_dir_all(&hooks)?;
-        let file = hooks.join("pre-receive");
-        std::fs::write(&file, script)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
+        for name in ["pre-receive", "post-receive"] {
+            let script = format!(
+                "#!/bin/sh\n# Written by plektaro: every push is checked against the work's rules (RFC 0001).\nexec {quoted} hook {name}\n"
+            );
+            let file = hooks.join(name);
+            std::fs::write(&file, script)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
+            }
         }
         Ok(())
     }
@@ -201,7 +214,7 @@ impl Repositories {
     pub async fn advertise(&self, repo: &Repo, service: Service, protocol: Option<&str>) -> Result<Vec<u8>, GitError> {
         let path = self.find(repo)?;
         let version2 = protocol.is_some_and(|p| p.split(':').any(|pair| pair == "version=2"));
-        let output = service_command(service, &path, protocol)?.arg("--advertise-refs").output().await?;
+        let output = service_command(service, &path, protocol, None)?.arg("--advertise-refs").output().await?;
         if !output.status.success() {
             return Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
         }
@@ -216,12 +229,15 @@ impl Repositories {
     }
 
     /// Runs a service on a client's request (`POST git-upload-pack` or `git-receive-pack`) and gives its answer as it
-    /// comes. `gzip` says the request is compressed (`Content-Encoding: gzip`).
+    /// comes. `gzip` says the request is compressed (`Content-Encoding: gzip`); `pusher` is the account that pushes,
+    /// for the hooks (`PLEKTARO_PUSHER`).
+    #[allow(clippy::too_many_arguments, reason = "each is one part of the request")]
     pub async fn serve(
         &self,
         repo: &Repo,
         service: Service,
         protocol: Option<&str>,
+        pusher: Option<&str>,
         mut request: impl AsyncRead + Send + Unpin + 'static,
         gzip: bool,
     ) -> Result<ChildStdout, GitError> {
@@ -245,7 +261,7 @@ impl Repositories {
                 Box::new(io::Cursor::new(plain))
             }
         };
-        let mut child = service_command(service, &path, protocol)?
+        let mut child = service_command(service, &path, protocol, Some(&self.hook_env(pusher)?))?
             .arg("--stateless-rpc")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -272,8 +288,19 @@ impl Repositories {
         repo: &Repo,
         service: Service,
         protocol: Option<&str>,
+        pusher: Option<&str>,
     ) -> Result<std::process::Command, GitError> {
-        std_service_command(service, &self.find(repo)?, protocol)
+        std_service_command(service, &self.find(repo)?, protocol, Some(&self.hook_env(pusher)?))
+    }
+
+    /// What the hooks of a push are told: the server's key and who pushes (an account's handle, checked) – or
+    /// nothing, so that nothing from outside comes through.
+    fn hook_env(&self, pusher: Option<&str>) -> Result<HookEnv, GitError> {
+        let pusher = match pusher {
+            Some(pusher) => Some(name(pusher).map_err(|_| GitError::Invalid("not a handle"))?),
+            None => None,
+        };
+        Ok(HookEnv { server_key: self.server_key.clone(), pusher })
     }
 }
 
@@ -292,17 +319,39 @@ fn std_git() -> std::process::Command {
     command
 }
 
-/// A service on a repository; pushes are checked (`receive.fsckObjects`).
-fn service_command(service: Service, path: &Path, protocol: Option<&str>) -> Result<Command, GitError> {
-    Ok(Command::from(std_service_command(service, path, protocol)?))
+/// What the hooks of a push are told.
+#[derive(Debug, Clone)]
+struct HookEnv {
+    server_key: Option<PathBuf>,
+    pusher: Option<String>,
+}
+
+/// A service on a repository; pushes are checked (`receive.fsckObjects`). `hooks`: what the hooks are told.
+fn service_command(
+    service: Service,
+    path: &Path,
+    protocol: Option<&str>,
+    hooks: Option<&HookEnv>,
+) -> Result<Command, GitError> {
+    Ok(Command::from(std_service_command(service, path, protocol, hooks)?))
 }
 
 fn std_service_command(
     service: Service,
     path: &Path,
     protocol: Option<&str>,
+    hooks: Option<&HookEnv>,
 ) -> Result<std::process::Command, GitError> {
     let mut command = std_git();
+    command.env_remove("PLEKTARO_SERVER_KEY").env_remove("PLEKTARO_PUSHER");
+    if let Some(hooks) = hooks {
+        if let Some(key) = &hooks.server_key {
+            command.env("PLEKTARO_SERVER_KEY", key);
+        }
+        if let Some(pusher) = &hooks.pusher {
+            command.env("PLEKTARO_PUSHER", pusher);
+        }
+    }
     command.args(["-c", "receive.fsckObjects=true", service.command()]).arg(path);
     if let Some(protocol) = protocol {
         // Passed on to git as GIT_PROTOCOL, so only what the protocol knows: `key=value` pairs separated by colons.

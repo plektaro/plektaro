@@ -19,7 +19,10 @@ pub use plektaro_sdk::{
     verify::{Answer, Outcome},
 };
 pub use ssh::{SshRequest, authorized_key, ssh_command};
-pub use work::{LocalWork, RefChange, default_key_file, load_device, new_device, pre_receive};
+pub use work::{
+    LocalWork, RefChange, ServerPush, default_key_file, load_device, merge_remote_log, new_device, post_receive,
+    pre_receive, server_key_file,
+};
 
 mod accounts;
 mod ssh;
@@ -80,9 +83,15 @@ impl Workspace {
 
     /// A workspace whose repositories live in `folder` and whose every push is checked by `program`
     /// (`<program> hook pre-receive`) against the work's rules.
+    /// The server keeps a key of its own (`.plektaro/server.key`, made the first time), with which it signs a
+    /// `ref_update` for every push it accepts – in the works that added it as a key of theirs (RFC 0001, 7.3).
     pub fn open_enforcing(folder: impl Into<PathBuf>, program: impl Into<PathBuf>) -> Result<Self, AppError> {
         let folder = folder.into();
-        let repositories = Repositories::open(&folder)?.with_hook(program)?;
+        let key = server_key_file(&folder);
+        if !key.exists() {
+            new_device(&key)?;
+        }
+        let repositories = Repositories::open(&folder)?.with_hook(program)?.with_server_key(key);
         Ok(Workspace { store: Store::new(), git: Some(Git { repositories }), folder: Some(folder) })
     }
 
@@ -99,6 +108,12 @@ impl Workspace {
     /// Every item.
     pub fn items(&self) -> &[Item] {
         self.store.items()
+    }
+
+    /// The server's key, if it has one: what a work adds as a key of its own (`key_added` with the handle `work`).
+    pub fn server_device(&self) -> Option<Device> {
+        let file = server_key_file(self.folder.as_deref()?);
+        file.exists().then(|| load_device(&file).ok()).flatten()
     }
 
     /// The accounts of this workspace's server, kept beside its repositories.
@@ -144,17 +159,19 @@ impl Git {
     }
 
     /// Runs a service on a client's request and gives its answer as it comes. Who may ask is the caller's to check
-    /// ([`may`]).
+    /// ([`may`]); `pusher` is the account that asks, for the server's `ref_update`s.
+    #[allow(clippy::too_many_arguments, reason = "each is one part of the request")]
     pub async fn serve(
         &self,
         owner: &str,
         name: &str,
         service: Service,
         protocol: Option<&str>,
+        pusher: Option<&str>,
         request: impl AsyncRead + Send + Unpin + 'static,
         gzip: bool,
     ) -> Result<ChildStdout, AppError> {
-        Ok(self.repositories.serve(&Repo::new(owner, name)?, service, protocol, request, gzip).await?)
+        Ok(self.repositories.serve(&Repo::new(owner, name)?, service, protocol, pusher, request, gzip).await?)
     }
 }
 

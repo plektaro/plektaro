@@ -162,7 +162,7 @@ async fn accounts_push_with_their_tokens_only_to_their_own() {
     let items = Some(r#"{"title":"tea"}"#);
     assert_eq!(send(&router, json_request("POST", "/api/v1/items", None, items)).await.0, StatusCode::UNAUTHORIZED);
     let (_, _, body) = send(&router, json_request("GET", "/api/v1/server", None, None)).await;
-    assert_eq!(body, r#"{"accounts":true,"login":null}"#);
+    assert_eq!(body, r#"{"accounts":true,"login":null,"key":null}"#);
 
     // Tokens and keys through the API.
     let (status, _, body) =
@@ -349,7 +349,7 @@ async fn people_log_in_with_their_provider_and_choose_a_handle() {
     .unwrap();
     let router = router(Workspace::open(folder.join("data")).unwrap(), mode);
     let (_, _, body) = send(&router, json_request("GET", "/api/v1/server", None, None)).await;
-    assert_eq!(body, r#"{"accounts":true,"login":"/auth/login"}"#);
+    assert_eq!(body, r#"{"accounts":true,"login":"/auth/login","key":null}"#);
 
     // The login, as a browser goes it.
     let (status, headers, _) = send(&router, json_request("GET", "/auth/login?next=/ada", None, None)).await;

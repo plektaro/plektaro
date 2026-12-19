@@ -124,22 +124,86 @@ pub fn log_rewrites_since(repo: &Path, tip: &str, since: Option<&str>) -> Result
 /// are all there already. Files that are there are left as they are. The new head, if there is one.
 pub fn append_log(repo: &Path, files: &[(String, Vec<u8>)], message: &str) -> Result<Option<String>, GitError> {
     let head = log_head(repo)?;
-    let known: std::collections::BTreeSet<String> = match &head {
-        Some(_) => {
-            let mut list = git(repo);
-            list.args(["ls-tree", "-r", "-z", "--name-only", LOG_REF]);
-            run(list, None)?
-                .split(|b| *b == 0)
-                .filter(|p| !p.is_empty())
-                .map(|p| String::from_utf8_lossy(p).into_owned())
-                .collect()
-        }
+    let known = match &head {
+        Some(head) => tree_paths(repo, head)?,
         None => Default::default(),
     };
     let new: Vec<&(String, Vec<u8>)> = files.iter().filter(|(path, _)| !known.contains(path)).collect();
     if new.is_empty() {
         return Ok(None);
     }
+    let parents: Vec<&str> = head.iter().map(String::as_str).collect();
+    commit_log(repo, head.as_deref(), &new, &parents, message).map(Some)
+}
+
+/// What merging another copy of the log into `refs/plektaro/log` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Merged {
+    /// The other copy had nothing new.
+    Nothing,
+    /// The log moved forward to the other copy.
+    Forward(String),
+    /// A merge commit whose tree is the union of both (RFC 0001, 6.1).
+    Union(String),
+}
+
+/// Merges another copy of the log – the commit `other`, fetched into the repository – into `refs/plektaro/log`: as a
+/// fast-forward where one holds the other, otherwise as a merge commit with the union of both trees. Two copies never
+/// disagree about a file, as a file's name is its content's id; if they do, one is broken and nothing is merged.
+pub fn merge_log(repo: &Path, other: &str) -> Result<Merged, GitError> {
+    let other = object_id(other)?.to_owned();
+    let Some(head) = log_head(repo)? else {
+        move_log(repo, None, &other)?;
+        return Ok(Merged::Forward(other));
+    };
+    if is_ancestor(repo, &other, &head)? {
+        return Ok(Merged::Nothing);
+    }
+    if is_ancestor(repo, &head, &other)? {
+        move_log(repo, Some(&head), &other)?;
+        return Ok(Merged::Forward(other));
+    }
+    let ours: std::collections::BTreeMap<String, Vec<u8>> = log_files_at(repo, &head)?.into_iter().collect();
+    let mut new = Vec::new();
+    for (path, content) in log_files_at(repo, &other)? {
+        match ours.get(&path) {
+            Some(same) if *same == content => {}
+            Some(_) => return Err(GitError::Invalid("the two copies of the log hold different files of one name")),
+            None => new.push((path, content)),
+        }
+    }
+    let new: Vec<&(String, Vec<u8>)> = new.iter().collect();
+    commit_log(repo, Some(&head), &new, &[&head, &other], "Merge another copy of the log").map(Merged::Union)
+}
+
+/// The paths of the files in a commit of the log.
+fn tree_paths(repo: &Path, commit: &str) -> Result<std::collections::BTreeSet<String>, GitError> {
+    let mut list = git(repo);
+    list.args(["ls-tree", "-r", "-z", "--name-only", object_id(commit)?]);
+    Ok(run(list, None)?
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect())
+}
+
+/// Moves `refs/plektaro/log` to `to`, only from where it was (`from`, or from nowhere): of two writers at once, one
+/// fails.
+fn move_log(repo: &Path, from: Option<&str>, to: &str) -> Result<(), GitError> {
+    let mut update = git(repo);
+    update.args(["update-ref", LOG_REF, to, from.unwrap_or("")]);
+    run(update, None).map(|_| ())
+}
+
+/// A commit of the log: the tree of `base` (or none) with `new` added, with `parents`; `refs/plektaro/log` moved to
+/// it from `base`. The commit.
+fn commit_log(
+    repo: &Path,
+    base: Option<&str>,
+    new: &[&(String, Vec<u8>)],
+    parents: &[&str],
+    message: &str,
+) -> Result<String, GitError> {
     // A private index, so that a work tree and its index stay as they are.
     let index = tempfile_path(repo)?;
     let with_index = |args: &[&str]| {
@@ -148,8 +212,8 @@ pub fn append_log(repo: &Path, files: &[(String, Vec<u8>)], message: &str) -> Re
         command
     };
     let result = (|| {
-        if head.is_some() {
-            run(with_index(&["read-tree", LOG_REF]), None)?;
+        if let Some(base) = base {
+            run(with_index(&["read-tree", object_id(base)?]), None)?;
         }
         for (path, content) in new {
             if !is_log_path(path) {
@@ -162,8 +226,8 @@ pub fn append_log(repo: &Path, files: &[(String, Vec<u8>)], message: &str) -> Re
         let tree = run(with_index(&["write-tree"]), None)?;
         let tree = String::from_utf8_lossy(&tree).trim().to_owned();
         let mut commit = with_index(&["commit-tree", &tree, "-m", message]);
-        if let Some(parent) = &head {
-            commit.args(["-p", parent]);
+        for parent in parents {
+            commit.args(["-p", object_id(parent)?]);
         }
         commit
             .env("GIT_AUTHOR_NAME", "plektaro")
@@ -172,17 +236,8 @@ pub fn append_log(repo: &Path, files: &[(String, Vec<u8>)], message: &str) -> Re
             .env("GIT_COMMITTER_EMAIL", "plektaro@localhost");
         let commit = run(commit, None)?;
         let commit = String::from_utf8_lossy(&commit).trim().to_owned();
-        // Moves the ref only from where it was: of two writers at once, one fails.
-        let old = head.clone().unwrap_or_default();
-        let mut update = git(repo);
-        update.args(["update-ref", LOG_REF, &commit]);
-        if head.is_some() {
-            update.arg(&old);
-        } else {
-            update.arg("");
-        }
-        run(update, None)?;
-        Ok(Some(commit))
+        move_log(repo, base, &commit)?;
+        Ok(commit)
     })();
     let _ = std::fs::remove_file(&index);
     result

@@ -750,6 +750,13 @@
             "type": "boolean",
             "description": "Whether it has accounts; if not, everyone may do everything."
           },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The server's key (base64url), if it has one: a work that adds it (`key_added` with the handle `work`) gets a\n`ref_update` signed by the server for every push."
+          },
           "login": {
             "type": [
               "string",

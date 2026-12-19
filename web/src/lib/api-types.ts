@@ -241,6 +241,11 @@ export interface components {
         ServerView: {
             /** @description Whether it has accounts; if not, everyone may do everything. */
             accounts: boolean;
+            /**
+             * @description The server's key (base64url), if it has one: a work that adds it (`key_added` with the handle `work`) gets a
+             *     `ref_update` signed by the server for every push.
+             */
+            key?: string | null;
             /** @description Where the browser logs in (`/auth/login?next=<path>`), if the server has an OpenID provider. */
             login?: string | null;
         };

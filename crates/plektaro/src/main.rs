@@ -14,8 +14,9 @@ use clap::{Parser, Subcommand};
 
 use plektaro_http::{LoginSettings, Mode};
 use plektaro_service::{
-    Accounts, Answer, Device, LocalWork, Outcome, Payload, RefChange, RuleSet, Workspace, authorized_key,
-    default_key_file, load_device, new_device, pre_receive, ssh_command,
+    Accounts, Answer, Device, LocalWork, Outcome, Payload, RefChange, RuleSet, ServerPush, Workspace, authorized_key,
+    default_key_file, load_device, merge_remote_log, new_device, post_receive, pre_receive, server_key_file,
+    ssh_command,
 };
 
 /// Where every work comes together: branches, merges and signed approvals for any kind of work.
@@ -144,10 +145,25 @@ enum Command {
         #[arg(long)]
         from: Option<String>,
     },
-    /// What git runs on a server: checks a push against the work's rules (pre-receive).
+    /// The log of a work and its other copies.
+    Log {
+        /// The repository.
+        #[arg(long, default_value = ".", global = true)]
+        repo: PathBuf,
+        #[command(subcommand)]
+        what: LogCommand,
+    },
+    /// The server's key: what a work adds as a key of its own, so that the server signs a ref_update for every push
+    /// (`plektaro sign '{"kind":"key_added","handle":"work","device":"<server>","public":"<public>"}'`).
+    ServerKey {
+        /// The server's folder; the key is made when `serve` first starts.
+        #[arg(long, default_value = "plektaro-data")]
+        data: PathBuf,
+    },
+    /// What git runs on a server: checks a push against the work's rules (pre-receive) and records it (post-receive).
     #[command(hide = true)]
     Hook {
-        /// The hook: pre-receive.
+        /// The hook: pre-receive or post-receive.
         name: String,
     },
 }
@@ -191,6 +207,16 @@ enum SshCommand {
     Serve {
         #[arg(long)]
         account: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum LogCommand {
+    /// Fetches the log of a remote and merges it into this one – before pushing, as a server adds its ref_updates.
+    Pull {
+        /// The remote.
+        #[arg(default_value = "origin")]
+        remote: String,
     },
 }
 
@@ -381,17 +407,35 @@ fn main() -> anyhow::Result<()> {
         Command::SignRef { repo, key, reference, from } => {
             println!("{}", LocalWork::sign_ref(repo, &mut device(key)?, &reference, from.as_deref())?);
         }
+        Command::Log { repo, what } => match what {
+            LogCommand::Pull { remote } => println!("{}", merge_remote_log(&repo, &remote)?),
+        },
+        Command::ServerKey { data } => {
+            let device = load_device(&server_key_file(&data))?;
+            println!("key {}", device.key_id());
+            println!("public {}", device.public());
+        }
         Command::Hook { name } => {
-            anyhow::ensure!(name == "pre-receive", "no hook {name}");
+            anyhow::ensure!(name == "pre-receive" || name == "post-receive", "no hook {name}");
             let mut changes = Vec::new();
             for line in std::io::stdin().lock().lines() {
                 changes.push(RefChange::parse(&line?).context("a line of the hook's input")?);
             }
-            if let Err(reasons) = pre_receive(&std::env::current_dir()?, &changes) {
-                for reason in reasons {
-                    eprintln!("plektaro: {reason}");
+            let mut server = ServerPush::from_env()?;
+            let repo = std::env::current_dir()?;
+            if name == "pre-receive" {
+                if let Err(reasons) = pre_receive(&repo, &changes, server.as_mut()) {
+                    for reason in reasons {
+                        eprintln!("plektaro: {reason}");
+                    }
+                    std::process::exit(1);
                 }
-                std::process::exit(1);
+            } else if let Some(server) = server.as_mut() {
+                // The push has happened; what goes wrong here is told, not refused.
+                match post_receive(&repo, &changes, server) {
+                    Ok(done) => done.iter().for_each(|line| eprintln!("plektaro: {line}")),
+                    Err(error) => eprintln!("plektaro: the push is not recorded in the log: {error}"),
+                }
             }
         }
     }
