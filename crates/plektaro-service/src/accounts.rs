@@ -13,7 +13,7 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD},
 };
-use plektaro_core::{NameError, Repo, name};
+use plektaro_core::{NameError, name};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -67,6 +67,33 @@ pub enum AccountError {
     /// The database could not be opened.
     #[error(transparent)]
     Open(#[from] DatabaseError),
+    /// Not an organisation of this server.
+    #[error("no organisation {0}")]
+    NoOrg(String),
+    /// A handle of an organisation where a person's is needed.
+    #[error("{0} is an organisation, not a person")]
+    NotPerson(String),
+    /// Not a member of the organisation.
+    #[error("{0} is not a member of {1}")]
+    NotMember(String, String),
+    /// An organisation keeps at least one owner.
+    #[error("{0} would have no owner")]
+    LastOwner(String),
+    /// No such team.
+    #[error("no team {0}")]
+    NoTeam(String),
+    /// No such repository – or one the caller may not see.
+    #[error("no repository {0}/{1}")]
+    NoRepo(String, String),
+    /// The repository is there already.
+    #[error("the repository {0}/{1} exists already")]
+    RepoExists(String, String),
+    /// Not a collaborator of the repository.
+    #[error("{0} is not a collaborator")]
+    NotCollaborator(String),
+    /// Not allowed.
+    #[error("{0}")]
+    Forbidden(String),
     /// The file of accounts from before the database.
     #[error("the accounts' file: {0}")]
     Import(String),
@@ -262,7 +289,7 @@ impl Accounts {
     /// The account with this handle, if there is one.
     async fn find(&self, handle: &str) -> Result<Option<Account>, AccountError> {
         let found = with_pool!(&self.database, pool => {
-            let row = sqlx::query("SELECT handle, name, issuer, subject FROM plektaro_accounts WHERE handle = $1").bind(handle).fetch_optional(pool).await?;
+            let row = sqlx::query("SELECT handle, name, issuer, subject FROM plektaro_accounts WHERE handle = $1 AND kind = 'person'").bind(handle).fetch_optional(pool).await?;
             row.as_ref().map(account_of).transpose()?
         });
         match found {
@@ -274,7 +301,7 @@ impl Accounts {
     /// Every account, ordered by handle.
     pub async fn list(&self) -> Result<Vec<Account>, AccountError> {
         let accounts = with_pool!(&self.database, pool => {
-            let rows = sqlx::query("SELECT handle, name, issuer, subject FROM plektaro_accounts ORDER BY handle").fetch_all(pool).await?;
+            let rows = sqlx::query("SELECT handle, name, issuer, subject FROM plektaro_accounts WHERE kind = 'person' ORDER BY handle").fetch_all(pool).await?;
             rows.iter().map(account_of).collect::<Result<Vec<_>, _>>()?
         });
         let mut complete = Vec::with_capacity(accounts.len());
@@ -433,24 +460,6 @@ impl Accounts {
     }
 }
 
-/// What someone wants to do with a repository.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Access {
-    /// Clone and fetch.
-    Read,
-    /// Push.
-    Write,
-}
-
-/// Whether `who` (an account's handle, or no one) may do `access` with `repo`. For now every repository is public
-/// and only its owner writes. OPEN: private repositories, organisations, teams and collaborators.
-pub fn may(who: Option<&str>, repo: &Repo, access: Access) -> bool {
-    match access {
-        Access::Read => true,
-        Access::Write => who == Some(repo.owner.as_str()),
-    }
-}
-
 fn checked_title(title: &str) -> Result<String, AccountError> {
     let title = title.trim();
     match (1..=100).contains(&title.chars().count()) && !title.chars().any(char::is_control) {
@@ -485,7 +494,7 @@ fn hash(secret: &str) -> String {
     Sha256::digest(secret.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
@@ -573,6 +582,7 @@ mod tests {
             return;
         };
         let root = folder("postgres");
+        let _one = crate::database::POSTGRES_TESTS.lock().await;
         let accounts = Accounts::connect(&root, Some(&url)).await.unwrap();
         let Database::Postgres(pool) = accounts.database() else { panic!("not PostgreSQL") };
         sqlx::query("DELETE FROM plektaro_accounts").execute(pool).await.unwrap();
@@ -605,14 +615,5 @@ mod tests {
         std::fs::copy(root.join(".plektaro/accounts.json.imported"), root.join(".plektaro/accounts.json")).unwrap();
         assert!(matches!(Accounts::connect(&root, None).await, Err(AccountError::Import(_))));
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn only_owners_write() {
-        let repo = Repo::new("ada", "notes").unwrap();
-        assert!(may(None, &repo, Access::Read));
-        assert!(may(Some("ada"), &repo, Access::Write));
-        assert!(!may(Some("lin"), &repo, Access::Write));
-        assert!(!may(None, &repo, Access::Write));
     }
 }

@@ -71,11 +71,13 @@ async fn repositories_are_pushed_and_cloned_over_http() {
 
     let (status, body) = call(&router, "POST", "/api/v1/repos", Some(r#"{"owner":"ada","name":"notes"}"#)).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    assert_eq!(body, r#"{"owner":"ada","name":"notes","path":"/ada/notes.git"}"#);
+    assert_eq!(body, r#"{"owner":"ada","name":"notes","path":"/ada/notes.git","private":false}"#);
     let (status, _) = call(&router, "POST", "/api/v1/repos", Some(r#"{"owner":"ada","name":"notes"}"#)).await;
     assert_eq!(status, StatusCode::CONFLICT);
     let (status, _) = call(&router, "POST", "/api/v1/repos", Some(r#"{"owner":"Ada","name":"x"}"#)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let private = Some(r#"{"owner":"ada","name":"x","private":true}"#);
+    assert_eq!(call(&router, "POST", "/api/v1/repos", private).await.0, StatusCode::UNPROCESSABLE_ENTITY);
     let (status, _) = call(&router, "GET", "/ada/notes.git/info/refs", None).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "the dumb protocol");
     let (status, _) = call(&router, "POST", "/ada/notes.git/git-receive-pack", Some("0000")).await;
@@ -115,7 +117,7 @@ async fn repositories_are_pushed_and_cloned_over_http() {
     .unwrap();
 
     let (_, body) = call(&router, "GET", "/api/v1/repos", None).await;
-    assert_eq!(body, r#"[{"owner":"ada","name":"notes","path":"/ada/notes.git"}]"#);
+    assert_eq!(body, r#"[{"owner":"ada","name":"notes","path":"/ada/notes.git","private":false}]"#);
 }
 
 /// A request with headers, and what came back.
@@ -235,6 +237,123 @@ async fn accounts_push_with_their_tokens_only_to_their_own() {
     }
     assert_eq!(call(&router, "GET", "/api/v1/ready", None).await.0, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(call(&router, "GET", "/api/v1/health", None).await.0, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn organisations_teams_and_private_repositories() {
+    let folder = std::env::temp_dir().join(format!("plektaro-http-orgs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let workspace = Workspace::open(folder.join("data")).unwrap();
+    let accounts = Accounts::connect(&folder.join("data"), None).await.unwrap();
+    let mut tokens = std::collections::HashMap::new();
+    for who in ["ada", "lin", "sam"] {
+        accounts.create(who, None, None).await.unwrap();
+        tokens.insert(who, format!("Bearer {}", accounts.add_token(who, "test").await.unwrap().1));
+    }
+    let router = router(workspace, Mode::Accounts { accounts, login: None });
+    let as_ = |who: &str, method: &str, uri: &str, body: Option<&str>| {
+        let auth = tokens.get(who).map(|t| ("authorization", t.as_str()));
+        json_request(method, uri, auth, body)
+    };
+    let status = |request| async { send(&router, request).await.0 };
+    let body = |request| async { send(&router, request).await.2 };
+
+    // Ada makes an organisation; its handle is taken for people too.
+    assert_eq!(status(as_("ada", "POST", "/api/v1/orgs", Some(r#"{"handle":"falk"}"#))).await, StatusCode::CREATED);
+    assert_eq!(status(as_("lin", "POST", "/api/v1/orgs", Some(r#"{"handle":"falk"}"#))).await, StatusCode::CONFLICT);
+    assert_eq!(status(as_("", "POST", "/api/v1/orgs", Some(r#"{"handle":"x"}"#))).await, StatusCode::UNAUTHORIZED);
+    let member = Some(r#"{"role":"member"}"#);
+    assert_eq!(status(as_("ada", "PUT", "/api/v1/orgs/falk/members/lin", member)).await, StatusCode::OK);
+    assert_eq!(status(as_("lin", "PUT", "/api/v1/orgs/falk/members/sam", member)).await, StatusCode::FORBIDDEN);
+    assert_eq!(status(as_("sam", "GET", "/api/v1/orgs/falk/members", None)).await, StatusCode::NOT_FOUND);
+    assert_eq!(
+        body(as_("lin", "GET", "/api/v1/user/orgs", None)).await,
+        r#"[{"handle":"falk","name":null,"role":"member"}]"#
+    );
+    assert_eq!(
+        status(as_("ada", "DELETE", "/api/v1/orgs/falk/members/ada", None)).await,
+        StatusCode::CONFLICT,
+        "the last owner"
+    );
+
+    // Lin, a member, makes a private repository of it: only members see it.
+    let site = Some(r#"{"owner":"falk","name":"site","private":true}"#);
+    assert_eq!(status(as_("sam", "POST", "/api/v1/repos", site)).await, StatusCode::FORBIDDEN);
+    assert_eq!(status(as_("lin", "POST", "/api/v1/repos", site)).await, StatusCode::CREATED);
+    assert_eq!(body(as_("", "GET", "/api/v1/repos", None)).await, "[]");
+    assert_eq!(body(as_("sam", "GET", "/api/v1/repos", None)).await, "[]");
+    assert!(body(as_("ada", "GET", "/api/v1/repos", None)).await.contains(r#""name":"site""#));
+    assert_eq!(status(as_("", "GET", "/api/v1/repos/falk/site", None)).await, StatusCode::NOT_FOUND);
+    assert!(body(as_("lin", "GET", "/api/v1/repos/falk/site", None)).await.contains(r#""permission":"read""#));
+    assert!(body(as_("ada", "GET", "/api/v1/repos/falk/site", None)).await.contains(r#""permission":"admin""#));
+
+    // A team gives Lin write.
+    let write = Some(r#"{"permission":"write"}"#);
+    assert_eq!(status(as_("ada", "PUT", "/api/v1/orgs/falk/teams/web", write)).await, StatusCode::OK);
+    assert_eq!(status(as_("ada", "PUT", "/api/v1/orgs/falk/teams/web/members/lin", None)).await, StatusCode::OK);
+    assert_eq!(
+        status(as_("ada", "PUT", "/api/v1/orgs/falk/teams/web/members/sam", None)).await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let team = body(as_("ada", "PUT", "/api/v1/orgs/falk/teams/web/repos/site", None)).await;
+    assert_eq!(team, r#"{"name":"web","permission":"write","all_repos":false,"members":["lin"],"repos":["site"]}"#);
+    assert!(body(as_("lin", "GET", "/api/v1/repos/falk/site", None)).await.contains(r#""permission":"write""#));
+    assert_eq!(status(as_("lin", "PATCH", "/api/v1/repos/falk/site", Some("{}"))).await, StatusCode::FORBIDDEN);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = router.clone();
+    tokio::spawn(async move { axum::serve(listener, server).await });
+    let secret = |who: &str| tokens[who].trim_start_matches("Bearer ").to_owned();
+    let url = move |who: &str, token: &str| match who {
+        "" => format!("http://{address}/falk/site.git"),
+        _ => format!("http://{who}:{token}@{address}/falk/site.git"),
+    };
+    let run = |dir: std::path::PathBuf, args: Vec<String>| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .unwrap()
+    };
+    let clone = |who: &str, dir: &str| {
+        let (folder, url) = (folder.clone(), url(who, &if who.is_empty() { String::new() } else { secret(who) }));
+        let dir = dir.to_owned();
+        async move {
+            tokio::task::spawn_blocking(move || run(folder, vec!["clone".into(), "-q".into(), url, dir])).await.unwrap()
+        }
+    };
+    let (lin_url, work) = (url("lin", &secret("lin")), folder.join("work"));
+    tokio::task::spawn_blocking(move || {
+        std::fs::create_dir(&work).unwrap();
+        git(&work, &["init", "-q", "--object-format=sha256"]);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "First"]);
+        git(&work, &["push", "-q", &lin_url, "main"]);
+    })
+    .await
+    .unwrap();
+    let text = |output: std::process::Output| String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(text(clone("sam", "sam-1").await).contains("not found"));
+    assert!(text(clone("", "anonymous-1").await).contains("terminal prompts disabled"));
+
+    // A collaborator reads; then the repository is public.
+    let read = Some(r#"{"permission":"read"}"#);
+    let path = "/api/v1/repos/falk/site/collaborators/sam";
+    assert_eq!(status(as_("lin", "PUT", path, read)).await, StatusCode::FORBIDDEN);
+    assert_eq!(status(as_("ada", "PUT", path, read)).await, StatusCode::OK);
+    assert!(clone("sam", "sam-2").await.status.success());
+    assert_eq!(
+        body(as_("ada", "GET", "/api/v1/repos/falk/site/collaborators", None)).await,
+        r#"[{"handle":"sam","permission":"read"}]"#
+    );
+    let public = Some(r#"{"private":false}"#);
+    assert!(body(as_("ada", "PATCH", "/api/v1/repos/falk/site", public)).await.contains(r#""private":false"#));
+    assert!(clone("", "anonymous-2").await.status.success());
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 mod provider {

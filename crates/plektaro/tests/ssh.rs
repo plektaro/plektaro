@@ -100,6 +100,8 @@ fn git_over_ssh_through_sshd() {
     let server = Server(child, line.split("http://").nth(1).unwrap().split(' ').next().unwrap().to_owned());
     let made = post(&server.1, "/api/v1/repos", &token, r#"{"owner":"ada","name":"notes"}"#);
     assert!(made.starts_with("HTTP/1.1 201"), "{made}");
+    let made = post(&server.1, "/api/v1/repos", &token, r#"{"owner":"ada","name":"diary","private":true}"#);
+    assert!(made.starts_with("HTTP/1.1 201"), "{made}");
     drop(server);
 
     // What sshd is told: the key may run `ssh serve` for its account, nothing else.
@@ -155,8 +157,11 @@ fn git_over_ssh_through_sshd() {
     ok(git(&work, &ada_key, &["push", "-q", "ssh://git@code.test/ada/notes.git", "main"]));
     refused(
         git(&work, &lin_key, &["push", "ssh://git@code.test/ada/notes.git", "main:other"]),
-        "lin may not push to ada/notes",
+        "this needs the permission write on ada/notes",
     );
+    // A private repository is not there for Lin.
+    refused(git(&root, &lin_key, &["clone", "-q", "git@code.test:ada/diary", "diary"]), "no repository ada/diary");
+    ok(git(&root, &ada_key, &["clone", "-q", "git@code.test:ada/diary", "diary"]));
     refused(git(&work, &eve_key, &["push", "git@code.test:ada/notes.git", "main:other"]), "Permission denied");
     // Everyone with an account reads, with protocol v2 (GIT_PROTOCOL, as with AcceptEnv) and v0.
     for (version, dir) in [("2", "clone-v2"), ("0", "clone-v0")] {

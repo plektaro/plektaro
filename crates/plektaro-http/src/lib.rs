@@ -8,7 +8,8 @@
 //!
 //! A server has accounts ([`Mode::Accounts`]): people log in with an OpenID provider (kernoid or any other, through
 //! `kernoid-auth` at `/auth/…`), and git and programs send an access token (`Authorization: Basic` with the token as
-//! password, or `Bearer`). Every repository is readable; only its owner pushes. [`Mode::Open`] lets everyone do
+//! password, or `Bearer`). Who may read and push is the permission of `plektaro-service` (organisations, teams,
+//! collaborators, private repositories). [`Mode::Open`] lets everyone do
 //! everything and is only for the device itself. OPEN: TLS of its own – until then, a proxy in front.
 
 use std::{
@@ -22,7 +23,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{Html, IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http_body_util::BodyExt;
@@ -34,7 +35,9 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 use utoipa::{OpenApi, ToSchema};
 
-use plektaro_service::{Access, Account, AccountError, Accounts, AppError, Git, Service, Workspace, may};
+use plektaro_service::{Account, AccountError, Accounts, AppError, Git, Permission, RepoInfo, Service, Workspace};
+
+use access::PermissionView;
 
 /// The description of the API in OpenAPI.
 #[derive(Debug, OpenApi)]
@@ -49,6 +52,25 @@ use plektaro_service::{Access, Account, AccountError, Accounts, AppError, Git, S
         remove_item,
         repos,
         create_repo,
+        access::repo_view,
+        access::change_repo,
+        access::collaborators,
+        access::set_collaborator,
+        access::remove_collaborator,
+        access::create_org,
+        access::org,
+        access::user_orgs,
+        access::members,
+        access::set_member,
+        access::remove_member,
+        access::teams,
+        access::team,
+        access::put_team,
+        access::remove_team,
+        access::add_team_member,
+        access::remove_team_member,
+        access::add_team_repo,
+        access::remove_team_repo,
         server,
         health,
         ready,
@@ -101,12 +123,23 @@ pub struct RepoView {
     pub name: String,
     /// Where Git finds it on this server: `/<owner>/<name>.git`.
     pub path: String,
+    /// Whether only those with a permission on it see it.
+    pub private: bool,
+    /// What the caller may do with it, where the answer is about one repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<PermissionView>,
 }
 
 impl From<plektaro_core::Repo> for RepoView {
     fn from(repo: plektaro_core::Repo) -> Self {
         let path = format!("/{}/{}.git", repo.owner, repo.name);
-        RepoView { owner: repo.owner, name: repo.name, path }
+        RepoView { owner: repo.owner, name: repo.name, path, private: false, permission: None }
+    }
+}
+
+impl From<RepoInfo> for RepoView {
+    fn from(info: RepoInfo) -> Self {
+        RepoView { private: info.private, ..RepoView::from(info.repo()) }
     }
 }
 
@@ -117,6 +150,9 @@ pub struct NewRepo {
     pub owner: String,
     /// What it is called, by the same rule; not ending in `.git`.
     pub name: String,
+    /// Whether only those with a permission on it see it; a server without accounts has no private repositories.
+    #[serde(default)]
+    pub private: bool,
 }
 
 /// An error: what was refused or went wrong.
@@ -142,8 +178,24 @@ impl From<AppError> for ApiError {
             AppError::Account(
                 AccountError::Handle(_) | AccountError::Key(_) | AccountError::Title | AccountError::KeyTaken,
             ) => StatusCode::UNPROCESSABLE_ENTITY,
-            AppError::Account(AccountError::Taken(_) | AccountError::HasAccount(_)) => StatusCode::CONFLICT,
-            AppError::Account(AccountError::NoAccount(_) | AccountError::NotFound(..)) => StatusCode::NOT_FOUND,
+            AppError::Account(AccountError::NotPerson(_) | AccountError::NotMember(..)) => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            AppError::Account(
+                AccountError::Taken(_)
+                | AccountError::HasAccount(_)
+                | AccountError::LastOwner(_)
+                | AccountError::RepoExists(..),
+            ) => StatusCode::CONFLICT,
+            AppError::Account(AccountError::Forbidden(_)) => StatusCode::FORBIDDEN,
+            AppError::Account(
+                AccountError::NoAccount(_)
+                | AccountError::NotFound(..)
+                | AccountError::NoOrg(_)
+                | AccountError::NoTeam(_)
+                | AccountError::NoRepo(..)
+                | AccountError::NotCollaborator(_),
+            ) => StatusCode::NOT_FOUND,
             AppError::Git(GitError::Git(_) | GitError::OldGit(_) | GitError::Io(_))
             | AppError::Work(_)
             | AppError::Account(AccountError::Import(_)) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -212,14 +264,6 @@ enum Caller {
 }
 
 impl Caller {
-    fn may(&self, repo: &plektaro_core::Repo, access: Access) -> bool {
-        match self {
-            Caller::Open => true,
-            Caller::Person(account) => may(Some(&account.handle), repo, access),
-            Caller::Nobody | Caller::New(_) => may(None, repo, access),
-        }
-    }
-
     /// The account, or why there is none.
     fn account(&self) -> Result<&Account, ApiError> {
         match self {
@@ -299,6 +343,17 @@ impl Shared {
         }
     }
 
+    /// What the caller may do with `repo`; none if they may not even see it, or the server does not have it. On an
+    /// open server everyone may do everything.
+    async fn permission(&self, caller: &Caller, repo: &plektaro_core::Repo) -> Result<Option<Permission>, AppError> {
+        let Some(accounts) = &self.accounts else { return Ok(Some(Permission::Admin)) };
+        let who = match caller {
+            Caller::Person(account) => Some(account.handle.as_str()),
+            _ => None,
+        };
+        Ok(accounts.permission(who, repo).await?)
+    }
+
     fn accounts(&self) -> Result<&Accounts, ApiError> {
         self.accounts.as_ref().ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "this server has no accounts".into()))
     }
@@ -338,14 +393,25 @@ async fn remove_item(
     Ok(Json(ItemView::from(&item)))
 }
 
-/// Every repository.
+/// Every repository the caller may see.
 #[utoipa::path(get, path = "/api/v1/repos",
     responses((status = 200, body = Vec<RepoView>), (status = 503, body = Problem)))]
-async fn repos(State(shared): State<Shared>) -> Result<Json<Vec<RepoView>>, ApiError> {
-    Ok(Json(shared.git()?.repos()?.into_iter().map(RepoView::from).collect()))
+async fn repos(
+    State(shared): State<Shared>,
+    method: axum::http::Method,
+    headers: HeaderMap,
+) -> Result<Json<Vec<RepoView>>, ApiError> {
+    let Some(accounts) = &shared.accounts else {
+        return Ok(Json(shared.git()?.repos()?.into_iter().map(RepoView::from).collect()));
+    };
+    let caller = shared.caller(&method, &headers).await?;
+    let who = caller.account().ok().map(|account| account.handle.as_str());
+    let repos = accounts.visible_repos(who).await.map_err(AppError::from)?;
+    Ok(Json(repos.into_iter().map(RepoView::from).collect()))
 }
 
-/// Makes an empty repository: SHA-256, its first branch `main`. Its owner is the caller's handle.
+/// Makes an empty repository: SHA-256, its first branch `main`. Its owner is the caller, or an organisation they are a
+/// member of.
 #[utoipa::path(post, path = "/api/v1/repos", request_body = NewRepo,
     responses((status = 201, body = RepoView), (status = 401, body = Problem), (status = 403, body = Problem),
         (status = 409, body = Problem), (status = 422, body = Problem)))]
@@ -355,19 +421,24 @@ async fn create_repo(
     headers: HeaderMap,
     Json(new): Json<NewRepo>,
 ) -> Result<(StatusCode, Json<RepoView>), ApiError> {
-    match shared.caller(&method, &headers).await? {
-        Caller::Open => {}
-        Caller::Person(account) if account.handle == new.owner => {}
-        Caller::Person(account) => {
+    let git = shared.git()?;
+    let info = match shared.caller(&method, &headers).await? {
+        Caller::Open if new.private => {
             return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                format!("{} may only make repositories of its own", account.handle),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "a server without accounts has no private repositories".into(),
             ));
         }
+        Caller::Open => {
+            let repo = git.create_repo(&new.owner, &new.name).await?;
+            RepoInfo { owner: repo.owner, name: repo.name, private: false }
+        }
+        Caller::Person(account) => {
+            shared.accounts()?.create_repo(git, &account.handle, &new.owner, &new.name, new.private).await?
+        }
         Caller::Nobody | Caller::New(_) => return Err(unauthorized()),
-    }
-    let repo = shared.git()?.create_repo(&new.owner, &new.name).await?;
-    Ok((StatusCode::CREATED, Json(RepoView::from(repo))))
+    };
+    Ok((StatusCode::CREATED, Json(RepoView::from(info))))
 }
 
 /// What a server offers, for the web app.
@@ -654,15 +725,21 @@ async fn git_allowed(
     let Ok(repo) = plektaro_core::Repo::new(owner, repo_name(name)) else {
         return Err(git_refusal(StatusCode::NOT_FOUND, "no such repository"));
     };
-    let access = match service {
-        Service::UploadPack => Access::Read,
-        Service::ReceivePack => Access::Write,
+    let needed = match service {
+        Service::UploadPack => Permission::Read,
+        Service::ReceivePack => Permission::Write,
     };
-    match (caller.may(&repo, access), &caller) {
-        (true, Caller::Person(account)) => Ok(Some(account.handle.clone())),
-        (true, _) => Ok(None),
-        (false, Caller::Nobody | Caller::New(_)) => Err(git_unauthorized("log in with an access token as password")),
-        (false, _) => {
+    let has = match shared.permission(&caller, &repo).await {
+        Ok(has) => has,
+        Err(error) => return Err(git_error(error)),
+    };
+    match (has, &caller) {
+        (Some(has), Caller::Person(account)) if has >= needed => Ok(Some(account.handle.clone())),
+        (Some(has), _) if has >= needed => Ok(None),
+        // Someone without an account may see more once they log in; a private repository is not there for others.
+        (_, Caller::Nobody | Caller::New(_)) => Err(git_unauthorized("log in with an access token as password")),
+        (None, _) => Err(git_refusal(StatusCode::NOT_FOUND, "no such repository")),
+        (Some(_), _) => {
             Err(git_refusal(StatusCode::FORBIDDEN, &format!("you may not push to {owner}/{}", repo_name(name))))
         }
     }
@@ -837,6 +914,24 @@ pub fn router_with(workspace: Workspace, mode: Mode, lfs: Option<plektaro_servic
         .route("/items", get(items).post(add_item))
         .route("/items/{id}", delete(remove_item))
         .route("/repos", get(repos).post(create_repo))
+        .route("/repos/{owner}/{name}", get(access::repo_view).patch(access::change_repo))
+        .route("/repos/{owner}/{name}/collaborators", get(access::collaborators))
+        .route(
+            "/repos/{owner}/{name}/collaborators/{handle}",
+            put(access::set_collaborator).delete(access::remove_collaborator),
+        )
+        .route("/user/orgs", get(access::user_orgs))
+        .route("/orgs", post(access::create_org))
+        .route("/orgs/{org}", get(access::org))
+        .route("/orgs/{org}/members", get(access::members))
+        .route("/orgs/{org}/members/{handle}", put(access::set_member).delete(access::remove_member))
+        .route("/orgs/{org}/teams", get(access::teams))
+        .route("/orgs/{org}/teams/{team}", get(access::team).put(access::put_team).delete(access::remove_team))
+        .route(
+            "/orgs/{org}/teams/{team}/members/{handle}",
+            put(access::add_team_member).delete(access::remove_team_member),
+        )
+        .route("/orgs/{org}/teams/{team}/repos/{name}", put(access::add_team_repo).delete(access::remove_team_repo))
         .fallback(|| async { ApiError(StatusCode::NOT_FOUND, "no such route of the API".into()) });
     let git = Router::new()
         .route("/{owner}/{name}/info/refs", get(info_refs))
@@ -904,6 +999,7 @@ async fn stopped() {
     }
 }
 
+mod access;
 mod lfs;
 pub mod sessions;
 #[cfg(test)]

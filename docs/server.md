@@ -110,9 +110,42 @@ A work that has not added the server's key gets nothing signed by it, and protec
 
 ## Who may do what
 
-- Every repository can be read by everyone.
-- Only its owner pushes to a repository, and someone makes repositories only under their own handle.
-- **OPEN:** private repositories, organisations, teams and collaborators.
+A repository belongs to an owner: a person or an **organisation**. Both share one namespace of handles. An
+organisation has members, and each member is an `owner` or a `member`. An organisation has no login, keys or tokens of
+its own. Someone's permission on a repository is `read` (clone, fetch), `write` (push) or `admin` (settings and who
+may do what). It is the highest of these:
+
+| Who | Permission |
+|---|---|
+| the person who owns the repository | `admin` |
+| the owners of the organisation that owns it | `admin` |
+| every member of that organisation | `read` |
+| the members of a team of that organisation that has the repository (or all its repositories) | the team's |
+| a collaborator of the repository | theirs |
+| everyone, without a login too, if the repository is not private | `read` |
+
+A **private** repository is invisible to everyone without a permission on it. It is not listed, and a request for it
+gets the same answer as one for a repository that does not exist (404). Without a login, git is asked for credentials
+instead (401).
+
+Who may make, see and change what:
+- **Repositories:** someone makes them under their own handle, or under an organisation they are a member of. Its
+  admins make it private or public (`PATCH /api/v1/repos/<owner>/<name>`) and give people a permission on it
+  (`PUT /api/v1/repos/<owner>/<name>/collaborators/<handle>`).
+- **Members:** the owners of an organisation add members and change their roles (`PUT /api/v1/orgs/<org>/members/<handle>`).
+  An organisation always keeps one owner.
+- **Teams:** the owners make teams (`PUT /api/v1/orgs/<org>/teams/<team>`), each with a permission and either every
+  repository or the ones added to it. Only members are in teams, and someone who leaves the organisation leaves its
+  teams too.
+- Only the members of an organisation see its members and teams.
+
+Repositories that a server kept on disk before it had a database become public ones the first time `serve` starts.
+
+**OPEN:**
+- a base permission per organisation (now always `read` for its members);
+- the operator's command line for organisations (now only the API);
+- moving, renaming and deleting repositories;
+- permissions per branch – that is what a work's rules are for (RFC 0001).
 
 `--open` is a server without accounts, where everyone may do everything. It only listens on the device itself
 (`127.0.0.1` or `::1`).

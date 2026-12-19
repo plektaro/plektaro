@@ -336,6 +336,11 @@ fn main() -> anyhow::Result<()> {
                 false => Workspace::open_enforcing(&data, std::env::current_exe()?)?,
             };
             let accounts = runtime.block_on(database.accounts(&data))?;
+            // Repositories from before the server kept them in its database are public ones.
+            let adopted = runtime.block_on(accounts.adopt(&workspace.git()?.repos()?))?;
+            if adopted > 0 {
+                eprintln!("plektaro: {adopted} repositories on disk are now in the database, as public ones");
+            }
             let blobs = plektaro_service::Blobs::open(&data, blobs.as_deref())?
                 .with_max_size(max_blob_size)
                 .with_links(!no_blob_links);

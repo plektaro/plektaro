@@ -18,7 +18,7 @@ use axum::{
 };
 use futures_util::TryStreamExt;
 use plektaro_core::Repo;
-use plektaro_service::{Access, BlobError, LfsError, Service, valid_oid};
+use plektaro_service::{BlobError, LfsError, Permission, Service, valid_oid};
 use serde::{Deserialize, Serialize};
 
 use crate::{Shared, git_allowed, repo_name};
@@ -96,11 +96,11 @@ async fn allowed(
     headers: &HeaderMap,
     owner: &str,
     name: &str,
-    access: Access,
+    access: Permission,
 ) -> Result<(Repo, plektaro_service::Lfs), Response> {
     let service = match access {
-        Access::Read => Service::UploadPack,
-        Access::Write => Service::ReceivePack,
+        Permission::Read => Service::UploadPack,
+        Permission::Write | Permission::Admin => Service::ReceivePack,
     };
     if let Err(refusal) = git_allowed(shared, headers, owner, name, service).await {
         return Err(as_lfs(refusal).await);
@@ -152,8 +152,8 @@ pub(crate) async fn batch(
         return refusal(StatusCode::CONFLICT, "only sha256");
     }
     let access = match request.operation.as_str() {
-        "download" => Access::Read,
-        "upload" => Access::Write,
+        "download" => Permission::Read,
+        "upload" => Permission::Write,
         _ => return refusal(StatusCode::UNPROCESSABLE_ENTITY, "the operation is download or upload"),
     };
     let (repo, lfs) = match allowed(&shared, &headers, &owner, &name, access).await {
@@ -187,9 +187,9 @@ pub(crate) async fn batch(
             }
         };
         match (access, held) {
-            (Access::Read, None) => answer.error = fail(404, "no such object in this repository".into()),
-            (Access::Read, Some(held)) if held != size => answer.error = fail(422, format!("its size is {held}")),
-            (Access::Read, Some(_)) => {
+            (Permission::Read, None) => answer.error = fail(404, "no such object in this repository".into()),
+            (Permission::Read, Some(held)) if held != size => answer.error = fail(422, format!("its size is {held}")),
+            (Permission::Read, Some(_)) => {
                 let action = match lfs.blobs().download_url(&oid, LINKS_HOLD) {
                     // From S3 directly.
                     Ok(Some(href)) => Action { href, header: BTreeMap::new(), expires_in: LINKS_HOLD.as_secs() },
@@ -206,8 +206,8 @@ pub(crate) async fn batch(
                 answer.actions.insert("download", action);
             }
             // The repository has it already: nothing to send.
-            (Access::Write, Some(_)) => {}
-            (Access::Write, None) => {
+            (Permission::Write | Permission::Admin, Some(_)) => {}
+            (Permission::Write | Permission::Admin, None) => {
                 if let Some(max) = lfs.blobs().max_size()
                     && size > max
                 {
@@ -254,7 +254,7 @@ pub(crate) async fn upload(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let (repo, lfs) = match allowed(&shared, &headers, &owner, &name, Access::Write).await {
+    let (repo, lfs) = match allowed(&shared, &headers, &owner, &name, Permission::Write).await {
         Ok(found) => found,
         Err(response) => return response,
     };
@@ -290,7 +290,7 @@ pub(crate) async fn verify(
     if !media.starts_with(MEDIA_TYPE) {
         return refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, &format!("expected {MEDIA_TYPE}"));
     }
-    let (repo, lfs) = match allowed(&shared, &headers, &owner, &name, Access::Write).await {
+    let (repo, lfs) = match allowed(&shared, &headers, &owner, &name, Permission::Write).await {
         Ok(found) => found,
         Err(response) => return response,
     };
@@ -320,7 +320,7 @@ pub(crate) async fn download(
     Path((owner, name, oid)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    let (repo, lfs) = match allowed(&shared, &headers, &owner, &name, Access::Read).await {
+    let (repo, lfs) = match allowed(&shared, &headers, &owner, &name, Permission::Read).await {
         Ok(found) => found,
         Err(response) => return response,
     };
@@ -352,7 +352,7 @@ pub(crate) async fn verify_locks(
     Path((owner, name)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(response) = allowed(&shared, &headers, &owner, &name, Access::Write).await {
+    if let Err(response) = allowed(&shared, &headers, &owner, &name, Permission::Write).await {
         return response;
     }
     ([(header::CONTENT_TYPE, MEDIA_TYPE)], Json(serde_json::json!({ "ours": [], "theirs": [] }))).into_response()

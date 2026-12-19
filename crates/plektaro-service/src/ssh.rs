@@ -10,10 +10,7 @@ use std::path::Path;
 use plektaro_core::Repo;
 use plektaro_git::{Repositories, Service};
 
-use crate::{
-    AppError,
-    accounts::{Access, Accounts, may},
-};
+use crate::{AppError, Permission, accounts::Accounts};
 
 /// A client's request over SSH: a service and a repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,16 +51,11 @@ pub async fn ssh_command(
 ) -> Result<std::process::Command, AppError> {
     let request = SshRequest::parse(request)?;
     let account = accounts.get(account).await.map_err(|e| AppError::Work(e.to_string()))?;
-    let access = match request.service {
-        Service::UploadPack => Access::Read,
-        Service::ReceivePack => Access::Write,
+    let needed = match request.service {
+        Service::UploadPack => Permission::Read,
+        Service::ReceivePack => Permission::Write,
     };
-    if !may(Some(&account.handle), &request.repo, access) {
-        return Err(AppError::Work(format!(
-            "{} may not push to {}/{}",
-            account.handle, request.repo.owner, request.repo.name
-        )));
-    }
+    accounts.require(Some(&account.handle), &request.repo, needed).await?;
     let mut repositories = Repositories::open(data)?;
     let key = crate::server_key_file(data);
     if key.exists() {

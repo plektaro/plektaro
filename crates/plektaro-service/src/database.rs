@@ -128,3 +128,7 @@ macro_rules! with_pool {
     };
 }
 pub(crate) use with_pool;
+
+/// The tests against one PostgreSQL database empty its tables, so they take turns.
+#[cfg(test)]
+pub(crate) static POSTGRES_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
