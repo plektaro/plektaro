@@ -5,8 +5,9 @@
 //! so the same content is kept once.
 //!
 //! Every object is written through [`Blobs::put_verified`], which hashes and counts what it writes and keeps nothing
-//! that differs from what was announced; every read of a whole object is checked against its hash. Signed URLs, so
-//! that clients fetch objects from S3 without the server, wait for kernoid-blob (OPEN).
+//! that differs from what was announced; every read of a whole object is checked against its hash. From S3, clients
+//! may also fetch and send objects directly, with links the server signs ([`Blobs::download_url`],
+//! [`Blobs::upload_url`]) – S3 then checks what is sent against its SHA-256.
 
 use std::{
     io::{self, Read},
@@ -69,6 +70,18 @@ pub struct Blobs {
     store: Store,
     /// The largest object taken, if there is a limit.
     max_size: Option<u64>,
+    /// Whether clients are sent to S3 directly, with signed links.
+    links: bool,
+}
+
+/// The largest object S3 takes in one `PUT`: larger ones go through the server, which sends them in parts.
+pub const MAX_DIRECT_UPLOAD: u64 = 5 << 30;
+
+/// A signed link to send an object to the store directly, and the headers to send with it as they are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadLink {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
 }
 
 /// Whether text is an object id: a SHA-256 in lower-case hexadecimal.
@@ -178,12 +191,24 @@ impl Blobs {
             Some(other) => return Err(BlobError::Store(format!("only s3:// URLs – without one, a folder: {other}"))),
             None => Store::Folder(FolderBlobs::open(&data.join(".plektaro").join("blobs").join(PREFIX))?),
         };
-        Ok(Blobs { store, max_size: None })
+        Ok(Blobs { store, max_size: None, links: true })
     }
 
     /// Takes no object larger than `max` bytes.
     pub fn with_max_size(mut self, max: Option<u64>) -> Self {
         self.max_size = max;
+        self
+    }
+
+    /// The largest object taken, if there is a limit.
+    pub fn max_size(&self) -> Option<u64> {
+        self.max_size
+    }
+
+    /// Whether clients are sent to S3 directly, with signed links (the default) – not where S3 is reachable only by
+    /// the server: then everything goes through it.
+    pub fn with_links(mut self, links: bool) -> Self {
+        self.links = links;
         self
     }
 
@@ -303,11 +328,28 @@ impl Blobs {
         }
     }
 
-    /// A URL that fetches the object for `valid`, without the server – once kernoid-blob signs URLs for S3 (OPEN);
-    /// until then, none: objects go through the server.
-    pub async fn download_url(&self, oid: &str, _valid: Duration) -> Result<Option<String>, BlobError> {
-        hash(oid)?;
-        Ok(None)
+    /// A URL that fetches the object for `valid`, without the server – if the store can sign one (S3) and links are
+    /// on. It does not ask whether the object is there.
+    pub fn download_url(&self, oid: &str, valid: Duration) -> Result<Option<String>, BlobError> {
+        let hash = hash(oid)?;
+        match &self.store {
+            Store::Objects(objects) if self.links => Ok(objects.presign_get(&hash, valid)?),
+            _ => Ok(None),
+        }
+    }
+
+    /// A URL that sends the object `oid` of `size` bytes to the store for `valid`, without the server – if the store
+    /// can sign one (S3), links are on and S3 takes it in one request (up to [`MAX_DIRECT_UPLOAD`]). The signature
+    /// holds S3 to the SHA-256 `oid`: it keeps nothing else. Once sent, the object is in place; whether it is, and as
+    /// large, a client tells the server through Git LFS's `verify`.
+    pub fn upload_url(&self, oid: &str, size: u64, valid: Duration) -> Result<Option<UploadLink>, BlobError> {
+        let hash = hash(oid)?;
+        match &self.store {
+            Store::Objects(objects) if self.links && size <= MAX_DIRECT_UPLOAD => {
+                Ok(objects.presign_put(&hash, valid)?.map(|put| UploadLink { url: put.url, headers: put.headers }))
+            }
+            _ => Ok(None),
+        }
     }
 }
 
@@ -353,7 +395,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let blobs = Blobs::open(&root, None).unwrap();
         exercise(&blobs).await;
-        assert_eq!(blobs.download_url(&oid_of(b"x"), Duration::from_secs(60)).await.unwrap(), None);
+        assert_eq!(blobs.download_url(&oid_of(b"x"), Duration::from_secs(60)).unwrap(), None);
+        assert_eq!(blobs.upload_url(&oid_of(b"x"), 1, Duration::from_secs(60)).unwrap(), None);
         // Nothing half-written is left behind.
         let files: Vec<_> = walk(&root.join(".plektaro/blobs"));
         assert_eq!(files.len(), 1, "{files:?}");
@@ -387,5 +430,13 @@ mod tests {
             objects.remove_async(&hash(&oid).unwrap()).await.unwrap();
         }
         exercise(&blobs).await;
+        // Signed links fetch the object, and send only what hashes to it.
+        let url = blobs.download_url(&oid, Duration::from_secs(60)).unwrap().unwrap();
+        assert!(url.contains("X-Amz-Signature"), "{url}");
+        let link = blobs.upload_url(&oid, data.len() as u64, Duration::from_secs(60)).unwrap().unwrap();
+        assert!(link.headers.iter().any(|(name, _)| name == "x-amz-checksum-sha256"), "{link:?}");
+        assert_eq!(blobs.upload_url(&oid, MAX_DIRECT_UPLOAD + 1, Duration::from_secs(60)).unwrap(), None);
+        let off = blobs.clone().with_links(false);
+        assert_eq!(off.download_url(&oid, Duration::from_secs(60)).unwrap(), None);
     }
 }

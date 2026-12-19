@@ -66,13 +66,18 @@ export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… AWS_REGION=… AWS_ENDPOI
 plektaro serve … --blobs s3://plektaro        # or PLEKTARO_BLOBS; objects go below lfs/sha256/
 ```
 
-Clients push and fetch through the server, in parts; every object fetched whole is checked against its SHA-256. Both
-stores come from kernoid (`kernoid-blob`). `--max-blob-size` (bytes) limits what the server takes.
+In the folder, clients push and fetch through the server, in parts; every object fetched whole is checked against its
+SHA-256. With S3, they fetch objects from it directly and send them to it directly, with links the server signs for an
+hour: S3 keeps only what hashes to the object's SHA-256, and the server records an object as the repository's once
+the client asks it to verify it (Git LFS's `verify`), which checks that S3 has it, as large as announced. Objects
+larger than 5 GiB – more than S3 takes in one request – go through the server, which sends them to S3 in parts. Where
+clients cannot reach S3 (it is only on the server's network), `--no-blob-links` sends everything through the server.
+Both stores come from kernoid (`kernoid-blob`). `--max-blob-size` (bytes) limits what the server takes.
 
-**OPEN:** fetching from S3 directly with signed links, and objects in S3 larger than 5 GiB (both wait for kernoid-blob:
-signed URLs, copies in parts); locks (`git lfs lock`); pushing to S3 directly, in parts; Git LFS over SSH (`git-lfs-authenticate` – until
-then, an SSH remote's large files go over HTTPS); large files in parts that are kept once across files and versions,
-for models and data sets.
+**OPEN:** a signing address of S3 other than the one the server uses; locks (`git lfs lock`); sending objects larger
+than 5 GiB to S3 directly, in parts (a transfer of its own); Git LFS over SSH (`git-lfs-authenticate` – until then, an
+SSH remote's large files go over HTTPS); large files in parts that are kept once across files and versions, for models
+and data sets. Objects larger than 5 GiB in S3 are not tested.
 
 ## The server's key
 

@@ -164,5 +164,29 @@ fn large_files_go_through_git_lfs() {
     assert!(put(&ada, &other, b"hello").starts_with("HTTP/1.1 200"));
     let answer = batch(&ada, "download", &other);
     assert!(answer.contains(r#""download""#), "{answer}");
+
+    // Verified only what the store has, as large as announced – and only by who may push.
+    let verify = |token: &str, oid: &str, size: u64| {
+        let path = format!("/ada/model.git/info/lfs/objects/{oid}/verify");
+        let body = format!(r#"{{"oid":"{oid}","size":{size}}}"#);
+        request(&server.1, "POST", &path, token, "application/vnd.git-lfs+json", body.as_bytes())
+    };
+    let missing = sha256(b"never sent");
+    assert!(verify(&ada, &missing, 10).starts_with("HTTP/1.1 404"));
+    assert!(verify(&ada, &other, 6).starts_with("HTTP/1.1 422"));
+    assert!(verify(&lin, &other, 5).starts_with("HTTP/1.1 403"));
+    assert!(verify(&ada, &other, 5).starts_with("HTTP/1.1 200"));
+
+    // With S3, clients fetch and send directly, with signed links; the server records what they send once verified.
+    let upload = batch(&ada, "upload", &missing);
+    let download = batch(&ada, "download", &other);
+    if s3.is_some() {
+        assert!(upload.contains("X-Amz-Signature") && upload.contains("x-amz-checksum-sha256"), "{upload}");
+        assert!(upload.contains(r#""verify""#), "{upload}");
+        assert!(download.contains("X-Amz-Signature"), "{download}");
+    } else {
+        assert!(!upload.contains(r#""verify""#) && upload.contains(&server.1), "{upload}");
+        assert!(download.contains(&server.1), "{download}");
+    }
     let _ = std::fs::remove_dir_all(&root);
 }

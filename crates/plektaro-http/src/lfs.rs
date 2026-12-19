@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Git LFS's API for a repository (<https://github.com/git-lfs/git-lfs/blob/main/docs/api/batch.md>): the batch at
 //! `/<owner>/<name>.git/info/lfs/objects/batch`, and the objects at `…/info/lfs/objects/<oid>` – pushed through the
-//! server, which checks each as it keeps it, and fetched from it (from S3 directly with a signed URL once kernoid-blob
-//! signs them – OPEN). Who may push
+//! server, which checks each as it keeps it, and fetched from it – or, with S3, fetched and sent directly with links
+//! the server signs, an object sent that way recorded once the client asks to `verify` it. Who may push
 //! and fetch is who may push and fetch the repository. Of the locking API only what a push asks: there are no locks.
-//! OPEN: locks, transfers that send parts of an object to S3 directly, Git LFS over SSH (`git-lfs-authenticate`).
+//! OPEN: locks, transfers that send parts of an object larger than 5 GiB to S3 directly, Git LFS over SSH
+//! (`git-lfs-authenticate`).
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -64,7 +65,7 @@ struct ObjectAnswer {
 struct Action {
     href: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    header: BTreeMap<&'static str, String>,
+    header: BTreeMap<String, String>,
     expires_in: u64,
 }
 
@@ -164,7 +165,7 @@ pub(crate) async fn batch(
     // The links to this server carry the credentials the batch came with.
     let mut credentials = BTreeMap::new();
     if let Some(value) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        credentials.insert("Authorization", value.to_owned());
+        credentials.insert("Authorization".to_owned(), value.to_owned());
     }
     let mut objects = Vec::with_capacity(request.objects.len());
     for Pointer { oid, size } in request.objects {
@@ -189,7 +190,7 @@ pub(crate) async fn batch(
             (Access::Read, None) => answer.error = fail(404, "no such object in this repository".into()),
             (Access::Read, Some(held)) if held != size => answer.error = fail(422, format!("its size is {held}")),
             (Access::Read, Some(_)) => {
-                let action = match lfs.blobs().download_url(&oid, LINKS_HOLD).await {
+                let action = match lfs.blobs().download_url(&oid, LINKS_HOLD) {
                     // From S3 directly.
                     Ok(Some(href)) => Action { href, header: BTreeMap::new(), expires_in: LINKS_HOLD.as_secs() },
                     Ok(None) => {
@@ -207,9 +208,37 @@ pub(crate) async fn batch(
             // The repository has it already: nothing to send.
             (Access::Write, Some(_)) => {}
             (Access::Write, None) => {
-                let action =
+                if let Some(max) = lfs.blobs().max_size()
+                    && size > max
+                {
+                    answer.error = fail(413, format!("this server takes objects of up to {max} bytes"));
+                    objects.push(answer);
+                    continue;
+                }
+                let through_server =
                     Action { href: object_url(&oid), header: credentials.clone(), expires_in: LINKS_HOLD.as_secs() };
-                answer.actions.insert("upload", action);
+                match lfs.blobs().upload_url(&oid, size, LINKS_HOLD) {
+                    // To S3 directly; then the client asks the server to verify it, which records it.
+                    Ok(Some(link)) => {
+                        let header = link.headers.into_iter().collect();
+                        answer
+                            .actions
+                            .insert("upload", Action { href: link.url, header, expires_in: LINKS_HOLD.as_secs() });
+                        let verify = Action {
+                            href: format!("{}/verify", object_url(&oid)),
+                            header: credentials.clone(),
+                            expires_in: LINKS_HOLD.as_secs(),
+                        };
+                        answer.actions.insert("verify", verify);
+                    }
+                    Ok(None) => {
+                        answer.actions.insert("upload", through_server);
+                    }
+                    Err(error) => {
+                        eprintln!("plektaro: {error}");
+                        answer.error = fail(500, "the store of large files failed".into());
+                    }
+                }
             }
         }
         objects.push(answer);
@@ -240,6 +269,43 @@ pub(crate) async fn upload(
         }
         Err(LfsError::Blob(BlobError::TooLarge(max))) => {
             refusal(StatusCode::PAYLOAD_TOO_LARGE, &format!("this server takes objects of up to {max} bytes"))
+        }
+        Err(error) => {
+            eprintln!("plektaro: {error}");
+            refusal(StatusCode::INTERNAL_SERVER_ERROR, "the store of large files failed")
+        }
+    }
+}
+
+/// `POST /<owner>/<name>.git/info/lfs/objects/<oid>/verify`, which Git LFS sends after it sent an object to S3
+/// directly: records the object as the repository's if the store has it, as large as announced.
+pub(crate) async fn verify(
+    State(shared): State<Shared>,
+    Path((owner, name, oid)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    // As the batch: only Git LFS sends this type.
+    let media = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    if !media.starts_with(MEDIA_TYPE) {
+        return refusal(StatusCode::UNSUPPORTED_MEDIA_TYPE, &format!("expected {MEDIA_TYPE}"));
+    }
+    let (repo, lfs) = match allowed(&shared, &headers, &owner, &name, Access::Write).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let pointer: Pointer = match serde_json::from_slice(&body) {
+        Ok(pointer) => pointer,
+        Err(error) => return refusal(StatusCode::UNPROCESSABLE_ENTITY, &format!("not an object: {error}")),
+    };
+    if pointer.oid != oid {
+        return refusal(StatusCode::UNPROCESSABLE_ENTITY, "the object differs from the one in the path");
+    }
+    match lfs.verify(&repo, &oid, pointer.size).await {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(LfsError::Blob(BlobError::NotFound)) => refusal(StatusCode::NOT_FOUND, "the store has no such object"),
+        Err(LfsError::Blob(BlobError::Id(_) | BlobError::Mismatch(_))) => {
+            refusal(StatusCode::UNPROCESSABLE_ENTITY, "the object is not what it claims to be")
         }
         Err(error) => {
             eprintln!("plektaro: {error}");

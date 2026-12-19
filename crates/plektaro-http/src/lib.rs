@@ -844,6 +844,7 @@ pub fn router_with(workspace: Workspace, mode: Mode, lfs: Option<plektaro_servic
         .route("/{owner}/{name}/git-receive-pack", post(receive_pack))
         .route("/{owner}/{name}/info/lfs/objects/batch", post(lfs::batch))
         .route("/{owner}/{name}/info/lfs/locks/verify", post(lfs::verify_locks))
+        .route("/{owner}/{name}/info/lfs/objects/{oid}/verify", post(lfs::verify))
         // Objects of any size stream through; Git LFS checks them as they are kept.
         .route(
             "/{owner}/{name}/info/lfs/objects/{oid}",

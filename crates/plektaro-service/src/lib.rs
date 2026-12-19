@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 pub use accounts::{Access, Account, AccountError, Accounts, Login, SshKey, TOKEN_PREFIX, Token, may};
-pub use blobs::{BlobError, Blobs, valid_oid};
+pub use blobs::{BlobError, Blobs, MAX_DIRECT_UPLOAD, UploadLink, valid_oid};
 pub use database::{Database, DatabaseError, database_file, database_url, database_url_file};
 pub use lfs::{Lfs, LfsError};
 use plektaro_core::{DomainError, Item, NameError, Repo, title};

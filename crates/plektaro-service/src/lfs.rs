@@ -54,6 +54,20 @@ impl Lfs {
         E: std::fmt::Display,
     {
         self.blobs.put_verified(oid, size, body).await?;
+        self.record(repo, oid, size).await
+    }
+
+    /// Records an object sent to the store directly (with [`Blobs::upload_url`]) as one of `repo`'s – if the store has
+    /// it, as large as announced. The store took only what hashes to `oid`.
+    pub async fn verify(&self, repo: &Repo, oid: &str, size: u64) -> Result<(), LfsError> {
+        match self.blobs.size(oid).await? {
+            Some(kept) if kept == size => self.record(repo, oid, size).await,
+            Some(kept) => Err(BlobError::Mismatch(format!("{kept} bytes, not the {size} announced")).into()),
+            None => Err(BlobError::NotFound.into()),
+        }
+    }
+
+    async fn record(&self, repo: &Repo, oid: &str, size: u64) -> Result<(), LfsError> {
         let created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         with_pool!(&self.database, pool => {
             sqlx::query(

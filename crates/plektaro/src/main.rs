@@ -74,6 +74,10 @@ enum Command {
         /// The largest object of Git LFS the server takes, in bytes; without it, any.
         #[arg(long)]
         max_blob_size: Option<u64>,
+        /// Send every large file through the server – for S3 that clients cannot reach. Without it, clients fetch
+        /// and send them from and to S3 directly, with links the server signs.
+        #[arg(long)]
+        no_blob_links: bool,
     },
     /// The accounts of a server, for its operator – who works on the server's folder directly.
     Account {
@@ -323,6 +327,7 @@ fn main() -> anyhow::Result<()> {
             database,
             blobs,
             max_blob_size,
+            no_blob_links,
         } => {
             let runtime = tokio::runtime::Runtime::new()?;
             let _inside = runtime.enter();
@@ -331,7 +336,9 @@ fn main() -> anyhow::Result<()> {
                 false => Workspace::open_enforcing(&data, std::env::current_exe()?)?,
             };
             let accounts = runtime.block_on(database.accounts(&data))?;
-            let blobs = plektaro_service::Blobs::open(&data, blobs.as_deref())?.with_max_size(max_blob_size);
+            let blobs = plektaro_service::Blobs::open(&data, blobs.as_deref())?
+                .with_max_size(max_blob_size)
+                .with_links(!no_blob_links);
             let lfs = plektaro_service::Lfs::new(blobs, accounts.database().clone());
             let mode = match (open, oidc_issuer) {
                 (true, Some(_)) => anyhow::bail!("an open server has no login"),
