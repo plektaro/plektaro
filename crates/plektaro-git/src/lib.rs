@@ -11,6 +11,7 @@
 
 pub mod browse;
 pub mod log;
+pub mod merge;
 
 use std::{
     io::{self, Read},
@@ -47,6 +48,9 @@ pub enum GitError {
     /// No `git`, or one older than [`GIT_MIN`].
     #[error("plektaro needs git {major}.{minor} or newer: {0}", major = GIT_MIN.0, minor = GIT_MIN.1)]
     OldGit(String),
+    /// The repository refused a change – a work's rules, a conflict, a branch that moved; why.
+    #[error("refused: {0}")]
+    Refused(String),
     /// The `git` program failed.
     #[error("git failed: {0}")]
     Git(String),

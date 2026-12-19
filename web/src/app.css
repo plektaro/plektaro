@@ -264,7 +264,12 @@ pre {
   vertical-align: top;
 }
 
+.code pre {
+  min-height: 1lh;
+}
+
 .code .number {
+  white-space: nowrap;
   width: 1%;
   min-width: 3em;
   text-align: right;
@@ -318,6 +323,97 @@ pre {
 }
 
 .message {
+  font-family: var(--font-ui);
   font-size: var(--size-m);
   margin-bottom: var(--spacing-s);
+}
+
+/* Forms with more than one line. */
+textarea {
+  font: inherit;
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--spacing-s);
+  border-radius: var(--radius-m);
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: inherit;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-s);
+  margin: var(--spacing-m) 0;
+}
+
+.stack input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+a.button {
+  padding: var(--spacing-xs) var(--spacing-m);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-m);
+}
+
+.strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Pull requests. */
+.state-open {
+  color: var(--success);
+  border-color: var(--success);
+}
+
+.state-merged {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.state-closed {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.outdated {
+  opacity: 0.7;
+}
+
+.said {
+  margin: var(--spacing-s) 0 0;
+  white-space: pre-wrap;
+}
+
+.code .add {
+  padding: 0 var(--spacing-xs);
+  margin-right: var(--spacing-xs);
+  font-size: var(--size-s);
+  line-height: 1.2;
+  opacity: 0;
+}
+
+/* Shown on the line under the pointer, and to the keyboard when it gets there. */
+.code tr:hover .add,
+.code .add:focus-visible {
+  opacity: 1;
+}
+
+.code .notes td {
+  padding: var(--spacing-s) var(--spacing-m);
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.note {
+  margin: var(--spacing-xs) 0;
+}
+
+.note p {
+  margin: var(--spacing-xs) 0;
+  white-space: pre-wrap;
 }

@@ -322,6 +322,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repos/{owner}/{name}/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What one branch, tag or commit has that another lacks, and whether it merges. */
+        get: operations["compare"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repos/{owner}/{name}/contents": {
         parameters: {
             query?: never;
@@ -333,6 +350,110 @@ export interface paths {
         get: operations["contents"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/pulls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The pull requests of a repository, newest first. */
+        get: operations["pulls"];
+        put?: never;
+        /** Opens a pull request to bring one branch into another – for those who may write. */
+        post: operations["create_pull"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/pulls/{number}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A pull request: what it brings, whether it merges, its reviews and comments. */
+        get: operations["pull"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Changes a pull request: its title and text, or closes and opens it again – for its author and those who may write. */
+        patch: operations["change_pull"];
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/pulls/{number}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Comments on a pull request, or on a line of its diff. */
+        post: operations["comment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/pulls/{number}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What a pull request changes: from where its head left the base to its head. */
+        get: operations["pull_diff"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/pulls/{number}/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Merges a pull request – for those who may write, and only as the work's rules allow them to move the base. */
+        post: operations["merge_pull"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/pulls/{number}/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reviews a pull request's head as it stands – not one's own. */
+        post: operations["review"];
         delete?: never;
         options?: never;
         head?: never;
@@ -515,6 +636,33 @@ export interface components {
             handle: string;
             permission: components["schemas"]["PermissionView"];
         };
+        /** @description A comment. */
+        CommentView: {
+            /** @description Who. */
+            author?: string | null;
+            /** @description What they said. */
+            body: string;
+            /** @description The commit whose diff it is. */
+            commit?: string | null;
+            /**
+             * Format: int64
+             * @description When, in seconds since 1970.
+             */
+            created: number;
+            /**
+             * Format: int64
+             * @description Its id.
+             */
+            id: number;
+            /**
+             * Format: int64
+             * @description The line.
+             */
+            line?: number | null;
+            /** @description The file, if on a line of the diff. */
+            path?: string | null;
+            side?: components["schemas"]["SideView"] | null;
+        };
         /** @description A commit and what it changed against the first commit it follows. */
         CommitDiffView: {
             /** @description The commit. */
@@ -536,6 +684,21 @@ export interface components {
             parents: string[];
             /** @description The first line of its message. */
             summary: string;
+        };
+        /** @description What one branch has that another lacks. */
+        CompareView: {
+            /** @description The commit of the base. */
+            base_commit: string;
+            /** @description The commits of the head the base lacks, newest first – at most 100. */
+            commits: components["schemas"]["CommitView"][];
+            diff?: components["schemas"]["DiffView"] | null;
+            /** @description The commit of the head. */
+            head_commit: string;
+            /** @description Their best common ancestor, if any. */
+            merge_base?: string | null;
+            mergeable?: components["schemas"]["MergeableView"] | null;
+            /** @description How many there are in all. */
+            total: number;
         };
         /** @description What is at a path of a commit. */
         ContentView: {
@@ -683,6 +846,40 @@ export interface components {
         Membership: {
             role: components["schemas"]["RoleView"];
         };
+        /** @description A merge. */
+        MergeRequest: {
+            /** @description The commit's message; one is written if not given. */
+            message?: string | null;
+            /** @description How; a merge commit if not given. */
+            method?: components["schemas"]["MethodView"];
+        };
+        /** @description Whether the head merges into the base. */
+        MergeableView: {
+            /** @description Without conflicts. */
+            clean: boolean;
+            /** @description The files with conflicts. */
+            conflicts: string[];
+        };
+        /**
+         * @description How to merge.
+         * @enum {string}
+         */
+        MethodView: "merge" | "squash";
+        /** @description A new comment: on the pull request, or with `path`, `line`, `side` and `commit` on a line of its diff. */
+        NewComment: {
+            /** @description What it says. */
+            body: string;
+            /** @description The commit whose diff it is. */
+            commit?: string | null;
+            /**
+             * Format: int64
+             * @description The line, from 1.
+             */
+            line?: number | null;
+            /** @description The file. */
+            path?: string | null;
+            side?: components["schemas"]["SideView"] | null;
+        };
         /** @description A new item. */
         NewItem: {
             /** @description What it is called: not empty, at most 200 characters. */
@@ -702,6 +899,17 @@ export interface components {
             /** @description The name to show. */
             name?: string | null;
         };
+        /** @description A new pull request. */
+        NewPull: {
+            /** @description The branch to bring it into. */
+            base: string;
+            /** @description What it says. */
+            body?: string;
+            /** @description The branch to bring. */
+            head: string;
+            /** @description What it is about: one line. */
+            title: string;
+        };
         /** @description A new repository. */
         NewRepo: {
             /** @description What it is called, by the same rule; not ending in `.git`. */
@@ -710,6 +918,13 @@ export interface components {
             owner: string;
             /** @description Whether only those with a permission on it see it; a server without accounts has no private repositories. */
             private?: boolean;
+        };
+        /** @description A new review of the pull request's head as it stands. */
+        NewReview: {
+            /** @description What it says; needed unless it approves. */
+            body?: string;
+            /** @description The verdict. */
+            verdict: components["schemas"]["VerdictView"];
         };
         /** @description A new access token. */
         NewToken: {
@@ -737,6 +952,61 @@ export interface components {
         Problem: {
             /** @description What happened, in English. */
             error: string;
+        };
+        /** @description A change to a pull request. */
+        PullChange: {
+            /** @description A new text. */
+            body?: string | null;
+            state?: components["schemas"]["StateView"] | null;
+            /** @description A new title. */
+            title?: string | null;
+        };
+        /** @description A pull request with what it brings, its reviews and comments. */
+        PullDetailView: {
+            /** @description Its comments, oldest first. */
+            comments: components["schemas"]["CommentView"][];
+            compare?: components["schemas"]["CompareView"] | null;
+            permission?: components["schemas"]["PermissionView"] | null;
+            /** @description The pull request. */
+            pull: components["schemas"]["PullView"];
+            /** @description Its reviews, oldest first. */
+            reviews: components["schemas"]["ReviewView"][];
+        };
+        /** @description A pull request. */
+        PullView: {
+            /** @description Who opened it; none on an open server. */
+            author?: string | null;
+            /** @description The branch it is to be brought into. */
+            base: string;
+            /** @description What it says. */
+            body: string;
+            /** @description Who merged or closed it. */
+            closed_by?: string | null;
+            /**
+             * Format: int64
+             * @description When it was opened, in seconds since 1970.
+             */
+            created: number;
+            /** @description The branch it brings. */
+            head: string;
+            /** @description Where the head stood when it was merged or closed. */
+            head_commit?: string | null;
+            /** @description The commit that merged it. */
+            merge_commit?: string | null;
+            /**
+             * Format: int64
+             * @description Its number in the repository.
+             */
+            number: number;
+            /** @description Where it stands. */
+            state: components["schemas"]["StateView"];
+            /** @description What it is about. */
+            title: string;
+            /**
+             * Format: int64
+             * @description When it last changed, in seconds since 1970.
+             */
+            updated: number;
         };
         /** @description A branch or a tag. */
         RefView: {
@@ -771,6 +1041,27 @@ export interface components {
             /** @description Whether only those with a permission on it see it. */
             private: boolean;
         };
+        /** @description A review. */
+        ReviewView: {
+            /** @description Who. */
+            author?: string | null;
+            /** @description What they said. */
+            body: string;
+            /** @description The commit it is on – it holds for that head only. */
+            commit: string;
+            /**
+             * Format: int64
+             * @description When, in seconds since 1970.
+             */
+            created: number;
+            /**
+             * Format: int64
+             * @description Its id.
+             */
+            id: number;
+            /** @description The verdict. */
+            verdict: components["schemas"]["VerdictView"];
+        };
         /**
          * @description Someone's place in an organisation.
          * @enum {string}
@@ -788,6 +1079,11 @@ export interface components {
             /** @description Where the browser logs in (`/auth/login?next=<path>`), if the server has an OpenID provider. */
             login?: string | null;
         };
+        /**
+         * @description Which side of a diff a line is on.
+         * @enum {string}
+         */
+        SideView: "old" | "new";
         /** @description Someone named by a commit. */
         SignatureView: {
             /** @description The address. */
@@ -800,6 +1096,11 @@ export interface components {
              */
             time: number;
         };
+        /**
+         * @description Where a pull request stands.
+         * @enum {string}
+         */
+        StateView: "open" | "closed" | "merged";
         /** @description A team's settings. */
         TeamSettings: {
             /** @description Every repository of the organisation, those made later too; otherwise those added to it. */
@@ -834,6 +1135,11 @@ export interface components {
             handle: string;
             name?: string | null;
         };
+        /**
+         * @description A verdict.
+         * @enum {string}
+         */
+        VerdictView: "approve" | "changes" | "comment";
     };
     responses: never;
     parameters: never;
@@ -1963,6 +2269,41 @@ export interface operations {
             };
         };
     };
+    compare: {
+        parameters: {
+            query: {
+                /** @description What to bring into: a branch, a tag or a full commit id. */
+                base: string;
+                /** @description What to bring: a branch, a tag or a full commit id. */
+                head: string;
+            };
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompareView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     contents: {
         parameters: {
             query?: {
@@ -1997,6 +2338,419 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    pulls: {
+        parameters: {
+            query?: {
+                /** @description `open` (the default), `closed`, `merged` or `all`. */
+                state?: string;
+            };
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PullView"][];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_pull: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewPull"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PullView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    pull: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PullDetailView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    change_pull: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PullChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PullView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    comment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewComment"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommentView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    pull_diff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiffView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    merge_pull: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MergeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PullView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    review: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewReview"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

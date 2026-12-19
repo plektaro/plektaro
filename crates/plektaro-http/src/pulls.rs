@@ -1,0 +1,711 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Pull requests through the API: comparing two branches, opening a pull request, commenting, reviewing and merging.
+//!
+//! Who may do what: everyone who may read a repository sees its pull requests; people with an account comment and
+//! review (not their own pull request); write opens, merges and closes them, and their author may close and change
+//! their own. On an open server everyone may do everything, without a name.
+//!
+//! A merge moves the base branch by a push of the server into the repository, so the work's rules decide as for every
+//! push: a protected branch refuses it unless they allow the person who merges (409, with the rules' reason). The
+//! reviews here are not signed and do not count for those rules (RFC 0001, 7.4) – OPEN.
+
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{HeaderMap, Method, StatusCode},
+};
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
+
+use plektaro_core::Repo;
+use plektaro_service::{
+    AppError, Comment, Git, Permission, Place, Pull, PullState, Pulls, Review, Side, Verdict, merge,
+};
+
+use crate::{
+    ApiError, Caller, Problem, Shared,
+    browse::{CommitView, DiffView},
+};
+
+/// Where a pull request stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StateView {
+    /// It may be reviewed and merged.
+    Open,
+    /// Closed without being merged.
+    Closed,
+    /// Merged.
+    Merged,
+}
+
+impl From<PullState> for StateView {
+    fn from(state: PullState) -> Self {
+        match state {
+            PullState::Open => StateView::Open,
+            PullState::Closed => StateView::Closed,
+            PullState::Merged => StateView::Merged,
+        }
+    }
+}
+
+/// A pull request.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PullView {
+    /// Its number in the repository.
+    pub number: i64,
+    /// What it is about.
+    pub title: String,
+    /// What it says.
+    pub body: String,
+    /// Who opened it; none on an open server.
+    pub author: Option<String>,
+    /// The branch it is to be brought into.
+    pub base: String,
+    /// The branch it brings.
+    pub head: String,
+    /// Where it stands.
+    pub state: StateView,
+    /// Where the head stood when it was merged or closed.
+    pub head_commit: Option<String>,
+    /// The commit that merged it.
+    pub merge_commit: Option<String>,
+    /// Who merged or closed it.
+    pub closed_by: Option<String>,
+    /// When it was opened, in seconds since 1970.
+    pub created: i64,
+    /// When it last changed, in seconds since 1970.
+    pub updated: i64,
+}
+
+impl From<Pull> for PullView {
+    fn from(pull: Pull) -> Self {
+        PullView {
+            number: pull.number,
+            title: pull.title,
+            body: pull.body,
+            author: pull.author,
+            base: pull.base,
+            head: pull.head,
+            state: pull.state.into(),
+            head_commit: pull.head_commit,
+            merge_commit: pull.merge_commit,
+            closed_by: pull.closed_by,
+            created: pull.created / 1000,
+            updated: pull.updated / 1000,
+        }
+    }
+}
+
+/// A verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum VerdictView {
+    /// It may be merged.
+    Approve,
+    /// It needs changes first.
+    Changes,
+    /// Only a comment.
+    Comment,
+}
+
+impl From<Verdict> for VerdictView {
+    fn from(verdict: Verdict) -> Self {
+        match verdict {
+            Verdict::Approve => VerdictView::Approve,
+            Verdict::Changes => VerdictView::Changes,
+            Verdict::Comment => VerdictView::Comment,
+        }
+    }
+}
+
+impl From<VerdictView> for Verdict {
+    fn from(verdict: VerdictView) -> Self {
+        match verdict {
+            VerdictView::Approve => Verdict::Approve,
+            VerdictView::Changes => Verdict::Changes,
+            VerdictView::Comment => Verdict::Comment,
+        }
+    }
+}
+
+/// A review.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ReviewView {
+    /// Its id.
+    pub id: i64,
+    /// Who.
+    pub author: Option<String>,
+    /// The verdict.
+    pub verdict: VerdictView,
+    /// What they said.
+    pub body: String,
+    /// The commit it is on – it holds for that head only.
+    pub commit: String,
+    /// When, in seconds since 1970.
+    pub created: i64,
+}
+
+impl From<Review> for ReviewView {
+    fn from(review: Review) -> Self {
+        ReviewView {
+            id: review.id,
+            author: review.author,
+            verdict: review.verdict.into(),
+            body: review.body,
+            commit: review.commit,
+            created: review.created / 1000,
+        }
+    }
+}
+
+/// Which side of a diff a line is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SideView {
+    /// The old file.
+    Old,
+    /// The new file.
+    New,
+}
+
+/// A comment.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CommentView {
+    /// Its id.
+    pub id: i64,
+    /// Who.
+    pub author: Option<String>,
+    /// What they said.
+    pub body: String,
+    /// The file, if on a line of the diff.
+    pub path: Option<String>,
+    /// The line.
+    pub line: Option<i64>,
+    /// On which side.
+    pub side: Option<SideView>,
+    /// The commit whose diff it is.
+    pub commit: Option<String>,
+    /// When, in seconds since 1970.
+    pub created: i64,
+}
+
+impl From<Comment> for CommentView {
+    fn from(comment: Comment) -> Self {
+        let place = comment.place;
+        CommentView {
+            id: comment.id,
+            author: comment.author,
+            body: comment.body,
+            path: place.as_ref().map(|p| p.path.clone()),
+            line: place.as_ref().map(|p| p.line),
+            side: place.as_ref().map(|p| match p.side {
+                Side::Old => SideView::Old,
+                Side::New => SideView::New,
+            }),
+            commit: place.map(|p| p.commit),
+            created: comment.created / 1000,
+        }
+    }
+}
+
+/// Whether the head merges into the base.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MergeableView {
+    /// Without conflicts.
+    pub clean: bool,
+    /// The files with conflicts.
+    pub conflicts: Vec<String>,
+}
+
+/// What one branch has that another lacks.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CompareView {
+    /// The commit of the base.
+    pub base_commit: String,
+    /// The commit of the head.
+    pub head_commit: String,
+    /// Their best common ancestor, if any.
+    pub merge_base: Option<String>,
+    /// The commits of the head the base lacks, newest first – at most 100.
+    pub commits: Vec<CommitView>,
+    /// How many there are in all.
+    pub total: usize,
+    /// Whether the head merges into the base; none if there is nothing to merge.
+    pub mergeable: Option<MergeableView>,
+    /// What the head changes since it left the base – only from `…/compare`; a pull request's is at `…/diff`.
+    pub diff: Option<DiffView>,
+}
+
+/// A pull request with what it brings, its reviews and comments.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PullDetailView {
+    /// The pull request.
+    pub pull: PullView,
+    /// What it brings, if its branches are still there.
+    pub compare: Option<CompareView>,
+    /// Its reviews, oldest first.
+    pub reviews: Vec<ReviewView>,
+    /// Its comments, oldest first.
+    pub comments: Vec<CommentView>,
+    /// What the caller may do with the repository.
+    pub permission: Option<crate::access::PermissionView>,
+}
+
+/// Two branches, tags or commits to compare.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct Compare {
+    /// What to bring into: a branch, a tag or a full commit id.
+    pub base: String,
+    /// What to bring: a branch, a tag or a full commit id.
+    pub head: String,
+}
+
+/// Which pull requests.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct Which {
+    /// `open` (the default), `closed`, `merged` or `all`.
+    pub state: Option<String>,
+}
+
+/// A new pull request.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct NewPull {
+    /// What it is about: one line.
+    pub title: String,
+    /// What it says.
+    #[serde(default)]
+    pub body: String,
+    /// The branch to bring it into.
+    pub base: String,
+    /// The branch to bring.
+    pub head: String,
+}
+
+/// A change to a pull request.
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct PullChange {
+    /// A new title.
+    pub title: Option<String>,
+    /// A new text.
+    pub body: Option<String>,
+    /// `closed` closes it, `open` opens it again.
+    pub state: Option<StateView>,
+}
+
+/// How to merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MethodView {
+    /// A merge commit.
+    #[default]
+    Merge,
+    /// One commit with every change.
+    Squash,
+}
+
+/// A merge.
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct MergeRequest {
+    /// How; a merge commit if not given.
+    #[serde(default)]
+    pub method: MethodView,
+    /// The commit's message; one is written if not given.
+    pub message: Option<String>,
+}
+
+/// A new comment: on the pull request, or with `path`, `line`, `side` and `commit` on a line of its diff.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct NewComment {
+    /// What it says.
+    pub body: String,
+    /// The file.
+    pub path: Option<String>,
+    /// The line, from 1.
+    pub line: Option<i64>,
+    /// On which side.
+    pub side: Option<SideView>,
+    /// The commit whose diff it is.
+    pub commit: Option<String>,
+}
+
+/// A new review of the pull request's head as it stands.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct NewReview {
+    /// The verdict.
+    pub verdict: VerdictView,
+    /// What it says; needed unless it approves.
+    #[serde(default)]
+    pub body: String,
+}
+
+fn not_found(text: impl Into<String>) -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, text.into())
+}
+
+/// Someone allowed to see a repository, and what they may do.
+struct Visitor<'a> {
+    git: &'a Git,
+    pulls: &'a Pulls,
+    repo: Repo,
+    caller: Caller,
+    permission: Permission,
+}
+
+impl Visitor<'_> {
+    /// The caller's handle, if they have an account.
+    fn handle(&self) -> Option<&str> {
+        match &self.caller {
+            Caller::Person(account) => Some(account.handle.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Whether the caller may say something: someone with an account, or anyone on an open server.
+    fn speaker(&self) -> Result<Option<&str>, ApiError> {
+        match &self.caller {
+            Caller::Open => Ok(None),
+            Caller::Person(account) => Ok(Some(account.handle.as_str())),
+            Caller::New(_) | Caller::Nobody => Err(crate::unauthorized()),
+        }
+    }
+
+    /// The same, with write on the repository.
+    fn writer(&self) -> Result<Option<&str>, ApiError> {
+        let who = self.speaker()?;
+        match self.permission >= Permission::Write {
+            true => Ok(who),
+            false => Err(ApiError(StatusCode::FORBIDDEN, "this needs write on the repository".into())),
+        }
+    }
+
+    /// Who makes a merge's commit: the person's name and an address that reaches no one.
+    fn identity(&self) -> merge::Identity {
+        match &self.caller {
+            Caller::Person(account) => merge::Identity {
+                name: account.name.clone().unwrap_or_else(|| account.handle.clone()),
+                email: format!("{}@users.plektaro.invalid", account.handle),
+            },
+            _ => merge::Identity { name: "plektaro".into(), email: "open@users.plektaro.invalid".into() },
+        }
+    }
+}
+
+async fn visit<'a>(
+    shared: &'a Shared,
+    method: &Method,
+    headers: &HeaderMap,
+    owner: &str,
+    name: &str,
+) -> Result<Visitor<'a>, ApiError> {
+    let repo = Repo::new(owner, name).map_err(|_| not_found("no such repository"))?;
+    let caller = shared.caller(method, headers).await?;
+    let permission =
+        shared.permission(&caller, &repo).await?.ok_or_else(|| not_found(format!("no repository {owner}/{name}")))?;
+    let git = shared.git()?;
+    git.references(&repo).await?;
+    let pulls = shared.pulls.as_ref().ok_or_else(|| not_found("this server keeps no pull requests"))?;
+    Ok(Visitor { git, pulls, repo, caller, permission })
+}
+
+/// What `head` brings into `base` (commit ids).
+async fn compare_commits(
+    git: &Git,
+    repo: &Repo,
+    base: String,
+    head: String,
+    check: bool,
+) -> Result<CompareView, ApiError> {
+    let merge_base = git.merge_base(repo, &base, &head).await?;
+    let (commits, total) = git.between(repo, &base, &head).await?;
+    let mergeable = match (check && total > 0, check) {
+        (true, _) => Some(match git.mergeable(repo, &base, &head).await? {
+            merge::Mergeable::Clean(_) => MergeableView { clean: true, conflicts: Vec::new() },
+            merge::Mergeable::Conflicts(conflicts) => MergeableView { clean: false, conflicts },
+        }),
+        _ => None,
+    };
+    Ok(CompareView {
+        base_commit: base,
+        head_commit: head,
+        merge_base,
+        commits: commits.into_iter().map(CommitView::from).collect(),
+        total,
+        mergeable,
+        diff: None,
+    })
+}
+
+/// The commits a pull request spans: its base and head as they stand while it is open; when merged, the base before
+/// the merge and the head that was merged; when closed, the base as it stands and the head when it was closed.
+async fn span(git: &Git, repo: &Repo, pull: &Pull) -> Result<Option<(String, String)>, ApiError> {
+    let head = match pull.state {
+        PullState::Open => git.branch(repo, &pull.head).await?,
+        _ => pull.head_commit.clone(),
+    };
+    let base = match (pull.state, &pull.merge_commit) {
+        (PullState::Merged, Some(merged)) => git.commit(repo, merged).await?.and_then(|c| c.parents.first().cloned()),
+        _ => git.branch(repo, &pull.base).await?,
+    };
+    Ok(base.zip(head))
+}
+
+/// What one branch, tag or commit has that another lacks, and whether it merges.
+#[utoipa::path(get, path = "/api/v1/repos/{owner}/{name}/compare",
+    params(("owner" = String, Path), ("name" = String, Path), Compare),
+    responses((status = 200, body = CompareView), (status = 404, body = Problem)))]
+pub(crate) async fn compare(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Query(which): Query<Compare>,
+) -> Result<Json<CompareView>, ApiError> {
+    let visitor = visit(&shared, &method, &headers, &owner, &name).await?;
+    let (git, repo) = (visitor.git, &visitor.repo);
+    let resolve = |reference: String| async move {
+        git.resolve(repo, &reference).await?.ok_or_else(|| not_found(format!("no branch, tag or commit {reference}")))
+    };
+    let (base, head) = (resolve(which.base).await?, resolve(which.head).await?);
+    let mut compared = compare_commits(git, repo, base, head, true).await?;
+    let diff = git.diff(repo, compared.merge_base.as_deref(), &compared.head_commit).await?;
+    compared.diff = Some(diff.into());
+    Ok(Json(compared))
+}
+
+/// The pull requests of a repository, newest first.
+#[utoipa::path(get, path = "/api/v1/repos/{owner}/{name}/pulls",
+    params(("owner" = String, Path), ("name" = String, Path), Which),
+    responses((status = 200, body = Vec<PullView>), (status = 404, body = Problem), (status = 422, body = Problem)))]
+pub(crate) async fn pulls(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Query(which): Query<Which>,
+) -> Result<Json<Vec<PullView>>, ApiError> {
+    let visitor = visit(&shared, &method, &headers, &owner, &name).await?;
+    let state = match which.state.as_deref().unwrap_or("open") {
+        "open" => Some(PullState::Open),
+        "closed" => Some(PullState::Closed),
+        "merged" => Some(PullState::Merged),
+        "all" => None,
+        _ => return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "state is open, closed, merged or all".into())),
+    };
+    let list = visitor.pulls.list(&visitor.repo, state).await.map_err(AppError::from)?;
+    Ok(Json(list.into_iter().map(PullView::from).collect()))
+}
+
+/// Opens a pull request to bring one branch into another – for those who may write.
+#[utoipa::path(post, path = "/api/v1/repos/{owner}/{name}/pulls", request_body = NewPull,
+    params(("owner" = String, Path), ("name" = String, Path)),
+    responses((status = 201, body = PullView), (status = 401, body = Problem), (status = 403, body = Problem),
+        (status = 404, body = Problem), (status = 409, body = Problem), (status = 422, body = Problem)))]
+pub(crate) async fn create_pull(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Json(new): Json<NewPull>,
+) -> Result<(StatusCode, Json<PullView>), ApiError> {
+    let visitor = visit(&shared, &method, &headers, &owner, &name).await?;
+    let author = visitor.writer()?;
+    for branch in [&new.base, &new.head] {
+        if visitor.git.branch(&visitor.repo, branch).await?.is_none() {
+            return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, format!("no branch {branch}")));
+        }
+    }
+    let pull = visitor
+        .pulls
+        .create(&visitor.repo, author, &new.title, &new.body, &new.base, &new.head)
+        .await
+        .map_err(AppError::from)?;
+    Ok((StatusCode::CREATED, Json(pull.into())))
+}
+
+/// A pull request: what it brings, whether it merges, its reviews and comments.
+#[utoipa::path(get, path = "/api/v1/repos/{owner}/{name}/pulls/{number}",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    responses((status = 200, body = PullDetailView), (status = 404, body = Problem)))]
+pub(crate) async fn pull(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name, number)): Path<(String, String, i64)>,
+) -> Result<Json<PullDetailView>, ApiError> {
+    let visitor = visit(&shared, &method, &headers, &owner, &name).await?;
+    let (git, repo) = (visitor.git, &visitor.repo);
+    let pull = visitor.pulls.get(repo, number).await.map_err(AppError::from)?;
+    let compare = match span(git, repo, &pull).await? {
+        Some((base, head)) => Some(compare_commits(git, repo, base, head, pull.state == PullState::Open).await?),
+        None => None,
+    };
+    let reviews = visitor.pulls.reviews(repo, number).await.map_err(AppError::from)?;
+    let comments = visitor.pulls.comments(repo, number).await.map_err(AppError::from)?;
+    Ok(Json(PullDetailView {
+        pull: pull.into(),
+        compare,
+        reviews: reviews.into_iter().map(ReviewView::from).collect(),
+        comments: comments.into_iter().map(CommentView::from).collect(),
+        permission: Some(visitor.permission.into()),
+    }))
+}
+
+/// What a pull request changes: from where its head left the base to its head.
+#[utoipa::path(get, path = "/api/v1/repos/{owner}/{name}/pulls/{number}/diff",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    responses((status = 200, body = DiffView), (status = 404, body = Problem)))]
+pub(crate) async fn pull_diff(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name, number)): Path<(String, String, i64)>,
+) -> Result<Json<DiffView>, ApiError> {
+    let visitor = visit(&shared, &method, &headers, &owner, &name).await?;
+    let (git, repo) = (visitor.git, &visitor.repo);
+    let pull = visitor.pulls.get(repo, number).await.map_err(AppError::from)?;
+    let (base, head) = span(git, repo, &pull).await?.ok_or_else(|| not_found("its branches are gone"))?;
+    let from = git.merge_base(repo, &base, &head).await?;
+    Ok(Json(git.diff(repo, from.as_deref(), &head).await?.into()))
+}
+
+/// Changes a pull request: its title and text, or closes and opens it again – for its author and those who may write.
+#[utoipa::path(patch, path = "/api/v1/repos/{owner}/{name}/pulls/{number}", request_body = PullChange,
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    responses((status = 200, body = PullView), (status = 401, body = Problem), (status = 403, body = Problem),
+        (status = 404, body = Problem), (status = 409, body = Problem), (status = 422, body = Problem)))]
+pub(crate) async fn change_pull(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name, number)): Path<(String, String, i64)>,
+    Json(change): Json<PullChange>,
+) -> Result<Json<PullView>, ApiError> {
+    let visitor = visit(&shared, &method, &headers, &owner, &name).await?;
+    let (pulls, repo) = (visitor.pulls, &visitor.repo);
+    let who = visitor.speaker()?;
+    let mut pull = pulls.get(repo, number).await.map_err(AppError::from)?;
+    let author = who.is_some() && pull.author.as_deref() == who;
+    if !author && visitor.permission < Permission::Write {
+        return Err(ApiError(StatusCode::FORBIDDEN, "only its author and those who may write change it".into()));
+    }
+    if change.title.is_some() || change.body.is_some() {
+        pull =
+            pulls.edit(repo, number, change.title.as_deref(), change.body.as_deref()).await.map_err(AppError::from)?;
+    }
+    pull = match change.state {
+        Some(StateView::Closed) => {
+            let head = visitor.git.branch(repo, &pull.head).await?;
+            pulls.close(repo, number, who, head.as_deref()).await.map_err(AppError::from)?
+        }
+        Some(StateView::Open) => pulls.reopen(repo, number).await.map_err(AppError::from)?,
+        Some(StateView::Merged) => {
+            return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "merge it with …/merge".into()));
+        }
+        None => pull,
+    };
+    Ok(Json(pull.into()))
+}
+
+/// Merges a pull request – for those who may write, and only as the work's rules allow them to move the base.
+#[utoipa::path(post, path = "/api/v1/repos/{owner}/{name}/pulls/{number}/merge", request_body = MergeRequest,
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    responses((status = 200, body = PullView), (status = 401, body = Problem), (status = 403, body = Problem),
+        (status = 404, body = Problem), (status = 409, body = Problem), (status = 422, body = Problem)))]
+pub(crate) async fn merge_pull(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name, number)): Path<(String, String, i64)>,
+    Json(request): Json<MergeRequest>,
+) -> Result<Json<PullView>, ApiError> {
+    let visitor = visit(&shared, &method, &headers, &owner, &name).await?;
+    let who = visitor.writer()?;
+    let (git, pulls, repo) = (visitor.git, visitor.pulls, &visitor.repo);
+    let pull = pulls.get(repo, number).await.map_err(AppError::from)?;
+    if pull.state != PullState::Open {
+        return Err(ApiError(StatusCode::CONFLICT, format!("pull request #{number} is {}", pull.state.as_str())));
+    }
+    let base = git.branch(repo, &pull.base).await?.ok_or_else(|| not_found(format!("no branch {}", pull.base)))?;
+    let head = git.branch(repo, &pull.head).await?.ok_or_else(|| not_found(format!("no branch {}", pull.head)))?;
+    if git.between(repo, &base, &head).await?.1 == 0 {
+        return Err(ApiError(StatusCode::CONFLICT, format!("{} has nothing that {} lacks", pull.head, pull.base)));
+    }
+    let message = match (request.message.as_deref().map(str::trim), request.method) {
+        (Some(message), _) if !message.is_empty() => message.to_owned(),
+        (_, MethodView::Merge) => format!("Merge pull request #{number} from {}\n\n{}\n", pull.head, pull.title),
+        (_, MethodView::Squash) => {
+            format!("{} (#{number})\n\n{}\n", pull.title, pull.body).trim_end().to_owned() + "\n"
+        }
+    };
+    let method = match request.method {
+        MethodView::Merge => merge::Method::Merge,
+        MethodView::Squash => merge::Method::Squash,
+    };
+    let merged = git.merge(repo, &pull.base, &base, &head, method, &message, &visitor.identity(), who).await?;
+    let pull = pulls.merged(repo, number, who, &head, &merged).await.map_err(AppError::from)?;
+    Ok(Json(pull.into()))
+}
+
+/// Comments on a pull request, or on a line of its diff.
+#[utoipa::path(post, path = "/api/v1/repos/{owner}/{name}/pulls/{number}/comments", request_body = NewComment,
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    responses((status = 201, body = CommentView), (status = 401, body = Problem), (status = 404, body = Problem),
+        (status = 422, body = Problem)))]
+pub(crate) async fn comment(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name, number)): Path<(String, String, i64)>,
+    Json(new): Json<NewComment>,
+) -> Result<(StatusCode, Json<CommentView>), ApiError> {
+    let visitor = visit(&shared, &method, &headers, &owner, &name).await?;
+    let who = visitor.speaker()?;
+    let place = match (new.path, new.line, new.side, new.commit) {
+        (None, None, None, None) => None,
+        (Some(path), Some(line), Some(side), Some(commit)) => Some(Place {
+            path,
+            line,
+            side: match side {
+                SideView::Old => Side::Old,
+                SideView::New => Side::New,
+            },
+            commit,
+        }),
+        _ => {
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "a comment on a line has path, line, side and commit".into(),
+            ));
+        }
+    };
+    let comment =
+        visitor.pulls.comment(&visitor.repo, number, who, &new.body, place.as_ref()).await.map_err(AppError::from)?;
+    Ok((StatusCode::CREATED, Json(comment.into())))
+}
+
+/// Reviews a pull request's head as it stands – not one's own.
+#[utoipa::path(post, path = "/api/v1/repos/{owner}/{name}/pulls/{number}/reviews", request_body = NewReview,
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    responses((status = 201, body = ReviewView), (status = 401, body = Problem), (status = 404, body = Problem),
+        (status = 409, body = Problem), (status = 422, body = Problem)))]
+pub(crate) async fn review(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name, number)): Path<(String, String, i64)>,
+    Json(new): Json<NewReview>,
+) -> Result<(StatusCode, Json<ReviewView>), ApiError> {
+    let visitor = visit(&shared, &method, &headers, &owner, &name).await?;
+    let who = visitor.speaker()?;
+    let (git, pulls, repo) = (visitor.git, visitor.pulls, &visitor.repo);
+    let pull = pulls.get(repo, number).await.map_err(AppError::from)?;
+    if who.is_some() && pull.author.as_deref() == visitor.handle() && new.verdict != VerdictView::Comment {
+        return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "one does not approve or reject one's own".into()));
+    }
+    let head = git.branch(repo, &pull.head).await?.ok_or_else(|| not_found(format!("no branch {}", pull.head)))?;
+    let review = pulls.review(repo, number, who, new.verdict.into(), &new.body, &head).await.map_err(AppError::from)?;
+    Ok((StatusCode::CREATED, Json(review.into())))
+}

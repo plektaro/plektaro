@@ -310,6 +310,21 @@ impl Repositories {
         Ok(None)
     }
 
+    /// The commit a branch stands at, if there is such a branch.
+    pub async fn branch(&self, repo: &Repo, name: &str) -> Result<Option<String>, GitError> {
+        let path = self.find(repo)?;
+        if !is_ref_name(name) {
+            return Ok(None);
+        }
+        let mut parse = git(&path);
+        parse.args(["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("refs/heads/{name}^{{commit}}")]);
+        let output = parse.stdin(Stdio::null()).output().await?;
+        match output.status.success() {
+            true => Ok(Some(text(output.stdout)?.trim().to_owned())),
+            false => Ok(None),
+        }
+    }
+
     /// What `path` is at `commit` (a full object id, from [`Repositories::resolve`]): a folder or a file. `None` if
     /// there is nothing at that path.
     pub async fn content(&self, repo: &Repo, commit: &str, path: &str) -> Result<Option<Content>, GitError> {
@@ -398,6 +413,27 @@ impl Repositories {
         if !path.is_empty() {
             log.arg(format!(":(literal){path}"));
         }
+        let log = text(run(log).await?)?;
+        log.split('\0').filter(|c| !c.is_empty()).map(parse_commit).collect()
+    }
+
+    /// The commits of `head` that `exclude` does not have, newest first, at most `limit` (and [`PAGE_MAX`]).
+    pub(crate) async fn commits_excluding(
+        &self,
+        repo: &Repo,
+        head: &str,
+        exclude: &str,
+        limit: usize,
+    ) -> Result<Vec<Commit>, GitError> {
+        let repository = self.find(repo)?;
+        let (head, exclude) = (object(head)?, object(exclude)?);
+        let mut log = git(&repository);
+        log.args(["log", "-z", FORMAT]).arg(format!("--max-count={}", limit.min(PAGE_MAX))).args([
+            "--end-of-options",
+            head,
+            &format!("^{exclude}"),
+            "--",
+        ]);
         let log = text(run(log).await?)?;
         log.split('\0').filter(|c| !c.is_empty()).map(parse_commit).collect()
     }

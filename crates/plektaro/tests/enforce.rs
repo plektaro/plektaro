@@ -184,7 +184,8 @@ fn a_server_signs_the_moves_it_lets_through() {
         r#"{"rules": {"group": "maintainers"}, "members": {"group": "maintainers"},
             "groups": {"maintainers": ["ada"], "release": []},
             "protect": [{"refs": "refs/heads/main", "push": {"group": "maintainers"}},
-                        {"refs": "refs/heads/release", "push": {"group": "release"}}]}"#,
+                        {"refs": "refs/heads/release", "push": {"group": "release"}},
+                        {"refs": "refs/heads/frozen", "push": {"group": "release"}}]}"#,
     )
     .unwrap();
     let work = root.join("work");
@@ -202,6 +203,8 @@ fn a_server_signs_the_moves_it_lets_through() {
         format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
     };
 
+    // Frozen is there before the rules are: then no one may move it.
+    ok(git(&work, &["push", "-q", "origin", "HEAD:refs/heads/frozen"]));
     // Without signing anything herself, Ada's push is let through and recorded by the server.
     let pushed = git(&work, &["push", "origin", "main", "refs/plektaro/log:refs/plektaro/log"]);
     assert!(
@@ -219,6 +222,31 @@ fn a_server_signs_the_moves_it_lets_through() {
         text(&release)
     );
 
+    // Pull requests merge through the same rules: into frozen, which no one may move, the merge is refused; into
+    // main, Ada's, it goes through and the server signs the move.
+    ok(git(&work, &["checkout", "-q", "-b", "feature"]));
+    ok(git(&work, &["commit", "-q", "--allow-empty", "-m", "A feature"]));
+    ok(git(&work, &["push", "-q", "origin", "feature"]));
+    ok(git(&work, &["checkout", "-q", "main"]));
+    let pull = |body: &str| post(&server.1, "/api/v1/repos/ada/notes/pulls", Some(&token), body);
+    for body in [
+        r#"{"title":"Feature","base":"main","head":"feature"}"#,
+        r#"{"title":"Thaw","base":"frozen","head":"feature"}"#,
+    ] {
+        let made = pull(body);
+        assert!(made.starts_with("HTTP/1.1 201"), "{made}");
+    }
+    let merge = |number: u32| {
+        let path = format!("/api/v1/repos/ada/notes/pulls/{number}/merge");
+        post(&server.1, &path, Some(&token), r#"{"method":"squash"}"#)
+    };
+    let frozen = merge(2);
+    assert!(frozen.starts_with("HTTP/1.1 409") && frozen.contains("protected"), "{frozen}");
+    let merged = merge(1);
+    assert!(merged.starts_with("HTTP/1.1 200") && merged.contains(r#""state":"merged""#), "{merged}");
+    ok(git(&work, &["pull", "-q", "--ff-only", "origin", "main"]));
+    assert_eq!(ok(git(&work, &["log", "-1", "--format=%s"])).trim(), "Feature (#1)");
+
     // Her own log is behind the server's now: a new event of hers goes up only after merging it.
     ok(plektaro(&work, &["sign", "--key", key, r#"{"kind":"person","handle":"lin"}"#]));
     let behind = git(&work, &["push", "origin", "refs/plektaro/log:refs/plektaro/log"]);
@@ -234,6 +262,7 @@ fn a_server_signs_the_moves_it_lets_through() {
     ok(git(&root, &["clone", "-q", "--mirror", &url, mirror.to_str().unwrap()]));
     let log = ok(plektaro(&mirror, &["verify", "log"]));
     assert!(log.contains("\nvalid\n"), "{log}");
+    // main moved twice: Ada's push and the merge of the pull request, both signed by the server for her.
     for reference in ["refs/heads/main", "refs/heads/topic"] {
         let verified = ok(plektaro(&mirror, &["verify", "ref", reference]));
         assert!(verified.contains("\nvalid\n"), "{reference}: {verified}");

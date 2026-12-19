@@ -1573,6 +1573,71 @@
         }
       }
     },
+    "/api/v1/repos/{owner}/{name}/compare": {
+      "get": {
+        "tags": [
+          "pulls"
+        ],
+        "summary": "What one branch, tag or commit has that another lacks, and whether it merges.",
+        "operationId": "compare",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "base",
+            "in": "query",
+            "description": "What to bring into: a branch, a tag or a full commit id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "head",
+            "in": "query",
+            "description": "What to bring: a branch, a tag or a full commit id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompareView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/repos/{owner}/{name}/contents": {
       "get": {
         "tags": [
@@ -1636,6 +1701,656 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/pulls": {
+      "get": {
+        "tags": [
+          "pulls"
+        ],
+        "summary": "The pull requests of a repository, newest first.",
+        "operationId": "pulls",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "`open` (the default), `closed`, `merged` or `all`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PullView"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "pulls"
+        ],
+        "summary": "Opens a pull request to bring one branch into another – for those who may write.",
+        "operationId": "create_pull",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPull"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/pulls/{number}": {
+      "get": {
+        "tags": [
+          "pulls"
+        ],
+        "summary": "A pull request: what it brings, whether it merges, its reviews and comments.",
+        "operationId": "pull",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullDetailView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "pulls"
+        ],
+        "summary": "Changes a pull request: its title and text, or closes and opens it again – for its author and those who may write.",
+        "operationId": "change_pull",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PullChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/pulls/{number}/comments": {
+      "post": {
+        "tags": [
+          "pulls"
+        ],
+        "summary": "Comments on a pull request, or on a line of its diff.",
+        "operationId": "comment",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewComment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/pulls/{number}/diff": {
+      "get": {
+        "tags": [
+          "pulls"
+        ],
+        "summary": "What a pull request changes: from where its head left the base to its head.",
+        "operationId": "pull_diff",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiffView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/pulls/{number}/merge": {
+      "post": {
+        "tags": [
+          "pulls"
+        ],
+        "summary": "Merges a pull request – for those who may write, and only as the work's rules allow them to move the base.",
+        "operationId": "merge_pull",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MergeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/pulls/{number}/reviews": {
+      "post": {
+        "tags": [
+          "pulls"
+        ],
+        "summary": "Reviews a pull request's head as it stands – not one's own.",
+        "operationId": "review",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewReview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
             "content": {
               "application/json": {
                 "schema": {
@@ -2173,6 +2888,71 @@
           }
         }
       },
+      "CommentView": {
+        "type": "object",
+        "description": "A comment.",
+        "required": [
+          "id",
+          "body",
+          "created"
+        ],
+        "properties": {
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who."
+          },
+          "body": {
+            "type": "string",
+            "description": "What they said."
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit whose diff it is."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When, in seconds since 1970."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its id."
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The line."
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The file, if on a line of the diff."
+          },
+          "side": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SideView",
+                "description": "On which side."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "CommitDiffView": {
         "type": "object",
         "description": "A commit and what it changed against the first commit it follows.",
@@ -2229,6 +3009,67 @@
           "summary": {
             "type": "string",
             "description": "The first line of its message."
+          }
+        }
+      },
+      "CompareView": {
+        "type": "object",
+        "description": "What one branch has that another lacks.",
+        "required": [
+          "base_commit",
+          "head_commit",
+          "commits",
+          "total"
+        ],
+        "properties": {
+          "base_commit": {
+            "type": "string",
+            "description": "The commit of the base."
+          },
+          "commits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommitView"
+            },
+            "description": "The commits of the head the base lacks, newest first – at most 100."
+          },
+          "diff": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DiffView",
+                "description": "What the head changes since it left the base – only from `…/compare`; a pull request's is at `…/diff`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "head_commit": {
+            "type": "string",
+            "description": "The commit of the head."
+          },
+          "merge_base": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Their best common ancestor, if any."
+          },
+          "mergeable": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MergeableView",
+                "description": "Whether the head merges into the base; none if there is nothing to merge."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "total": {
+            "type": "integer",
+            "description": "How many there are in all.",
+            "minimum": 0
           }
         }
       },
@@ -2615,6 +3456,98 @@
           }
         }
       },
+      "MergeRequest": {
+        "type": "object",
+        "description": "A merge.",
+        "properties": {
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit's message; one is written if not given."
+          },
+          "method": {
+            "$ref": "#/components/schemas/MethodView",
+            "description": "How; a merge commit if not given."
+          }
+        }
+      },
+      "MergeableView": {
+        "type": "object",
+        "description": "Whether the head merges into the base.",
+        "required": [
+          "clean",
+          "conflicts"
+        ],
+        "properties": {
+          "clean": {
+            "type": "boolean",
+            "description": "Without conflicts."
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The files with conflicts."
+          }
+        }
+      },
+      "MethodView": {
+        "type": "string",
+        "description": "How to merge.",
+        "enum": [
+          "merge",
+          "squash"
+        ]
+      },
+      "NewComment": {
+        "type": "object",
+        "description": "A new comment: on the pull request, or with `path`, `line`, `side` and `commit` on a line of its diff.",
+        "required": [
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "string",
+            "description": "What it says."
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit whose diff it is."
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The line, from 1."
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The file."
+          },
+          "side": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SideView",
+                "description": "On which side."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "NewItem": {
         "type": "object",
         "description": "A new item.",
@@ -2666,6 +3599,33 @@
           }
         }
       },
+      "NewPull": {
+        "type": "object",
+        "description": "A new pull request.",
+        "required": [
+          "title",
+          "base",
+          "head"
+        ],
+        "properties": {
+          "base": {
+            "type": "string",
+            "description": "The branch to bring it into."
+          },
+          "body": {
+            "type": "string",
+            "description": "What it says."
+          },
+          "head": {
+            "type": "string",
+            "description": "The branch to bring."
+          },
+          "title": {
+            "type": "string",
+            "description": "What it is about: one line."
+          }
+        }
+      },
       "NewRepo": {
         "type": "object",
         "description": "A new repository.",
@@ -2685,6 +3645,23 @@
           "private": {
             "type": "boolean",
             "description": "Whether only those with a permission on it see it; a server without accounts has no private repositories."
+          }
+        }
+      },
+      "NewReview": {
+        "type": "object",
+        "description": "A new review of the pull request's head as it stands.",
+        "required": [
+          "verdict"
+        ],
+        "properties": {
+          "body": {
+            "type": "string",
+            "description": "What it says; needed unless it approves."
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/VerdictView",
+            "description": "The verdict."
           }
         }
       },
@@ -2763,6 +3740,167 @@
           "error": {
             "type": "string",
             "description": "What happened, in English."
+          }
+        }
+      },
+      "PullChange": {
+        "type": "object",
+        "description": "A change to a pull request.",
+        "properties": {
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new text."
+          },
+          "state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StateView",
+                "description": "`closed` closes it, `open` opens it again."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new title."
+          }
+        }
+      },
+      "PullDetailView": {
+        "type": "object",
+        "description": "A pull request with what it brings, its reviews and comments.",
+        "required": [
+          "pull",
+          "reviews",
+          "comments"
+        ],
+        "properties": {
+          "comments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommentView"
+            },
+            "description": "Its comments, oldest first."
+          },
+          "compare": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompareView",
+                "description": "What it brings, if its branches are still there."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "permission": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PermissionView",
+                "description": "What the caller may do with the repository."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pull": {
+            "$ref": "#/components/schemas/PullView",
+            "description": "The pull request."
+          },
+          "reviews": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewView"
+            },
+            "description": "Its reviews, oldest first."
+          }
+        }
+      },
+      "PullView": {
+        "type": "object",
+        "description": "A pull request.",
+        "required": [
+          "number",
+          "title",
+          "body",
+          "base",
+          "head",
+          "state",
+          "created",
+          "updated"
+        ],
+        "properties": {
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who opened it; none on an open server."
+          },
+          "base": {
+            "type": "string",
+            "description": "The branch it is to be brought into."
+          },
+          "body": {
+            "type": "string",
+            "description": "What it says."
+          },
+          "closed_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who merged or closed it."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was opened, in seconds since 1970."
+          },
+          "head": {
+            "type": "string",
+            "description": "The branch it brings."
+          },
+          "head_commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the head stood when it was merged or closed."
+          },
+          "merge_commit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit that merged it."
+          },
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its number in the repository."
+          },
+          "state": {
+            "$ref": "#/components/schemas/StateView",
+            "description": "Where it stands."
+          },
+          "title": {
+            "type": "string",
+            "description": "What it is about."
+          },
+          "updated": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it last changed, in seconds since 1970."
           }
         }
       },
@@ -2867,6 +4005,48 @@
           }
         }
       },
+      "ReviewView": {
+        "type": "object",
+        "description": "A review.",
+        "required": [
+          "id",
+          "verdict",
+          "body",
+          "commit",
+          "created"
+        ],
+        "properties": {
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who."
+          },
+          "body": {
+            "type": "string",
+            "description": "What they said."
+          },
+          "commit": {
+            "type": "string",
+            "description": "The commit it is on – it holds for that head only."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When, in seconds since 1970."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its id."
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/VerdictView",
+            "description": "The verdict."
+          }
+        }
+      },
       "RoleView": {
         "type": "string",
         "description": "Someone's place in an organisation.",
@@ -2902,6 +4082,14 @@
           }
         }
       },
+      "SideView": {
+        "type": "string",
+        "description": "Which side of a diff a line is on.",
+        "enum": [
+          "old",
+          "new"
+        ]
+      },
       "SignatureView": {
         "type": "object",
         "description": "Someone named by a commit.",
@@ -2925,6 +4113,15 @@
             "description": "When, in seconds since 1970 (UTC)."
           }
         }
+      },
+      "StateView": {
+        "type": "string",
+        "description": "Where a pull request stands.",
+        "enum": [
+          "open",
+          "closed",
+          "merged"
+        ]
       },
       "TeamSettings": {
         "type": "object",
@@ -3029,6 +4226,15 @@
             ]
           }
         }
+      },
+      "VerdictView": {
+        "type": "string",
+        "description": "A verdict.",
+        "enum": [
+          "approve",
+          "changes",
+          "comment"
+        ]
       }
     }
   }

@@ -11,7 +11,7 @@ pub use database::{Database, DatabaseError, database_file, database_url, databas
 pub use lfs::{Lfs, LfsError};
 use plektaro_core::{DomainError, Item, NameError, Repo, title};
 use plektaro_git::Repositories;
-pub use plektaro_git::{GitError, Service, browse};
+pub use plektaro_git::{GitError, Service, browse, merge};
 #[cfg(test)]
 use plektaro_sdk::log::WorkLog;
 pub use plektaro_sdk::{
@@ -20,6 +20,7 @@ pub use plektaro_sdk::{
     rules::RuleSet,
     verify::{Answer, Outcome},
 };
+pub use pulls::{Comment, Place, Pull, PullError, PullState, Pulls, Review, Side, TEXT_MAX, Verdict};
 pub use ssh::{SshRequest, authorized_key, ssh_command};
 pub use work::{
     LocalWork, RefChange, ServerPush, default_key_file, load_device, merge_remote_log, new_device, post_receive,
@@ -31,6 +32,7 @@ mod accounts;
 mod blobs;
 mod database;
 mod lfs;
+mod pulls;
 mod ssh;
 mod work;
 use plektaro_store::{Store, StoreError};
@@ -57,6 +59,9 @@ pub enum AppError {
     /// An account.
     #[error(transparent)]
     Account(#[from] AccountError),
+    /// A pull request.
+    #[error(transparent)]
+    Pull(#[from] PullError),
     /// A work's log could not be read or written.
     #[error("{0}")]
     Work(String),
@@ -219,6 +224,43 @@ impl Git {
     /// One commit, if the repository has it.
     pub async fn commit(&self, repo: &Repo, id: &str) -> Result<Option<browse::Commit>, AppError> {
         Ok(self.repositories.commit(repo, id).await?)
+    }
+
+    /// The commit a branch stands at, if there is such a branch.
+    pub async fn branch(&self, repo: &Repo, name: &str) -> Result<Option<String>, AppError> {
+        Ok(self.repositories.branch(repo, name).await?)
+    }
+
+    /// The best common ancestor of two commits.
+    pub async fn merge_base(&self, repo: &Repo, a: &str, b: &str) -> Result<Option<String>, AppError> {
+        Ok(self.repositories.merge_base(repo, a, b).await?)
+    }
+
+    /// The commits of `head` that `base` lacks (at most a page), and how many in all.
+    pub async fn between(&self, repo: &Repo, base: &str, head: &str) -> Result<(Vec<browse::Commit>, usize), AppError> {
+        Ok(self.repositories.between(repo, base, head).await?)
+    }
+
+    /// Whether `head` merges into `base` without conflicts.
+    pub async fn mergeable(&self, repo: &Repo, base: &str, head: &str) -> Result<merge::Mergeable, AppError> {
+        Ok(self.repositories.mergeable(repo, base, head).await?)
+    }
+
+    /// Brings `head` into the branch `branch` (at `base`) and moves it by a push that the work's rules check as one
+    /// of `pusher`. The branch's new commit.
+    #[allow(clippy::too_many_arguments, reason = "each is one part of the merge")]
+    pub async fn merge(
+        &self,
+        repo: &Repo,
+        branch: &str,
+        base: &str,
+        head: &str,
+        method: merge::Method,
+        message: &str,
+        who: &merge::Identity,
+        pusher: Option<&str>,
+    ) -> Result<String, AppError> {
+        Ok(self.repositories.merge(repo, branch, base, head, method, message, who, pusher).await?)
     }
 
     /// What changed from one commit to another (from nothing, if `from` is none).

@@ -35,7 +35,9 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 use utoipa::{OpenApi, ToSchema};
 
-use plektaro_service::{Account, AccountError, Accounts, AppError, Git, Permission, RepoInfo, Service, Workspace};
+use plektaro_service::{
+    Account, AccountError, Accounts, AppError, Git, Permission, PullError, Pulls, RepoInfo, Service, Workspace,
+};
 
 use access::PermissionView;
 
@@ -76,6 +78,15 @@ use access::PermissionView;
         browse::raw,
         browse::commits,
         browse::commit,
+        pulls::compare,
+        pulls::pulls,
+        pulls::create_pull,
+        pulls::pull,
+        pulls::pull_diff,
+        pulls::change_pull,
+        pulls::merge_pull,
+        pulls::comment,
+        pulls::review,
         server,
         health,
         ready,
@@ -179,6 +190,10 @@ impl From<AppError> for ApiError {
             AppError::Store(_) | AppError::Git(GitError::NotFound(..)) => StatusCode::NOT_FOUND,
             AppError::Git(GitError::Exists(..)) => StatusCode::CONFLICT,
             AppError::Git(GitError::Invalid(_)) => StatusCode::BAD_REQUEST,
+            AppError::Git(GitError::Refused(_)) => StatusCode::CONFLICT,
+            AppError::Pull(PullError::NotFound(_)) => StatusCode::NOT_FOUND,
+            AppError::Pull(PullError::Exists(_) | PullError::State(..)) => StatusCode::CONFLICT,
+            AppError::Pull(PullError::Invalid(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             AppError::NoRepositories => StatusCode::SERVICE_UNAVAILABLE,
             AppError::Account(
                 AccountError::Handle(_) | AccountError::Key(_) | AccountError::Title | AccountError::KeyTaken,
@@ -205,7 +220,8 @@ impl From<AppError> for ApiError {
             | AppError::Work(_)
             | AppError::Account(AccountError::Import(_)) => StatusCode::INTERNAL_SERVER_ERROR,
             // What the database says stays in the server's log.
-            AppError::Account(AccountError::Database(_) | AccountError::Open(_)) => {
+            AppError::Account(AccountError::Database(_) | AccountError::Open(_))
+            | AppError::Pull(PullError::Database(_)) => {
                 eprintln!("plektaro: {error}");
                 return ApiError(StatusCode::INTERNAL_SERVER_ERROR, "the server's database failed".into());
             }
@@ -253,6 +269,8 @@ struct Shared {
     login: Option<Login>,
     /// Git LFS, if the server has it.
     lfs: Option<plektaro_service::Lfs>,
+    /// The pull requests, if the server keeps them – in its database, open or not.
+    pulls: Option<Pulls>,
 }
 
 /// Who sent a request.
@@ -904,8 +922,24 @@ pub fn router(workspace: Workspace, mode: Mode) -> Router {
     router_with(workspace, mode, None)
 }
 
-/// The routes of a server with Git LFS (`lfs`), if it has it.
+/// The routes of a server with Git LFS (`lfs`), if it has it; its pull requests are kept in the database of its
+/// accounts, if it has them.
 pub fn router_with(workspace: Workspace, mode: Mode, lfs: Option<plektaro_service::Lfs>) -> Router {
+    let pulls = match &mode {
+        Mode::Accounts { accounts, .. } => Some(Pulls::new(accounts.database().clone())),
+        Mode::Open => None,
+    };
+    router_full(workspace, mode, lfs, pulls)
+}
+
+/// The routes of a server with Git LFS (`lfs`) and pull requests (`pulls`), if it has them – an open server too keeps
+/// them in a database.
+pub fn router_full(
+    workspace: Workspace,
+    mode: Mode,
+    lfs: Option<plektaro_service::Lfs>,
+    pulls: Option<Pulls>,
+) -> Router {
     let api = Router::new()
         .route("/openapi.json", get(openapi_json))
         .route("/server", get(server))
@@ -930,6 +964,13 @@ pub fn router_with(workspace: Workspace, mode: Mode, lfs: Option<plektaro_servic
         .route("/repos/{owner}/{name}/raw", get(browse::raw))
         .route("/repos/{owner}/{name}/commits", get(browse::commits))
         .route("/repos/{owner}/{name}/commits/{id}", get(browse::commit))
+        .route("/repos/{owner}/{name}/compare", get(pulls::compare))
+        .route("/repos/{owner}/{name}/pulls", get(pulls::pulls).post(pulls::create_pull))
+        .route("/repos/{owner}/{name}/pulls/{number}", get(pulls::pull).patch(pulls::change_pull))
+        .route("/repos/{owner}/{name}/pulls/{number}/diff", get(pulls::pull_diff))
+        .route("/repos/{owner}/{name}/pulls/{number}/merge", post(pulls::merge_pull))
+        .route("/repos/{owner}/{name}/pulls/{number}/comments", post(pulls::comment))
+        .route("/repos/{owner}/{name}/pulls/{number}/reviews", post(pulls::review))
         .route("/user/orgs", get(access::user_orgs))
         .route("/orgs", post(access::create_org))
         .route("/orgs/{org}", get(access::org))
@@ -959,7 +1000,8 @@ pub fn router_with(workspace: Workspace, mode: Mode, lfs: Option<plektaro_servic
         Mode::Open => (None, None),
         Mode::Accounts { accounts, login } => (Some(accounts), login),
     };
-    let shared = Shared { git: workspace.git().ok(), accounts, login, lfs, workspace: Arc::new(Mutex::new(workspace)) };
+    let shared =
+        Shared { git: workspace.git().ok(), accounts, login, lfs, pulls, workspace: Arc::new(Mutex::new(workspace)) };
     let logging_in = match shared.login.clone() {
         Some(login) => Login::routes::<Login>().with_state(login),
         None => Router::new(),
@@ -974,6 +1016,7 @@ pub async fn serve(
     workspace: Workspace,
     mode: Mode,
     lfs: Option<plektaro_service::Lfs>,
+    pulls: Option<Pulls>,
     host: IpAddr,
     port: u16,
     ready: impl FnOnce(SocketAddr),
@@ -983,7 +1026,7 @@ pub async fn serve(
     }
     let listener = tokio::net::TcpListener::bind(SocketAddr::from((host, port))).await?;
     ready(listener.local_addr()?);
-    axum::serve(listener, router_with(workspace, mode, lfs)).with_graceful_shutdown(stopped()).await
+    axum::serve(listener, router_full(workspace, mode, lfs, pulls)).with_graceful_shutdown(stopped()).await
 }
 
 /// When the program is asked to stop: Ctrl-C, or SIGTERM where there are signals.
@@ -1012,6 +1055,7 @@ async fn stopped() {
 mod access;
 mod browse;
 mod lfs;
+mod pulls;
 pub mod sessions;
 #[cfg(test)]
 mod tests;

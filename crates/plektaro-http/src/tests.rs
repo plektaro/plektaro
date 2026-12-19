@@ -9,6 +9,7 @@ use tower::ServiceExt;
 use axum::http::HeaderMap;
 
 use super::*;
+use plektaro_service::Pulls;
 
 async fn call(router: &Router, method: &str, uri: &str, body: Option<&str>) -> (StatusCode, String) {
     let request = Request::builder()
@@ -367,6 +368,9 @@ async fn organisations_teams_and_private_repositories() {
         git(&work, &["init", "-q", "--object-format=sha256"]);
         git(&work, &["commit", "-q", "--allow-empty", "-m", "First"]);
         git(&work, &["push", "-q", &lin_url, "main"]);
+        git(&work, &["checkout", "-q", "-b", "page"]);
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "A page"]);
+        git(&work, &["push", "-q", &lin_url, "page"]);
     })
     .await
     .unwrap();
@@ -376,6 +380,20 @@ async fn organisations_teams_and_private_repositories() {
     assert_eq!(status(as_("lin", "GET", "/api/v1/repos/falk/site/commits", None)).await, StatusCode::OK);
     assert_eq!(status(as_("sam", "GET", "/api/v1/repos/falk/site/commits", None)).await, StatusCode::NOT_FOUND);
     assert_eq!(status(as_("", "GET", "/api/v1/repos/falk/site/refs", None)).await, StatusCode::NOT_FOUND);
+    // Pull requests: Lin, who may write, opens one; Ada reviews it, Lin may not approve their own; others see none.
+    let page = Some(r#"{"title":"A page","base":"main","head":"page"}"#);
+    assert_eq!(status(as_("lin", "POST", "/api/v1/repos/falk/site/pulls", page)).await, StatusCode::CREATED);
+    assert_eq!(status(as_("sam", "GET", "/api/v1/repos/falk/site/pulls", None)).await, StatusCode::NOT_FOUND);
+    assert_eq!(status(as_("", "GET", "/api/v1/repos/falk/site/pulls/1", None)).await, StatusCode::NOT_FOUND);
+    let approve = Some(r#"{"verdict":"approve"}"#);
+    let own = status(as_("lin", "POST", "/api/v1/repos/falk/site/pulls/1/reviews", approve)).await;
+    assert_eq!(own, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        status(as_("ada", "POST", "/api/v1/repos/falk/site/pulls/1/reviews", approve)).await,
+        StatusCode::CREATED
+    );
+    let detail = body(as_("ada", "GET", "/api/v1/repos/falk/site/pulls/1", None)).await;
+    assert!(detail.contains(r#""author":"lin""#) && detail.contains(r#""verdict":"approve""#), "{detail}");
     assert!(text(clone("", "anonymous-1").await).contains("terminal prompts disabled"));
 
     // A collaborator reads; then the repository is public.
@@ -580,4 +598,152 @@ async fn people_log_in_with_their_provider_and_choose_a_handle() {
     assert!(status.is_redirection() || status.is_success(), "{status}");
     assert_eq!(send(&router, with_session("GET", "/api/v1/user", false, None)).await.0, StatusCode::UNAUTHORIZED);
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pull_requests_are_opened_reviewed_and_merged() {
+    let folder = std::env::temp_dir().join(format!("plektaro-http-pulls-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let data = folder.join("data");
+    let workspace = Workspace::open(&data).unwrap();
+    let pulls = Pulls::new(plektaro_service::Database::open(&data, None).await.unwrap());
+    let router = router_full(workspace, Mode::Open, None, Some(pulls));
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    assert_eq!(
+        call(&router, "POST", "/api/v1/repos", Some(r#"{"owner":"ada","name":"notes"}"#)).await.0,
+        StatusCode::CREATED
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/ada/notes.git", listener.local_addr().unwrap());
+    let server = router.clone();
+    tokio::spawn(async move { axum::serve(listener, server).await });
+    let work = folder.join("work");
+    tokio::task::spawn_blocking(move || {
+        std::fs::create_dir(&work).unwrap();
+        git(&work, &["init", "-q", "--object-format=sha256"]);
+        std::fs::write(work.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-q", "-m", "Start"]);
+        git(&work, &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(work.join("b.txt"), "new\n").unwrap();
+        git(&work, &["add", "."]);
+        git(&work, &["commit", "-q", "-m", "Add b"]);
+        git(&work, &["checkout", "-q", "-b", "clash", "main"]);
+        std::fs::write(work.join("a.txt"), "one\nzwei\n").unwrap();
+        git(&work, &["commit", "-q", "-am", "Clash"]);
+        git(&work, &["checkout", "-q", "-b", "other", "main"]);
+        std::fs::write(work.join("a.txt"), "one\ndeux\n").unwrap();
+        git(&work, &["commit", "-q", "-am", "Other"]);
+        git(&work, &["push", "-q", &url, "main", "feature", "clash", "other"]);
+    })
+    .await
+    .unwrap();
+
+    let compare = json(&call(&router, "GET", "/api/v1/repos/ada/notes/compare?base=main&head=feature", None).await.1);
+    assert_eq!((compare["total"].as_u64(), compare["mergeable"]["clean"].as_bool()), (Some(1), Some(true)));
+    assert_eq!(compare["commits"][0]["summary"], "Add b");
+
+    let new = |title: &str, head: &str| format!(r#"{{"title":"{title}","body":"Why.","base":"main","head":"{head}"}}"#);
+    let (status, body) = call(&router, "POST", "/api/v1/repos/ada/notes/pulls", Some(&new("Add b", "feature"))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(json(&body)["number"], 1);
+    let (status, _) = call(&router, "POST", "/api/v1/repos/ada/notes/pulls", Some(&new("Again", "feature"))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = call(&router, "POST", "/api/v1/repos/ada/notes/pulls", Some(&new("Nothing", "nope"))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        call(&router, "POST", "/api/v1/repos/ada/notes/pulls", Some(&new("Clash", "clash"))).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        call(&router, "POST", "/api/v1/repos/ada/notes/pulls", Some(&new("Other", "other"))).await.0,
+        StatusCode::CREATED
+    );
+    let listed = json(&call(&router, "GET", "/api/v1/repos/ada/notes/pulls", None).await.1);
+    assert_eq!(listed.as_array().unwrap().len(), 3);
+
+    let detail = json(&call(&router, "GET", "/api/v1/repos/ada/notes/pulls/1", None).await.1);
+    assert_eq!((detail["pull"]["state"].as_str(), detail["compare"]["total"].as_u64()), (Some("open"), Some(1)));
+    let head = detail["compare"]["head_commit"].as_str().unwrap().to_owned();
+    let diff = json(&call(&router, "GET", "/api/v1/repos/ada/notes/pulls/1/diff", None).await.1);
+    assert_eq!(
+        (diff["files"][0]["new_path"].as_str(), diff["files"][0]["change"].as_str()),
+        (Some("b.txt"), Some("added"))
+    );
+
+    let on_line = format!(r#"{{"body":"Why new?","path":"b.txt","line":1,"side":"new","commit":"{head}"}}"#);
+    assert_eq!(
+        call(&router, "POST", "/api/v1/repos/ada/notes/pulls/1/comments", Some(&on_line)).await.0,
+        StatusCode::CREATED
+    );
+    let half = r#"{"body":"x","path":"b.txt"}"#;
+    assert_eq!(
+        call(&router, "POST", "/api/v1/repos/ada/notes/pulls/1/comments", Some(half)).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let approve = r#"{"verdict":"approve"}"#;
+    assert_eq!(
+        call(&router, "POST", "/api/v1/repos/ada/notes/pulls/1/reviews", Some(approve)).await.0,
+        StatusCode::CREATED
+    );
+    let detail = json(&call(&router, "GET", "/api/v1/repos/ada/notes/pulls/1", None).await.1);
+    assert_eq!(detail["reviews"][0]["commit"].as_str(), Some(head.as_str()));
+    assert_eq!(detail["comments"][0]["line"], 1);
+
+    // Merged with a merge commit: main moves, and the pull request remembers what it merged.
+    let (status, body) = call(&router, "POST", "/api/v1/repos/ada/notes/pulls/1/merge", Some("{}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let merged = json(&body);
+    assert_eq!((merged["state"].as_str(), merged["head_commit"].as_str()), (Some("merged"), Some(head.as_str())));
+    let main = json(&call(&router, "GET", "/api/v1/repos/ada/notes/refs", None).await.1)["branches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["name"] == "main")
+        .unwrap()["commit"]
+        .clone();
+    assert_eq!(main, merged["merge_commit"]);
+    let shown = json(
+        &call(&router, "GET", &format!("/api/v1/repos/ada/notes/commits/{}", main.as_str().unwrap()), None).await.1,
+    );
+    assert_eq!(shown["commit"]["summary"], "Merge pull request #1 from feature");
+    assert_eq!(shown["commit"]["parents"].as_array().unwrap().len(), 2);
+    // A merged one still shows what it brought.
+    let detail = json(&call(&router, "GET", "/api/v1/repos/ada/notes/pulls/1", None).await.1);
+    assert_eq!((detail["compare"]["total"].as_u64(), detail["compare"]["mergeable"].is_null()), (Some(1), true));
+    assert_eq!(
+        call(&router, "POST", "/api/v1/repos/ada/notes/pulls/1/merge", Some("{}")).await.0,
+        StatusCode::CONFLICT
+    );
+
+    // Squashed: one commit on main. Then the other changes the same line: it no longer merges.
+    let squash = r#"{"method":"squash"}"#;
+    let (status, body) = call(&router, "POST", "/api/v1/repos/ada/notes/pulls/2/merge", Some(squash)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let detail = json(&call(&router, "GET", "/api/v1/repos/ada/notes/pulls/3", None).await.1);
+    assert_eq!(detail["compare"]["mergeable"]["clean"], false);
+    assert_eq!(detail["compare"]["mergeable"]["conflicts"][0], "a.txt");
+    let (status, body) = call(&router, "POST", "/api/v1/repos/ada/notes/pulls/3/merge", Some(squash)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("a.txt"), "{body}");
+
+    // Closed and opened again; a merged one is not.
+    let close = r#"{"state":"closed"}"#;
+    assert_eq!(
+        json(&call(&router, "PATCH", "/api/v1/repos/ada/notes/pulls/3", Some(close)).await.1)["state"],
+        "closed"
+    );
+    assert_eq!(call(&router, "GET", "/api/v1/repos/ada/notes/pulls", None).await.1, "[]");
+    let all = json(&call(&router, "GET", "/api/v1/repos/ada/notes/pulls?state=all", None).await.1);
+    assert_eq!(all.as_array().unwrap().len(), 3);
+    let reopen = r#"{"state":"open","title":"Other, again"}"#;
+    let reopened = json(&call(&router, "PATCH", "/api/v1/repos/ada/notes/pulls/3", Some(reopen)).await.1);
+    assert_eq!((reopened["state"].as_str(), reopened["title"].as_str()), (Some("open"), Some("Other, again")));
+    assert_eq!(
+        call(&router, "PATCH", "/api/v1/repos/ada/notes/pulls/1", Some(r#"{"state":"open"}"#)).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(call(&router, "GET", "/api/v1/repos/ada/notes/pulls/9", None).await.0, StatusCode::NOT_FOUND);
 }

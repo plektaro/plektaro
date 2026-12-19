@@ -29,6 +29,13 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/plekt
 | GET | `/api/v1/repos/{owner}/{name}/raw?ref=…&path=…` | a file as it is, to download |
 | GET | `/api/v1/repos/{owner}/{name}/commits?ref=…&path=…&skip=…&limit=…` | the history, newest first |
 | GET | `/api/v1/repos/{owner}/{name}/commits/{id}` | a commit and what it changed |
+| GET | `/api/v1/repos/{owner}/{name}/compare?base=…&head=…` | what `head` has that `base` lacks, whether it merges, its diff |
+| GET, POST | `/api/v1/repos/{owner}/{name}/pulls` | pull requests (`?state=open\|closed\|merged\|all`); opens one: `{"title", "body", "base", "head"}` |
+| GET, PATCH | `/api/v1/repos/{owner}/{name}/pulls/{number}` | one with its commits, reviews and comments; changes title, text or `state` (`closed`, `open`) |
+| GET | `/api/v1/repos/{owner}/{name}/pulls/{number}/diff` | what it changes |
+| POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/comments` | a comment; on a line with `path`, `line`, `side` (`old`, `new`) and `commit` |
+| POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/reviews` | a verdict on its head: `{"verdict": "approve\|changes\|comment", "body"}` |
+| POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/merge` | merges it: `{"method": "merge\|squash"}` |
 | GET, POST | `/api/v1/user` | the caller's account; makes it after the first login: `{"handle": "…"}` |
 | GET, POST | `/api/v1/user/keys` | SSH keys; adds one: `{"title": "…", "key": "ssh-ed25519 …"}` |
 | DELETE | `/api/v1/user/keys/{id}` | removes a key |
@@ -45,5 +52,27 @@ out), a page of history up to 100 commits. A commit's diff is against the first 
 `raw` answers every file as `application/octet-stream` in a sandbox, so a file of a repository never runs as a page of
 the server.
 
-**OPEN:** comparing two branches (for pull requests), blame, the latest commit of every entry of a folder, archives
+## Pull requests
+
+A pull request asks to bring one branch of a repository into another. Everyone who may read the repository sees its
+pull requests; people with an account comment and review – a verdict holds for the head it was given on, and no one
+approves or rejects their own; those who may write open, merge and close them, and an author may change and close
+their own. On an open server everyone may do everything, without a name. They are numbered per repository and kept
+in the server's database.
+
+**A merge goes through the work's rules.** The server makes the merge commit (or, squashed, one commit on the base)
+and pushes it into the repository itself, so the pre-receive hook checks it as any push of the person who merges: a
+protected branch they may not move refuses it (409, with the rules' reason), and an accepted merge gets a
+`ref_update` signed by the server for them. Its commit is made in the person's name with an address that reaches no
+one, `<handle>@users.plektaro.invalid`.
+
+**The reviews here are not signed.** A work's rules (`protect.reviews`, RFC 0001, 8.2) count only signed `review`
+events of a `proposal`, which the web app cannot write yet: a person's key is on their device. Until then, someone
+who may move a protected branch merges, and the reviews say what the people think.
+
+**OPEN:** signing reviews in the web app (the SDK as WebAssembly) and linking a pull request to its `proposal`;
+pull requests from forks; rebasing, and updating the head from the base; requiring approvals or passing checks per
+branch; a pull request that was merged by a push marked as merged; notifications; editing and deleting comments.
+
+**OPEN:** blame, the latest commit of every entry of a folder, archives
 (zip, tar), Markdown shown as Markdown, highlighted code.

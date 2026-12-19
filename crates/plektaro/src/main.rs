@@ -345,6 +345,7 @@ fn main() -> anyhow::Result<()> {
                 .with_max_size(max_blob_size)
                 .with_links(!no_blob_links);
             let lfs = plektaro_service::Lfs::new(blobs, accounts.database().clone());
+            let pulls = plektaro_service::Pulls::new(accounts.database().clone());
             let mode = match (open, oidc_issuer) {
                 (true, Some(_)) => anyhow::bail!("an open server has no login"),
                 (true, None) => Mode::Open,
@@ -378,7 +379,7 @@ fn main() -> anyhow::Result<()> {
                 eprintln!("plektaro: plain HTTP – put a proxy with TLS in front of it");
             }
             let ready = |address: std::net::SocketAddr| println!("plektaro at http://{address} – Ctrl-C ends");
-            runtime.block_on(plektaro_http::serve(workspace, mode, Some(lfs), host, port, ready))?;
+            runtime.block_on(plektaro_http::serve(workspace, mode, Some(lfs), Some(pulls), host, port, ready))?;
         }
         Command::Account { data, database, what } => {
             let runtime = tokio::runtime::Runtime::new()?;
