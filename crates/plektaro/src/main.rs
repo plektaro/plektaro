@@ -64,6 +64,10 @@ enum Command {
         /// Let the provider be reached over plain HTTP and at private addresses – for development only.
         #[arg(long)]
         oidc_allow_private: bool,
+        /// A PostgreSQL database for the sessions after a login (postgres://…); without it, SQLite in the folder.
+        /// Better given in the environment, which keeps its password out of the process list.
+        #[arg(long, env = "PLEKTARO_DATABASE_URL", hide_env_values = true)]
+        database: Option<String>,
     },
     /// The accounts of a server, for its operator – who works on the server's folder directly.
     Account {
@@ -289,6 +293,7 @@ fn main() -> anyhow::Result<()> {
             oidc_client_id,
             oidc_client_secret_file,
             oidc_allow_private,
+            database,
         } => {
             let runtime = tokio::runtime::Runtime::new()?;
             let _inside = runtime.enter();
@@ -306,15 +311,21 @@ fn main() -> anyhow::Result<()> {
                         Some(file) => Some(std::fs::read_to_string(&file)?.trim().to_owned()),
                         None => None,
                     };
-                    Mode::with_login(LoginSettings {
-                        issuer,
-                        client_id: oidc_client_id.context("--oidc-client-id")?,
-                        client_secret,
-                        redirect_uri: format!("{}/auth/callback", public.trim_end_matches('/')),
-                        scopes: vec!["profile".into(), "email".into()],
-                        roles_claim: None,
-                        allow_private: oidc_allow_private,
-                    })
+                    let sessions = runtime
+                        .block_on(plektaro_http::sessions::open(&data, database.as_deref()))
+                        .map_err(anyhow::Error::msg)?;
+                    Mode::with_login(
+                        LoginSettings {
+                            issuer,
+                            client_id: oidc_client_id.context("--oidc-client-id")?,
+                            client_secret,
+                            redirect_uri: format!("{}/auth/callback", public.trim_end_matches('/')),
+                            scopes: vec!["profile".into(), "email".into()],
+                            roles_claim: None,
+                            allow_private: oidc_allow_private,
+                        },
+                        sessions,
+                    )
                     .map_err(anyhow::Error::msg)?
                 }
             };

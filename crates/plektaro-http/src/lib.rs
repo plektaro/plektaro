@@ -26,7 +26,8 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http_body_util::BodyExt;
-use kernoid_auth::{relying::Principal, relying::RelyingParty, sessions::MemorySessions};
+pub use kernoid_auth::sessions::{MemorySessions, Sessions};
+use kernoid_auth::{relying::Principal, relying::RelyingParty};
 pub use kernoid_auth::{relying::Settings as LoginSettings, web::Auth as Login};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
@@ -166,11 +167,11 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// Accounts that log in with the OpenID provider of `settings`; the sessions are kept in the process (OPEN: in a
-    /// database, so that they outlive a restart).
-    pub fn with_login(settings: LoginSettings) -> Result<Self, String> {
+    /// Accounts that log in with the OpenID provider of `settings`, keeping their sessions in `sessions` ([`sessions::open`]
+    /// for a database).
+    pub fn with_login(settings: LoginSettings, sessions: Arc<dyn Sessions>) -> Result<Self, String> {
         let relying = RelyingParty::new(settings).map_err(|error| error.to_string())?;
-        Ok(Mode::Accounts { login: Some(Login::new(relying, Arc::new(MemorySessions::new()))) })
+        Ok(Mode::Accounts { login: Some(Login::new(relying, sessions)) })
     }
 }
 
@@ -826,5 +827,6 @@ pub async fn serve(
         .await
 }
 
+pub mod sessions;
 #[cfg(test)]
 mod tests;

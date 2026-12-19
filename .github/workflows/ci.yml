@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Format, lints and tests on Linux and macOS (required; add more targets where the core must run); the web app with
-# its types from api/openapi.json; api/openapi.json up to date; dependencies (cargo deny). The licence check (REUSE)
-# and a sign-off (DCO) on every commit of a pull request come from falkoss/starterpack, pinned by commit. Actions are
-# pinned by commit, with the version as a comment.
+# Format, lints and tests on Linux (with PostgreSQL) and macOS (required; add more targets where the core must run);
+# the web app with its types from api/openapi.json; api/openapi.json up to date; dependencies (cargo deny). The licence
+# check (REUSE) and a sign-off (DCO) on every commit of a pull request come from falkoss/starterpack, pinned by commit.
+# Actions are pinned by commit, with the version as a comment.
 name: CI
 
 on:
@@ -61,6 +61,14 @@ jobs:
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets
+      # The sessions' tests in PostgreSQL too: the runner's own, on Linux (on macOS they run in SQLite only).
+      - name: PostgreSQL for the tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -q -c "CREATE USER plektaro PASSWORD 'plektaro'"
+          sudo -u postgres createdb -O plektaro plektaro
+          echo "PLEKTARO_TEST_DATABASE_URL=postgres://plektaro:plektaro@localhost/plektaro" >> "$GITHUB_ENV"
       - run: cargo test --locked
       - name: api/openapi.json matches the code
         run: |

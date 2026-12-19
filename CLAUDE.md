@@ -12,10 +12,10 @@ plektaro – where every work comes together: branches, merges and signed approv
 | Path | What |
 |---|---|
 | `crates/plektaro-core` | the domain – types and rules, no I/O |
-| `crates/plektaro-store` | where the data lives (provisional: in memory – OPEN: SQLite for local-first, PostgreSQL for servers) |
+| `crates/plektaro-store` | where the data lives (provisional: in memory – OPEN: SQLite for one machine, PostgreSQL and object storage for production) |
 | `crates/plektaro-git` | the Git repositories on disk (`<owner>/<name>.git`, bare, SHA-256) and Git's protocol, spoken by the `git` program (`--stateless-rpc`, as Gitea does); OPEN: a native implementation later (Tangled's knot-pack, MIT, is a candidate) |
 | `crates/plektaro-service` | the workspace: every command and query; the **only** layer the interfaces use. Accounts of a server (`.plektaro/accounts.json` in its folder: OpenID logins, SSH keys, access tokens as SHA-256) and who may do what; Git over SSH behind OpenSSH's sshd |
-| `crates/plektaro-http` | HTTP/JSON with axum, described in OpenAPI by utoipa; Git's smart HTTP protocol at `/<owner>/<name>.git`; the login with an OpenID provider through `kernoid-auth` (`/auth/…`) and access tokens; serves the embedded web app |
+| `crates/plektaro-http` | HTTP/JSON with axum, described in OpenAPI by utoipa; Git's smart HTTP protocol at `/<owner>/<name>.git`; the login with an OpenID provider through `kernoid-auth` (`/auth/…`) and access tokens, its sessions in SQLite in the server's folder or in PostgreSQL (sqlx, `migrations/`); serves the embedded web app |
 | `crates/plektaro-sdk` | **MIT** – plektaro on a device: the events and rule sets of RFC 0001, a device's key, the log as a set of signed records (kernoid RFC 0013), the verifier; synchronising is OPEN. Depends on kernoid by Git revision until kernoid releases RFC 0013 |
 | `crates/plektaro-ffi` | **MIT** – the C ABI of the SDK, for Flutter (`packages/flutter`, later) and other hosts |
 | `crates/plektaro-wasm` | **MIT** – the SDK as WebAssembly, for the TypeScript package (`packages/ts`, later) and demo pages |

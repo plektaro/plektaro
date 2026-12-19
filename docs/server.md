@@ -16,6 +16,16 @@ plektaro serve --data /srv/plektaro --host 0.0.0.0 --port 18100 \
 
 It speaks plain HTTP: put a proxy with TLS in front of a server that others reach. **OPEN:** TLS of its own.
 
+## Two ways to run it
+
+- **One program on one machine** – no container, no database server: everything is in the folder, the sessions after
+  a login in SQLite (`.plektaro/plektaro.sqlite`). This is what the commands on this page set up.
+- **In production on several machines** – the sessions in PostgreSQL (`--database`, below). **OPEN:** the rest of
+  it – accounts in PostgreSQL, repositories and large files in object storage (S3), several instances behind a load
+  balancer, a Kubernetes setup.
+
+**OPEN:** hosting large files, such as AI models and data sets, next to Git (Git LFS or something of plektaro's own).
+
 Every push is checked against the rules of its work (`refs/plektaro/log`, see [Rules and approvals](rules.md))
 by a `pre-receive` hook that `serve` writes into every repository; `--no-rules` turns that off.
 
@@ -67,7 +77,12 @@ Register plektaro there as an application:
 - scopes `openid profile email`.
 
 The login is at `/auth/login`. The first time, a person chooses their handle (`POST /api/v1/user`), which becomes the
-owner of their repositories. **OPEN:** sessions are kept in memory and end when the server restarts.
+owner of their repositories.
+
+A session lasts 8 hours and outlives a restart. Sessions are kept in SQLite in the server's folder, or in PostgreSQL
+with `--database postgres://…` (or `PLEKTARO_DATABASE_URL`, which keeps the password out of the process list). In
+PostgreSQL, plektaro makes its table (`kernoid_auth_sessions`) itself; the role needs the right to create tables.
+Only the SHA-256 of a session's id is stored – the id itself is only in the browser's cookie.
 
 Without `--oidc-issuer`, only accounts that the operator makes log in, with tokens and SSH keys. The operator works
 on the folder directly:

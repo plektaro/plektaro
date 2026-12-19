@@ -22,10 +22,12 @@ tokio-util.workspace = true
 http-body-util.workspace = true
 utoipa.workspace = true
 kernoid-auth.workspace = true
+sqlx.workspace = true
+jiff.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 aws-lc-rs.workspace = true
-sha2.workspace = true
 url.workspace = true
 tower.workspace = true
 

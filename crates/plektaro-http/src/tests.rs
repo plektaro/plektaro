@@ -337,7 +337,7 @@ async fn people_log_in_with_their_provider_and_choose_a_handle() {
     let provider = provider::start().await;
     let folder = std::env::temp_dir().join(format!("plektaro-http-login-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
-    let mode = Mode::with_login(LoginSettings {
+    let settings = LoginSettings {
         issuer: provider.issuer.clone(),
         client_id: provider::CLIENT.into(),
         client_secret: Some("secret".into()),
@@ -345,8 +345,9 @@ async fn people_log_in_with_their_provider_and_choose_a_handle() {
         scopes: vec!["profile".into()],
         roles_claim: None,
         allow_private: true,
-    })
-    .unwrap();
+    };
+    let sessions = crate::sessions::open(&folder.join("data"), None).await.unwrap();
+    let mode = Mode::with_login(settings.clone(), sessions).unwrap();
     let router = router(Workspace::open(folder.join("data")).unwrap(), mode);
     let (_, _, body) = send(&router, json_request("GET", "/api/v1/server", None, None)).await;
     assert_eq!(body, r#"{"accounts":true,"login":"/auth/login","key":null}"#);
@@ -394,4 +395,19 @@ async fn people_log_in_with_their_provider_and_choose_a_handle() {
         send(&router, with_session("POST", "/api/v1/user/tokens", true, Some(r#"{"title":"git"}"#))).await;
     assert_eq!(status, StatusCode::CREATED);
     assert!(body.contains("\"token\":\"plk_"), "{body}");
+
+    // A restart: the session is in the server's database, and still holds.
+    drop(router);
+    let sessions = crate::sessions::open(&folder.join("data"), None).await.unwrap();
+    let router =
+        crate::router(Workspace::open(folder.join("data")).unwrap(), Mode::with_login(settings, sessions).unwrap());
+    assert_eq!(
+        send(&router, with_session("GET", "/api/v1/user", false, None)).await.2,
+        r#"{"handle":"ada","name":"Ada"}"#
+    );
+    // Logged out, it holds no more.
+    let (status, _, _) = send(&router, with_session("POST", "/auth/logout", true, None)).await;
+    assert!(status.is_redirection() || status.is_success(), "{status}");
+    assert_eq!(send(&router, with_session("GET", "/api/v1/user", false, None)).await.0, StatusCode::UNAUTHORIZED);
+    let _ = std::fs::remove_dir_all(&folder);
 }
