@@ -445,7 +445,8 @@ pub fn default_key_file() -> Option<PathBuf> {
 }
 
 /// Makes a new key for this device and keeps its seed in `file` (readable by its owner only). Refuses to replace a
-/// key that is there.
+/// key that is there. The file appears whole or not at all – written beside it and linked into place – so that of two
+/// programs making it at once (two instances of a server), one wins and the other, like every reader, finds it complete.
 pub fn new_device(file: &Path) -> Result<Device, AppError> {
     if file.exists() {
         return Err(AppError::Work(format!("{} exists – a device keeps its key", file.display())));
@@ -463,9 +464,23 @@ pub fn new_device(file: &Path) -> Result<Device, AppError> {
         options.mode(0o600);
     }
     use std::io::Write;
-    let mut handle = options.open(file).map_err(GitError::from)?;
-    handle.write_all(format!("{hex}\n").as_bytes()).map_err(GitError::from)?;
-    Ok(device)
+    let name = file.file_name().and_then(|name| name.to_str()).unwrap_or("key");
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    let partial = file.with_file_name(format!(".{name}.{}-{nanos}", std::process::id()));
+    let written = options.open(&partial).and_then(|mut handle| {
+        handle.write_all(format!("{hex}\n").as_bytes())?;
+        handle.sync_all()
+    });
+    // A hard link, unlike a rename, never replaces what is there.
+    let linked = written.and_then(|()| std::fs::hard_link(&partial, file));
+    let _ = std::fs::remove_file(&partial);
+    match linked {
+        Ok(()) => Ok(device),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(AppError::Work(format!("{} exists – a device keeps its key", file.display())))
+        }
+        Err(error) => Err(GitError::from(error).into()),
+    }
 }
 
 /// This device, from the seed in `file`.

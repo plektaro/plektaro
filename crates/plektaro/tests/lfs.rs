@@ -127,7 +127,7 @@ fn large_files_go_through_git_lfs() {
     let pointer = ok(git(&root, &work, &ada, &["cat-file", "-p", "HEAD:model.bin"]));
     assert!(pointer.contains(&format!("oid sha256:{oid}")), "{pointer}");
     if s3.is_none() {
-        let kept = data.join(".plektaro/blobs/lfs").join(&oid[..2]).join(&oid[2..4]).join(&oid);
+        let kept = data.join(".plektaro/blobs/lfs/sha256").join(&oid[..2]).join(&oid);
         assert_eq!(std::fs::read(kept).unwrap(), model);
     }
 

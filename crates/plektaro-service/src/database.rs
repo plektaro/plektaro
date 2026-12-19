@@ -80,6 +80,17 @@ impl Database {
                     std::fs::create_dir_all(folder)
                         .map_err(|e| DatabaseError::Other(format!("{}: {e}", folder.display())))?;
                 }
+                // Instances of the server on one folder open it one at a time: making the file, switching it to WAL
+                // and bringing its tables up to date are not safe at once (SQLite's migrations take no lock).
+                let lock = file.with_extension("sqlite.lock");
+                let held = tokio::task::spawn_blocking(move || {
+                    let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock)?;
+                    held.lock()?;
+                    Ok::<_, std::io::Error>(held)
+                })
+                .await
+                .map_err(|e| DatabaseError::Other(format!("waiting for the database: {e}")))?
+                .map_err(|e| DatabaseError::Other(format!("locking the database: {e}")))?;
                 let options = SqliteConnectOptions::from_str("sqlite:")?
                     .filename(&file)
                     .create_if_missing(true)
@@ -92,9 +103,18 @@ impl Database {
                     let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
                 }
                 SQLITE.run(&pool).await?;
+                drop(held);
                 Ok(Database::Sqlite(pool))
             }
         }
+    }
+}
+
+impl Database {
+    /// Whether the database answers – for a server's readiness.
+    pub async fn ping(&self) -> Result<(), DatabaseError> {
+        with_pool!(self, pool => sqlx::query("SELECT 1").execute(pool).await.map(|_| ()))?;
+        Ok(())
     }
 }
 

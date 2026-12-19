@@ -24,8 +24,25 @@ It speaks plain HTTP: put a proxy with TLS in front of a server that others reac
 - **In production** – the accounts and sessions in PostgreSQL: `--database postgres://…`, or better
   `PLEKTARO_DATABASE_URL`, which keeps the password out of the process list; `plektaro account` and `plektaro ssh`
   take the same. plektaro makes its tables itself (`plektaro_*`, and kernoid-auth's `kernoid_auth_sessions`), so
-  its role needs the right to create tables. Large files in S3 (see [Git LFS](#large-files-git-lfs)). **OPEN:**
-  several instances behind a load balancer, a Kubernetes setup.
+  its role needs the right to create tables. Large files in S3 (see [Git LFS](#large-files-git-lfs)).
+
+### Several instances
+
+Several instances of `serve` may run side by side behind a load balancer when they share three things: the
+**folder** (`--data`, on a volume all of them mount – the repositories and the server's key live there), the
+**database** (PostgreSQL; SQLite only for instances on the same machine, never on a network file system) and the
+**store of large files** (S3, or the folder). A login may begin on one and end on another, sessions and accounts are in
+the database, and the instances agree by themselves on what they share: the first to start makes the server's key and
+the others take it, a repository asked for twice at once is made once, and the hooks of every repository are
+replaced whole, never left half written.
+
+For an orchestrator (Kubernetes), `GET /api/v1/health` answers 204 while the program runs and `GET /api/v1/ready` 204
+while its database answers too (503 if not); on SIGTERM an instance takes no new connections and finishes the
+requests it has.
+
+**OPEN:** pushes to one repository through two instances at the same moment – Git locks its references, but the
+log of rules (`refs/plektaro/log`) is appended to without a lock across instances (each append retries up to five
+times); a Kubernetes setup (manifests or a Helm chart); the volume's file system (NFS, CephFS) not tested.
 
 A server that kept its accounts in `.plektaro/accounts.json` (before plektaro had a database) has them imported the
 first time it opens an empty database; the file is then renamed `accounts.json.imported`.
@@ -45,14 +62,15 @@ The objects are kept in the server's folder (`.plektaro/blobs`), or in S3 and st
 [Garage](https://garagehq.deuxfleurs.fr):
 
 ```sh
-export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… AWS_REGION=… AWS_ENDPOINT=https://s3.example.org
-plektaro serve … --blobs s3://plektaro/lfs        # or PLEKTARO_BLOBS
+export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… AWS_REGION=… AWS_ENDPOINT_URL=https://s3.example.org
+plektaro serve … --blobs s3://plektaro        # or PLEKTARO_BLOBS; objects go below lfs/sha256/
 ```
 
-From S3, clients fetch objects directly, with links signed for an hour; they push through the server, in parts, so an
-object may be larger than S3's limit of 5 GB for one upload. `--max-blob-size` (bytes) limits what the server takes.
+Clients push and fetch through the server, in parts; every object fetched whole is checked against its SHA-256. Both
+stores come from kernoid (`kernoid-blob`). `--max-blob-size` (bytes) limits what the server takes.
 
-**OPEN:** locks (`git lfs lock`); pushing to S3 directly, in parts; Git LFS over SSH (`git-lfs-authenticate` – until
+**OPEN:** fetching from S3 directly with signed links, and objects in S3 larger than 5 GiB (both wait for kernoid-blob:
+signed URLs, copies in parts); locks (`git lfs lock`); pushing to S3 directly, in parts; Git LFS over SSH (`git-lfs-authenticate` – until
 then, an SSH remote's large files go over HTTPS); large files in parts that are kept once across files and versions,
 for models and data sets.
 

@@ -142,11 +142,23 @@ impl Repositories {
                 "#!/bin/sh\n# Written by plektaro: every push is checked against the work's rules (RFC 0001).\nexec {quoted} hook {name}\n"
             );
             let file = hooks.join(name);
-            std::fs::write(&file, script)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
+            if std::fs::read_to_string(&file).is_ok_and(|there| there == script) {
+                continue;
+            }
+            // Written beside it and renamed into place: a push never runs a hook half written – an empty one would
+            // let it through unchecked – while another instance of the server on the same folder writes it too.
+            let partial = hooks.join(format!(".{name}.{}", std::process::id()));
+            let written = std::fs::write(&partial, script).and_then(|()| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755))?;
+                }
+                std::fs::rename(&partial, &file)
+            });
+            if let Err(error) = written {
+                let _ = std::fs::remove_file(&partial);
+                return Err(error.into());
             }
         }
         Ok(())

@@ -10,6 +10,18 @@
     "version": "0.0.0"
   },
   "paths": {
+    "/api/v1/health": {
+      "get": {
+        "tags": [],
+        "summary": "Whether the server runs – for an orchestrator's liveness probe (Kubernetes): it answers whatever its database does.",
+        "operationId": "health",
+        "responses": {
+          "204": {
+            "description": "The server runs."
+          }
+        }
+      }
+    },
     "/api/v1/items": {
       "get": {
         "tags": [],
@@ -113,6 +125,28 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ready": {
+      "get": {
+        "tags": [],
+        "summary": "Whether the server can serve – for a readiness probe and a load balancer: its database answers.",
+        "operationId": "ready",
+        "responses": {
+          "204": {
+            "description": "The server can serve."
+          },
+          "503": {
+            "description": "Its database does not answer.",
             "content": {
               "application/json": {
                 "schema": {

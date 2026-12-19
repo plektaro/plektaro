@@ -67,8 +67,8 @@ enum Command {
         #[command(flatten)]
         database: DatabaseArg,
         /// Where large files (Git LFS) are kept: s3://bucket/prefix, with AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
-        /// AWS_REGION and AWS_ENDPOINT (for stores other than Amazon's) in the environment; without it, the folder's
-        /// .plektaro/blobs.
+        /// AWS_REGION and AWS_ENDPOINT_URL (for stores other than Amazon's; AWS_ALLOW_HTTP=true for plain HTTP on the
+        /// same machine) in the environment; without it, the folder's .plektaro/blobs.
         #[arg(long, env = "PLEKTARO_BLOBS")]
         blobs: Option<String>,
         /// The largest object of Git LFS the server takes, in bytes; without it, any.

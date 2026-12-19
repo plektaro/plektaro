@@ -35,6 +35,8 @@ async fn items_through_the_api() {
     assert_eq!(call(&router, "DELETE", "/api/v1/items/1", None).await.0, StatusCode::OK);
     assert_eq!(call(&router, "DELETE", "/api/v1/items/1", None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(call(&router, "GET", "/api/v1/nothing", None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&router, "GET", "/api/v1/health", None).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(call(&router, "GET", "/api/v1/ready", None).await.0, StatusCode::NO_CONTENT);
 }
 
 #[test]
@@ -143,8 +145,10 @@ async fn accounts_push_with_their_tokens_only_to_their_own() {
     accounts.create("lin", None, None).await.unwrap();
     let ada = accounts.add_token("ada", "test").await.unwrap().1;
     let lin = accounts.add_token("lin", "test").await.unwrap().1;
+    let database = accounts.database().clone();
     let router = router(workspace, Mode::Accounts { accounts, login: None });
     let bearer = |token: &str| format!("Bearer {token}");
+    assert_eq!(call(&router, "GET", "/api/v1/ready", None).await.0, StatusCode::NO_CONTENT);
 
     let notes = Some(r#"{"owner":"ada","name":"notes"}"#);
     assert_eq!(send(&router, json_request("POST", "/api/v1/repos", None, notes)).await.0, StatusCode::UNAUTHORIZED);
@@ -224,6 +228,13 @@ async fn accounts_push_with_their_tokens_only_to_their_own() {
     })
     .await
     .unwrap();
+
+    // Without its database, the server is not ready – though it runs.
+    if let plektaro_service::Database::Sqlite(pool) = &database {
+        pool.close().await;
+    }
+    assert_eq!(call(&router, "GET", "/api/v1/ready", None).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(call(&router, "GET", "/api/v1/health", None).await.0, StatusCode::NO_CONTENT);
 }
 
 mod provider {

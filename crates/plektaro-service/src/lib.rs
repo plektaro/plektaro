@@ -92,8 +92,12 @@ impl Workspace {
     pub fn open_enforcing(folder: impl Into<PathBuf>, program: impl Into<PathBuf>) -> Result<Self, AppError> {
         let folder = folder.into();
         let key = server_key_file(&folder);
-        if !key.exists() {
-            new_device(&key)?;
+        // Another instance of the server on the same folder may make it at the same time: then its key is the key.
+        if !key.exists()
+            && let Err(error) = new_device(&key)
+            && !key.exists()
+        {
+            return Err(error);
         }
         let repositories = Repositories::open(&folder)?.with_hook(program)?.with_server_key(key);
         Ok(Workspace { store: Store::new(), git: Some(Git { repositories }), folder: Some(folder) })

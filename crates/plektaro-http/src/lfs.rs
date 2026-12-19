@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Git LFS's API for a repository (<https://github.com/git-lfs/git-lfs/blob/main/docs/api/batch.md>): the batch at
 //! `/<owner>/<name>.git/info/lfs/objects/batch`, and the objects at `…/info/lfs/objects/<oid>` – pushed through the
-//! server, which checks each as it keeps it, and fetched from it or, from S3, directly with a signed URL. Who may push
+//! server, which checks each as it keeps it, and fetched from it (from S3 directly with a signed URL once kernoid-blob
+//! signs them – OPEN). Who may push
 //! and fetch is who may push and fetch the repository. Of the locking API only what a push asks: there are no locks.
 //! OPEN: locks, transfers that send parts of an object to S3 directly, Git LFS over SSH (`git-lfs-authenticate`).
 

@@ -50,6 +50,8 @@ use plektaro_service::{Access, Account, AccountError, Accounts, AppError, Git, S
         repos,
         create_repo,
         server,
+        health,
+        ready,
         user,
         create_user,
         keys,
@@ -453,6 +455,31 @@ pub struct NewToken {
     pub title: String,
 }
 
+/// Whether the server runs – for an orchestrator's liveness probe (Kubernetes): it answers whatever its database does.
+#[utoipa::path(get, path = "/api/v1/health", responses((status = 204, description = "The server runs.")))]
+async fn health() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+/// Whether the server can serve – for a readiness probe and a load balancer: its database answers.
+#[utoipa::path(
+    get,
+    path = "/api/v1/ready",
+    responses(
+        (status = 204, description = "The server can serve."),
+        (status = 503, description = "Its database does not answer.", body = Problem)
+    )
+)]
+async fn ready(State(shared): State<Shared>) -> Result<StatusCode, ApiError> {
+    if let Some(accounts) = &shared.accounts
+        && let Err(error) = accounts.database().ping().await
+    {
+        eprintln!("plektaro: {error}");
+        return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "the server's database does not answer".into()));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// What this server offers.
 #[utoipa::path(get, path = "/api/v1/server", responses((status = 200, body = ServerView)))]
 async fn server(State(shared): State<Shared>) -> Json<ServerView> {
@@ -800,6 +827,8 @@ pub fn router_with(workspace: Workspace, mode: Mode, lfs: Option<plektaro_servic
     let api = Router::new()
         .route("/openapi.json", get(openapi_json))
         .route("/server", get(server))
+        .route("/health", get(health))
+        .route("/ready", get(ready))
         .route("/user", get(user).post(create_user))
         .route("/user/keys", get(keys).post(add_key))
         .route("/user/keys/{id}", delete(remove_key))
@@ -832,7 +861,8 @@ pub fn router_with(workspace: Workspace, mode: Mode, lfs: Option<plektaro_servic
     Router::new().nest("/api/v1", api).merge(git).fallback(web_app).with_state(shared).merge(logging_in)
 }
 
-/// Serves a workspace at `host` and `port` until interrupted; `ready` is told the address. An open server only
+/// Serves a workspace at `host` and `port` until interrupted (Ctrl-C, or SIGTERM as an orchestrator sends it) – then
+/// takes no new connections and finishes the requests it has; `ready` is told the address. An open server only
 /// listens on the device itself.
 pub async fn serve(
     workspace: Workspace,
@@ -847,11 +877,30 @@ pub async fn serve(
     }
     let listener = tokio::net::TcpListener::bind(SocketAddr::from((host, port))).await?;
     ready(listener.local_addr()?);
-    axum::serve(listener, router_with(workspace, mode, lfs))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await
+    axum::serve(listener, router_with(workspace, mode, lfs)).with_graceful_shutdown(stopped()).await
+}
+
+/// When the program is asked to stop: Ctrl-C, or SIGTERM where there are signals.
+async fn stopped() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = terminate.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 mod lfs;
