@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Every colour, length and font comes from the design tokens (tokens.css, generated from brand/tokens.toml). */
+@import "./tokens.css";
+
+:root {
+  font-family: var(--font-ui);
+  font-size: var(--size-m);
+}
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--text);
+}
+
+main {
+  max-width: 40rem;
+  margin: var(--spacing-xxl) auto;
+  padding: 0 var(--spacing-l);
+}
+
+a,
+button {
+  color: var(--accent);
+}
+
+input,
+button {
+  font: inherit;
+  padding: var(--spacing-xs) var(--spacing-s);
+  border-radius: var(--radius-s);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: inherit;
+}
+
+ul {
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  display: flex;
+  justify-content: space-between;
+  padding: var(--spacing-xs) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.error {
+  color: var(--danger);
+}

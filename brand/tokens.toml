@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# plektaro's design tokens – the one source for colours, spacing, radii and type of every interface: the web app
+# (Svelte), the documentation (Just the Docs), the terminal interface (ratatui) and, later, the apps (Flutter).
+# [palette] is a copy of plektaro/brand's palette.toml (the artwork's colours): change a colour there first.
+#
+# Change a value here, then run `python3 brand/tokens.py` (Python 3.11+, nothing else) – it writes
+# crates/plektaro-sdk/src/brand.rs, web/src/tokens.css, docs/_sass/color_schemes/plektaro.scss and brand/tokens.typ
+# (copied into plektaro/whitepaper's template when it is checked out beside this repository).
+# `python3 brand/tokens.py --check` fails when they are out of date (CI runs it).
+
+# --- brand palette (a copy of plektaro/brand's palette.toml) ---------------------------------------------------------
+[palette]
+night = "#0D1117"
+paper = "#E6EDF3"
+ice = "#E8F4FF"
+ink = "#14202B"
+blue_deep = "#2B63C6"
+blue = "#4C9BFF"
+blue_ice = "#A6D4FF"
+navy = "#1E3F7A"
+blue_soft = "#6FA8E6"
+reed = "#8B949E"
+grid = "#1C232B"
+
+# --- semantic colours ------------------------------------------------------------------------------------------------
+# Each has a value on dark and on light: a palette name or "#RRGGBB". Dark is the default of the terminal interface
+# and the documentation; the web app follows the system.
+[color.background]       # the page, the window
+dark = "night"
+light = "#FFFFFF"
+
+[color.panel]            # sidebars, cards, code
+dark = "#12171E"
+light = "#F6F8FA"
+
+[color.border]           # hairlines
+dark = "grid"
+light = "#D0D7DE"
+
+[color.text]
+dark = "paper"
+light = "ink"
+
+[color.text_muted]       # hints, secondary text
+dark = "reed"
+light = "#57606A"
+
+[color.accent]           # links, the selection, primary actions – the one accent
+dark = "blue"
+light = "blue_deep"
+
+[color.on_accent]        # text on the accent
+dark = "night"
+light = "#FFFFFF"
+
+[color.signed]           # what is signed and holds: an approval, a verified log
+dark = "ice"
+light = "ink"
+
+[color.success]          # a check passed, merged
+dark = "#3FB950"
+light = "#1A7F37"
+
+[color.warning]          # needs attention: waiting for approval, unattested
+dark = "#D29922"
+light = "#9A6700"
+
+[color.danger]           # refused, failed, a broken rule
+dark = "#F85149"
+light = "#CF222E"
+
+# --- lengths (logical pixels) ----------------------------------------------------------------------------------------
+[spacing]
+xs = 4
+s = 8
+m = 12
+l = 16
+xl = 24
+xxl = 32
+
+[radius]                 # angular, like the mark: small radii only
+none = 0
+s = 2
+m = 4
+
+# --- type ------------------------------------------------------------------------------------------------------------
+# System fonts only – nothing is loaded from elsewhere. Oxanium is the wordmark's, as outlines in the artwork.
+[font]
+ui = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
+mono = "ui-monospace, 'SF Mono', Menlo, 'DejaVu Sans Mono', Consolas, monospace"
+
+[size]                   # text sizes
+s = 12
+m = 14
+l = 16
+xl = 20
+xxl = 28

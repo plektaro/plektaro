@@ -1,0 +1,383 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+# RFC 0001 – Events and rules
+
+- **Status:** draft, 2026-12-19. The direction was decided by the maintainer on 2026-12-19: plektaro's own format, not
+  gittuf's; events in a Git ref and in a kernoid space; hybrid post-quantum signatures from the first day; this
+  specification in `rfcs/`. Everything else is a proposal. Nothing is implemented yet. Signed events, checkpoints and
+  heads are taken from kernoid, which is generalised for them – kernoid RFC 0013 (accepted 2026-12-19, not implemented yet).
+- **Scope:** how a work keeps its agreements – who may change what, who reviewed and who approved – as signed events
+  inside the work: their encoding, signatures, storage, the rules, approvals for deployments, and how anyone checks
+  them after a `git clone`.
+
+## 1. Why
+
+Git keeps the memory of a work (its states and history) and its possibilities (branches and merges). It does not keep
+the agreements made about it: who may push to `main`, which reviews a merge needs, who approved a release for
+production. Forges keep these in their own databases, outside the work. Free forges mostly lack the important ones –
+required reviewers, protected environments, signed approvals – or sell them as an enterprise feature.
+
+plektaro writes these agreements into the work itself as signed events. Then:
+
+- a server can **enforce** them – it refuses a push or a deployment that breaks them;
+- everyone else can **verify** them – after a `git clone`, offline, without trusting the server;
+- they travel with the work – to another server, through a relay, to a laptop.
+
+Prior art: gittuf (OpenSSF, Apache-2.0) keeps a signed log of ref changes and rules in the repository and is the
+closest relative; it has no approvals for deployments and enforces nothing on a server (checked 2026-12-19). haxy
+keeps issues and patches as events in a branch. plektaro takes ideas from both and uses neither format (section 13).
+
+## 2. Terms
+
+| Term | Meaning |
+|---|---|
+| **work** | what is remembered – a Git repository with SHA-256 objects, of code or anything else |
+| **log** | the events of a work – a set, merged by union |
+| **event** | an immutable, signed fact: who did what, when |
+| **device** | something that holds a key and writes events – a laptop, a phone, a server, a CI runner |
+| **person** | someone who acts in the work, with one or more devices |
+| **group** | a named set of persons, used by rules |
+| **rules** | what the work requires: protected refs, reviews, environments |
+| **proposal** | a request to bring one ref into another (a pull request) |
+| **review** | a person's verdict on exactly one commit of a proposal |
+| **environment** | where a work is deployed to, e.g. `production`, with its approvers |
+| **approval** | a person's signed "commit X may go to environment Y" |
+| **verifier** | the program that checks the log against the rules (`plk verify`) |
+
+## 3. Principles
+
+1. **Signed, always.** Every event carries a hybrid signature (section 5). An unsigned or wrongly signed event does not
+   exist for the verifier.
+2. **Append only.** Events are never changed or removed. Withdrawing something is a new event.
+3. **Merged by union.** Two copies of a log merge in any order, any number of times, with the same result – as
+   kernoid-log does. Nothing is resolved silently: what contradicts is reported (section 10).
+4. **One format, three modes.** Self-hosted, federated and local-first use the same events. Only a server can
+   prevent; elsewhere the rules are checked, not enforced (section 11). The documentation says so plainly.
+5. **No SHA-1.** Works use the SHA-256 object format; every hash in this format is SHA-256.
+6. **Not only code.** Nothing here knows about programming languages; a work may be text, data, designs or law.
+
+## 4. Encoding
+
+An event is a **kernoid-log event** (kernoid RFC 0010, crate `kernoid-log`): a JSON object with the frame
+
+| Member | Content |
+|---|---|
+| `type` | `"event"` |
+| `kind` | what happened – 1–64 characters of `a-z`, `0-9`, `_`, starting with a letter (section 7) |
+| `time` | a hybrid logical clock: `{"wall_ms": …, "counter": …, "device": …}` – the device is the writer |
+| `seq` | the position in the device's chain, from 1 |
+| `prev` | the hash of the device's previous event, `null` for `seq` 1 |
+
+and the members of its kind beside them. The **canonical encoding** is JSON Canonicalization (RFC 8785) as
+`kernoid-base` implements it. An event's **id** is `sha256:` and the lowercase hex of SHA-256 over its canonical
+encoding. Hashes of Git objects are written `git:` and the 64 hex digits of the object id. Times that people read
+(`expires`) are RFC 3339 in UTC; durations are ISO 8601 (`PT1H`).
+
+A device's events form a chain through `seq` and `prev`. Two different events with the same device and `seq` are a
+**fork** of that device (section 10).
+
+## 5. Signatures and keys
+
+### 5.1 The signed record
+
+What is stored and exchanged is a **signed record** – a *signed event* of kernoid (kernoid RFC 0013, 2), a canonical
+JSON object:
+
+```json
+{"type": "signed", "event": { … the event … }, "key": "sha256:…", "sig": "…"}
+```
+
+- `key` – the id of the signing key: `sha256:` over its public bytes.
+- `sig` – base64url without padding of the hybrid signature over `"kernoid signed event v1\0"` and the event's
+  canonical encoding, under plektaro's domain `plektaro/crypt` (scheme `plektaro`).
+
+The record's id is the event's id: the signature is not part of what is identified, so a record is the same wherever
+it is stored.
+
+### 5.2 Hybrid signatures
+
+The construction is `kernoid_crypt::pq` (kernoid RFC 0010, 6): **Ed25519 and ML-DSA-65** (FIPS 204, deterministic)
+over the same message, which is prefixed with `"plektaro/crypt hybrid signature v1\0"`; ML-DSA gets the domain label
+`plektaro/crypt` as context. The same key of a device signs its events and, in a space, its stream records and
+requests to the relay – one key per device. A signature holds only when **both** halves hold. Public key 1984 bytes (Ed25519 first,
+then ML-DSA-65), signature 3373 bytes (64 + 3309). Both pairs come from one seed of 32 bytes by HKDF-SHA256, so a
+recovery code gives back the key.
+
+Why both: Ed25519 is small, fast and reviewed for years; ML-DSA protects signatures that must hold for decades
+against quantum computers. A work's log is such a record. **OPEN:** a review of `kernoid_crypt::pq` by someone besides
+its author (kernoid RFC 0010, 6) – before a work depends on it.
+
+### 5.3 Devices and persons
+
+Each **device** has its own key; a key belongs to exactly one device, and a device to exactly one person or to the
+work itself (a server, a runner). Persons are named by a **handle** (1–64 characters of `a-z`, `0-9`, `-`), unique in
+the work. Keys come and go by events (section 7.1); the verifier knows at each point of the log which keys were valid.
+An event's `time.device` is the 64 hex digits of its signer's key id (kernoid RFC 0013, 2): a device's chain is the
+chain of its key, and a new key starts a new chain. The `device` of `key_added` is only a name to show.
+
+SSH or OpenPGP keys are not accepted as signers of events. A person may **link** an existing key (`key_link`, section
+7.1), so that commit signatures made with it can be attributed – for display, not for rules.
+
+## 6. Storage
+
+The log is kept in two ways; both hold the same signed records, byte for byte.
+
+### 6.1 In the work: `refs/plektaro/log`
+
+- A chain of commits on the ref `refs/plektaro/log`. Each commit adds files and never changes or removes one.
+- A signed record is the file `events/<first two hex digits of the id>/<id without "sha256:">.json`, its content the
+  canonical encoding of the record.
+- Merging two copies is a merge commit whose tree is the union of both trees. As identical files have identical
+  names, the union never conflicts.
+- The first commit holds only the genesis event (section 7.2). Its message names the work's id.
+- Commit signatures and commit messages carry no meaning; the verifier reads only the files.
+- A verifier refuses a log in which a commit removes or changes a file; a server refuses such a push, and any push to
+  `refs/plektaro/log` that is not a fast-forward.
+
+It comes with every `git clone` and `git fetch` that asks for it (`git fetch origin refs/plektaro/log`), and every Git
+remote can carry it – which is what local-first needs.
+
+### 6.2 In a kernoid space
+
+For the relay and for end-to-end encryption, the same records are events of a kernoid space of the domain `plektaro`
+(kernoid RFCs 0010 and 0012: streams, the roster, the relay sees nothing). A signed record is the payload of a
+stream's `event` record as it is (kernoid RFC 0013, 2); a device takes it only if its signer is the record's author.
+A device that has both writes what is missing in one into the other. **OPEN:** the streams of a work (one, or one
+per kind); how persons of the work map to persons of the space; which events a server that is a node of the space
+reads.
+
+### 6.3 Sizes
+
+A record is about 5 KB (most of it the signature). A work with 100,000 events keeps about 500 MB of them – packed by
+Git, less. **Checkpoints** (kernoid RFC 0013, 3) keep that manageable: a signed Merkle root over every event up to a
+point, so that a new copy need not check every old signature. A checkpoint counts if signed by a key of the work (a
+server) or by `members`' threshold – **OPEN:** which, and in which mode.
+
+## 7. Kinds of events
+
+The members of each kind are listed; all are required unless marked optional.
+
+### 7.1 Persons and keys
+
+| Kind | Members | Meaning |
+|---|---|---|
+| `person` | `handle`, `name` (optional, shown), `groups` (optional) | a person joins |
+| `key_added` | `handle`, `device` (its name in the log), `public` (base64url, 1984 bytes) | a device of a person, or of the work (`handle` `"work"`) |
+| `key_revoked` | `key`, `reason` (`lost`, `compromised`, `retired`), `from` (optional, a time) | the key signs nothing more; with `compromised`, events signed by it after `from` (default: after its last event the revoking device had seen) do not count |
+| `key_link` | `key`, `ssh` or `openpgp` (the public key) | an outside key of the person, for display |
+| `person_left` | `handle` | the person acts no more; their past events stay valid |
+
+A person's first key is added by someone the rules allow (`members`, section 8); further keys by the person
+themselves, signed with a key of theirs that is valid.
+
+### 7.2 The work
+
+| Kind | Members | Meaning |
+|---|---|---|
+| `work` | `name`, `founders` (handles with their first keys), `rules` (the first rule set, section 8) | the genesis: the first event of the log; its id is the **work's id** |
+
+There is exactly one `work` event. A copy of a log with another genesis is another work. How a newcomer learns the
+right work id – from the server, a link, a pinned file – is **OPEN**; until then the first fetch is trusted (trust on
+first use) and the id is shown.
+
+### 7.3 Refs
+
+| Kind | Members | Meaning |
+|---|---|---|
+| `ref_update` | `ref`, `from` (`git:…` or `null`), `to` (`git:…` or `null` for a deletion), `by` (optional, a handle), `proposal` (optional) | the ref was moved – by the signer, or by `by` when a server signs |
+
+A server writes a `ref_update` for every accepted push, signed by a key of the work, and names the pushing person in
+`by`. A device in local-first mode writes its own. The `ref_update`s of a ref, in the order of their
+`from` and `to`, are its history; a ref whose current value is not the `to` of a valid `ref_update` is **unattested**.
+
+### 7.4 Proposals and reviews
+
+| Kind | Members | Meaning |
+|---|---|---|
+| `proposal` | `title`, `from` (a ref), `into` (a ref), `head` (`git:…`) | someone asks to bring `from` into `into` |
+| `proposal_head` | `proposal`, `head` | the proposal now stands at another commit |
+| `review` | `proposal` (`null` for a commit reviewed outside a proposal), `head`, `verdict` (`approve`, `changes`, `comment`), `text` (optional) | a verdict on exactly that commit |
+| `review_withdrawn` | `review` | a verdict no longer stands |
+| `proposal_closed` | `proposal`, `merged` (`git:…` or `null`) | done |
+
+A review holds for its `head` only. When the head moves, earlier approvals no longer count unless the rule says the
+change may be carried over (`carry`, section 8.2). Comments on lines and issues are kinds of a later RFC.
+
+### 7.5 Rules
+
+| Kind | Members | Meaning |
+|---|---|---|
+| `rules` | `version` (from 1), `prev` (the id of the rule set it replaces), `set` (section 8) | a new rule set is proposed |
+| `rules_approval` | `rules` (the id of a `rules` event) | the signer agrees to it |
+
+A rule set **takes effect** when the approvals the rule set *in force* asks for (its `rules` entry) are in the log,
+not those of the new one – a change of the rules needs the consent of the old rules. Of two rule sets with the same
+`prev`, the one that took effect first (by its last required approval's time) wins; the other is reported.
+
+### 7.6 Deployments
+
+| Kind | Members | Meaning |
+|---|---|---|
+| `deployment_request` | `environment`, `commit` (`git:…`), `run` (optional – the CI run's id and URL) | a deployment is asked for |
+| `approval` | `request` (the id of a `deployment_request`), `expires` (optional) | the signer approves it |
+| `approval_withdrawn` | `approval` | an approval no longer stands |
+| `deployed` | `request`, `result` (`done`, `failed`) | what happened, signed by the runner |
+
+An approval names a request, not only a commit: it holds for that environment, that commit and that run.
+
+## 8. Rule sets
+
+### 8.1 Shape
+
+A rule set is a JSON object. People write it as `.plektaro/rules.toml` in the work; `plk rules propose` turns the
+file into a `rules` event. The event is what counts; the file is only how it is written down.
+
+```toml
+# Who may change the rules, add persons and keys
+rules   = { group = "maintainers", threshold = 2 }
+members = { group = "maintainers", threshold = 1 }
+
+[groups]
+maintainers = ["ada", "lin"]
+release     = ["ada", "lin", "sam"]
+ops         = ["kim", "lin"]
+
+[[protect]]
+refs     = "refs/heads/main"          # a glob over ref names
+push     = { group = "maintainers" }  # who may move it directly; omit to allow merges of proposals only
+reviews  = { group = "maintainers", threshold = 1, author_counts = false, carry = false }
+history  = "linear"                   # or "any"
+force    = false                      # moves that are not fast-forwards
+delete   = false
+
+[[protect]]
+refs     = "refs/tags/v*"
+push     = { group = "release", threshold = 2 }  # two persons sign: the pusher's ref_update and one review of the commit
+force    = false
+delete   = false
+
+[[paths]]
+match    = "deploy/**"                # changes to these files need these reviews in addition
+reviews  = { group = "ops", threshold = 1 }
+
+[[environment]]
+name       = "production"
+commits    = "refs/tags/v*"           # only commits a valid ref_update put on a matching ref
+approvals  = { group = "ops", threshold = 1, requester_counts = false }
+valid_for  = "PT1H"                   # an approval older than this when the job starts does not count
+```
+
+A **threshold** counts distinct persons, not keys. Unprotected refs may be moved by any person of the work. Globs
+use `*` (within one segment) and `**` (any number of segments).
+
+### 8.2 What each rule requires
+
+- **`protect.push`** – a `ref_update` of a matching ref is valid if its signer belongs to the group, or if it merges a
+  proposal whose reviews meet `reviews`. With a `threshold` above 1, further persons count by an approving `review` of
+  exactly the new commit.
+- **`protect.reviews`** – a merge of a proposal into the ref needs `threshold` approving reviews of the proposal's
+  final head from the group, without a standing `changes` verdict from the group. `author_counts` says whether the
+  proposal's author is counted; `carry` whether approvals of an earlier head count when the later head differs only by
+  a merge of the target.
+- **`protect.history`, `force`, `delete`** – a `ref_update` whose `to` does not descend from `from` is valid only with
+  `force = true`; one with `to = null` only with `delete = true`; with `history = "linear"` the new commits may have one
+  parent only.
+- **`paths`** – a proposal that changes a matching file needs those reviews as well.
+- **`environment`** – section 9.
+- **`rules`, `members`** – who agrees to new rule sets (section 7.5) and adds persons and first keys.
+
+## 9. Approving a deployment
+
+1. A CI job that wants to deploy writes a `deployment_request` (signed by the runner's key, a device of the work).
+2. Approvers see it – in the web app, the TUI, the apps, by notification – and sign an `approval`.
+3. Before the job gets its secrets, the verifier checks (`plk verify deploy --request <id>`):
+   - the request is valid and names an environment of the rule set in force;
+   - the commit is on a ref matching `commits`, put there by a valid `ref_update`;
+   - `threshold` distinct persons of the group approved this request; with `requester_counts = false` not the person
+     behind the run;
+   - no approval used is withdrawn, expired or older than `valid_for`;
+   - none of their keys is revoked as compromised.
+4. Only then are the secrets handed out. How – from plektaro's server, OpenBao, SOPS, files on the runner – is
+   **OPEN** (a later RFC). The verifier is a small program that runs in any CI, not only plektaro's.
+5. The runner writes `deployed`.
+
+## 10. Order and contradictions
+
+- Events are ordered by their clock (`wall_ms`, `counter`, `device`), then by id. The order decides only where the
+  rules ask for "first" or "older than".
+- **Forks:** if a device has two events with the same `seq`, its chain is broken from there: events of that device
+  after the fork do not count until a person of `members` signs a `key_revoked` or a resolution (**OPEN:** the
+  resolution's kind). The verifier reports the fork.
+- **Rule sets competing** – section 7.5. **Ref histories that diverge** (two `ref_update`s from the same `from`) – the
+  verifier reports both; a server only ever writes one.
+- Clocks can lie. A device's clock is trusted only within its own chain; `valid_for` and `expires` are checked against
+  the verifier's clock and, on a server, against the server's. **Freshness** – that a copy of the log is not
+  withheld or old – rests on **signed heads** (kernoid RFC 0013, 4): a server writes one with every push, devices
+  with every sync; a verifier that holds a newer head than the copy it is shown reports what is missing. Without
+  any newer head, a withheld copy is not detectable (gittuf has no answer to this either).
+
+## 11. Who enforces what
+
+| Mode | Enforces | Verifies |
+|---|---|---|
+| **self-hosted** | the server refuses pushes, merges and deployment secrets that break the rules, and every rewrite of the log | everyone, after a clone |
+| **federated** | each server for the works it hosts; servers exchange logs as they exchange Git objects (**OPEN:** the federation RFC) | everyone |
+| **local-first** | nothing – any copy can be changed by whoever holds it | everyone: a broken rule is visible and reported, and a deployment verifier refuses |
+
+Signatures in a repository are not access control. A work that needs a push to be *impossible* needs a server; a work
+that needs it to be *detected* does not. This table goes into the user documentation as it is.
+
+## 12. Verification
+
+`plk verify` reads `refs/plektaro/log` (or a space) and answers, with reasons:
+
+- `plk verify log` – every record is well formed and signed by a key valid at that point; chains without forks; no
+  commit of the log ref changes or removes a file.
+- `plk verify ref <ref>` – every move of the ref is a valid `ref_update` under the rules in force at the time; the
+  current value is attested.
+- `plk verify deploy --request <id>` – section 9.
+- `plk verify rules` – which rule set is in force and why.
+
+The verifier is part of `plektaro-core` and of the SDK (MIT), so that other forges and CI systems can use it.
+Exit codes: 0 valid, 1 invalid, 2 not decidable (missing events).
+
+## 13. Not gittuf's format
+
+gittuf (checked 2026-12-19: v0.18.0, beta, OpenSSF incubating, Apache-2.0, written in Go) keeps a reference state log
+under `refs/gittuf/reference-state-log`, rules as TUF metadata under `refs/gittuf/policy` and review approvals as
+in-toto attestations, signed with GPG, SSH or Sigstore; it verifies on the client only and has no approvals for
+deployments. plektaro uses its own format (decided 2026-12-19) because it needs:
+
+- approvals for environments and enforcement on a server, which gittuf does not cover;
+- one event model with kernoid (spaces, relay, end-to-end encryption) and the other falkOSS projects;
+- hybrid post-quantum signatures from the first day, which Git's signature formats cannot carry;
+- works that are not code.
+
+Ideas taken from gittuf, described here in plektaro's own words: the log of ref changes (`ref_update`), rule changes
+approved by the rules in force, thresholds of distinct persons, approvals bound to exact commits. Import of a gittuf
+policy: not planned.
+
+## 14. Open
+
+- A review of the hybrid signatures (5.2) before a work depends on them.
+- kernoid RFC 0013 (signed events, checkpoints, heads): accepted, to be built in kernoid first.
+- How a newcomer learns the work id (7.2); who signs checkpoints (6.3); how old a head may be (10).
+- The details of the kernoid space mapping (6.2); the federation RFC (11); delivery of secrets (9).
+- Resolution of a device fork (10); recovery of a person who lost every key.
+- Works in SHA-1 format: refused for now.
+- Lines, comments, issues and other kinds of events – later RFCs.
+
+## 15. Example
+
+A tag `v1.2.0` goes to production. The person `sam` pushed it, `ada` reviewed the commit, the runner asks, `kim`
+approves (members of the events only; frames and signatures left out):
+
+```json
+{"kind": "ref_update", "ref": "refs/tags/v1.2.0", "from": null, "to": "git:9f3c…", "by": "sam"}
+{"kind": "review", "proposal": null, "head": "git:9f3c…", "verdict": "approve"}
+{"kind": "deployment_request", "environment": "production", "commit": "git:9f3c…", "run": {"id": "4711", "url": "https://…"}}
+{"kind": "approval", "request": "sha256:51ad…"}
+{"kind": "deployed", "request": "sha256:51ad…", "result": "done"}
+```
+
+With the rule set of section 8.1, the tag is valid (two persons of `release`: `sam` and `ada`), and the deployment is
+approved (one person of `ops` who is not the requester).

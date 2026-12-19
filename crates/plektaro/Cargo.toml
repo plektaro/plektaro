@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "plektaro"
+description = "Where every work comes together: branches, merges and signed approvals for any kind of work"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+plektaro-http.workspace = true
+plektaro-service.workspace = true
+plektaro-tui.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

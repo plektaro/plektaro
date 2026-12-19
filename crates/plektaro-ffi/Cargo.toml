@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "plektaro-ffi"
+description = "The C ABI of plektaro-sdk – for Flutter through dart:ffi, and any other host"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+# Not on crates.io: the Flutter package ships it built.
+publish = false
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+plektaro-sdk.workspace = true
+
+[lints]
+workspace = true

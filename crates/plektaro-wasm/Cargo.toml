@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "plektaro-wasm"
+description = "plektaro-sdk for the web: WebAssembly bindings for the TypeScript SDK and demo pages"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+# Not on crates.io: the TypeScript package (packages/ts, later) ships it built.
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+plektaro-sdk.workspace = true
+# wasm-bindgen comes with the first function, at an exact version at least 14 days old (scripts/check-age.py).
+
+[lints]
+workspace = true

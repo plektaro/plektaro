@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "plektaro-store"
+description = "Where the data of plektaro lives"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+plektaro-core.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
