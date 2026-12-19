@@ -33,9 +33,9 @@ futures-util = "=0.3.34"
 getrandom = "=0.4.3"
 http = "=1.5.0"
 http-body-util = "=0.1.5"
-# kernoid's signed events, checkpoints and heads (kernoid KPR-0013) and kernoid-blob's signed links are not released
+# kernoid's signed events, checkpoints and heads (KPR 0013) and kernoid-blob's signed links are not released
 # yet: its main at that commit until a release of kernoid on crates.io.
-# kernoid's login for other programs' servers (kernoid KPR-0009, 2): 0.8 is younger than 14 days.
+# kernoid's login for other programs' servers (KPR 0009, 2): 0.8 is younger than 14 days.
 jiff = "=1.1.0"
 kernoid-auth = { version = "=0.7.0", default-features = false, features = ["axum", "postgres"] }
 kernoid-blob = { git = "https://github.com/kernoid/kernoid", rev = "dc084202fb60829edd9a239c900e509757fc6dbc", features = ["s3"] }

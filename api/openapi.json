@@ -3775,7 +3775,7 @@
         "properties": {
           "record": {
             "type": "string",
-            "description": "The record as JSON (kernoid KPR-0013)."
+            "description": "The record as JSON (KPR 0013)."
           }
         }
       },

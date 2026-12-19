@@ -949,7 +949,7 @@ export interface components {
         };
         /** @description A record signed by a key of the work. */
         NewRecord: {
-            /** @description The record as JSON (kernoid KPR-0013). */
+            /** @description The record as JSON (KPR 0013). */
             record: string;
         };
         /** @description A new repository. */

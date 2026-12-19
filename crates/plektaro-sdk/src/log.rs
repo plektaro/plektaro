@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The log of a work (RFC 0001, 4–6): a set of signed records – kernoid's signed events (kernoid KPR-0013) – merged by
+//! The log of a work (RFC 0001, 4–6): a set of signed records – kernoid's signed events (KPR 0013) – merged by
 //! union, and the device that writes them.
 
 use std::collections::BTreeMap;

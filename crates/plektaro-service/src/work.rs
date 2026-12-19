@@ -262,7 +262,7 @@ fn server_moves(
     (log, attested, refused)
 }
 
-/// The log with the server's head of it added (kernoid KPR-0013, 4), if the work takes the server's key.
+/// The log with the server's head of it added (KPR 0013, 4), if the work takes the server's key.
 fn with_head(mut log: WorkLog, server: &mut ServerPush) -> Option<WorkLog> {
     let head = Payload::head_of(log.events());
     let id = server.device.write(&mut log, now_ms(), &head).ok()?;
