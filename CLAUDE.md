@@ -13,8 +13,9 @@ plektaro – where every work comes together: branches, merges and signed approv
 |---|---|
 | `crates/plektaro-core` | the domain – types and rules, no I/O |
 | `crates/plektaro-store` | where the data lives (provisional: in memory – OPEN: SQLite for local-first, PostgreSQL for servers) |
+| `crates/plektaro-git` | the Git repositories on disk (`<owner>/<name>.git`, bare, SHA-256) and Git's protocol, spoken by the `git` program (`--stateless-rpc`, as Gitea does); OPEN: a native implementation later (Tangled's knot-pack, MIT, is a candidate) |
 | `crates/plektaro-service` | the workspace: every command and query; the **only** layer the interfaces use |
-| `crates/plektaro-http` | HTTP/JSON with axum, described in OpenAPI by utoipa; serves the embedded web app |
+| `crates/plektaro-http` | HTTP/JSON with axum, described in OpenAPI by utoipa; Git's smart HTTP protocol at `/<owner>/<name>.git`; serves the embedded web app |
 | `crates/plektaro-sdk` | **MIT** – plektaro on a device: sign, verify, synchronise the events of a work (RFC 0001); what other programs and the apps embed |
 | `crates/plektaro-ffi` | **MIT** – the C ABI of the SDK, for Flutter (`packages/flutter`, later) and other hosts |
 | `crates/plektaro-wasm` | **MIT** – the SDK as WebAssembly, for the TypeScript package (`packages/ts`, later) and demo pages |

@@ -105,6 +105,80 @@
           }
         }
       }
+    },
+    "/api/v1/repos": {
+      "get": {
+        "tags": [],
+        "summary": "Every repository.",
+        "operationId": "repos",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RepoView"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "summary": "Makes an empty repository: SHA-256, its first branch `main`.",
+        "operationId": "create_repo",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRepo"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoView"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -142,6 +216,24 @@
           }
         }
       },
+      "NewRepo": {
+        "type": "object",
+        "description": "A new repository.",
+        "required": [
+          "owner",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "What it is called, by the same rule; not ending in `.git`."
+          },
+          "owner": {
+            "type": "string",
+            "description": "Who it belongs to: 1 to 64 of a–z, 0–9, `-`, `_` and `.`, starting with a letter or digit."
+          }
+        }
+      },
       "Problem": {
         "type": "object",
         "description": "An error: what was refused or went wrong.",
@@ -152,6 +244,29 @@
           "error": {
             "type": "string",
             "description": "What happened, in English."
+          }
+        }
+      },
+      "RepoView": {
+        "type": "object",
+        "description": "A repository as the API shows it.",
+        "required": [
+          "owner",
+          "name",
+          "path"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "What it is called."
+          },
+          "owner": {
+            "type": "string",
+            "description": "Who it belongs to."
+          },
+          "path": {
+            "type": "string",
+            "description": "Where Git finds it on this server: `/<owner>/<name>.git`."
           }
         }
       }

@@ -46,6 +46,16 @@ jobs:
           pnpm build
       - name: Design tokens – the generated files match brand/tokens.toml
         run: python3 brand/tokens.py --check
+      # plektaro-git needs the newest git (GIT_MIN in crates/plektaro-git); the runners' own may be older.
+      - name: The newest git
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo add-apt-repository -y ppa:git-core/ppa && sudo apt-get install -y git
+          else
+            brew install git || brew upgrade git
+          fi
+          hash -r
+          git --version
       - name: Rust toolchain from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3

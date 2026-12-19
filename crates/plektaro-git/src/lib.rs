@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The Git repositories of plektaro: bare repositories in the SHA-256 object format under one folder, `<owner>/<name>.git`,
+//! and the two services of Git's protocol – `upload-pack` (clone, fetch) and `receive-pack` (push).
+//!
+//! The protocol is spoken by the `git` program itself (`--stateless-rpc`), as Gitea and Forgejo do: it is the reference,
+//! with protocol v2 and SHA-256. A native implementation – Tangled's knot-pack (MIT) is a candidate – can take its place
+//! behind this crate later and be tested against it. It needs `git` [`GIT_MIN`] or newer – the newest release when this
+//! was written, and checked when the repositories are opened.
+//!
+//! Nothing here checks who asks: that is the job of the caller.
+
+use std::{
+    io::{self, Read},
+    path::{Path, PathBuf},
+    process::Stdio,
+};
+
+use plektaro_core::{Repo, name};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    process::{ChildStdout, Command},
+};
+
+/// The oldest `git` that plektaro works with (major, minor): 2.55, the newest release on 2026-12-19. plektaro is not
+/// used yet, so it asks for the newest rather than test old ones; raise it with the releases.
+pub const GIT_MIN: (u32, u32) = (2, 55);
+
+/// The largest request of `upload-pack` that is read into memory to be unpacked from gzip – what a client wants and
+/// has. A push is never compressed this way and is streamed.
+pub const GZIP_MAX: usize = 64 << 20;
+
+/// Why a repository could not be made or served.
+#[derive(Debug, thiserror::Error)]
+pub enum GitError {
+    /// There is a repository with this name.
+    #[error("the repository {0}/{1} exists")]
+    Exists(String, String),
+    /// There is no repository with this name.
+    #[error("no repository {0}/{1}")]
+    NotFound(String, String),
+    /// A request that Git's protocol does not allow.
+    #[error("not a valid request: {0}")]
+    Invalid(&'static str),
+    /// No `git`, or one older than [`GIT_MIN`].
+    #[error("plektaro needs git {major}.{minor} or newer: {0}", major = GIT_MIN.0, minor = GIT_MIN.1)]
+    OldGit(String),
+    /// The `git` program failed.
+    #[error("git failed: {0}")]
+    Git(String),
+    /// The disk or a pipe.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// One of the two services of Git's protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    /// Sends what a client asks for: clone and fetch.
+    UploadPack,
+    /// Takes what a client sends: push.
+    ReceivePack,
+}
+
+impl Service {
+    /// The service by its name in the protocol, `git-upload-pack` or `git-receive-pack`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "git-upload-pack" => Some(Service::UploadPack),
+            "git-receive-pack" => Some(Service::ReceivePack),
+            _ => None,
+        }
+    }
+
+    /// Its name in the protocol.
+    pub fn name(self) -> &'static str {
+        match self {
+            Service::UploadPack => "git-upload-pack",
+            Service::ReceivePack => "git-receive-pack",
+        }
+    }
+
+    fn command(self) -> &'static str {
+        &self.name()[4..]
+    }
+}
+
+/// The repositories under one folder.
+#[derive(Debug, Clone)]
+pub struct Repositories {
+    root: PathBuf,
+}
+
+impl Repositories {
+    /// The repositories in `root`, which is made if it is missing, once `git` is found new enough.
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self, GitError> {
+        let output = std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .map_err(|error| GitError::OldGit(format!("git not found ({error})")))?;
+        let found = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !version(&found).is_some_and(|v| v >= GIT_MIN) {
+            return Err(GitError::OldGit(format!("found {found:?}")));
+        }
+        let root = root.into();
+        std::fs::create_dir_all(&root)?;
+        Ok(Repositories { root })
+    }
+
+    /// Where a repository is on disk.
+    pub fn path(&self, repo: &Repo) -> PathBuf {
+        self.root.join(&repo.owner).join(format!("{}.git", repo.name))
+    }
+
+    /// Makes an empty repository: bare, SHA-256, its first branch `main`.
+    pub async fn create(&self, repo: &Repo) -> Result<(), GitError> {
+        let path = self.path(repo);
+        std::fs::create_dir_all(path.parent().expect("an owner's folder"))?;
+        // Making the folder is the lock: of two at the same time, one fails here.
+        std::fs::create_dir(&path).map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => GitError::Exists(repo.owner.clone(), repo.name.clone()),
+            _ => error.into(),
+        })?;
+        let output = git()
+            .args(["init", "--bare", "--quiet", "--object-format=sha256", "--initial-branch=main"])
+            .arg(&path)
+            .output()
+            .await?;
+        if !output.status.success() {
+            let _ = std::fs::remove_dir(&path);
+            return Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
+        }
+        Ok(())
+    }
+
+    /// Every repository, ordered by owner and name. Folders that are not repositories of plektaro are left out.
+    pub fn list(&self) -> io::Result<Vec<Repo>> {
+        let mut repos = Vec::new();
+        for owner in std::fs::read_dir(&self.root)? {
+            let owner = owner?;
+            let Some(owner_name) = owner.file_name().to_str().and_then(|text| name(text).ok()) else { continue };
+            if !owner.file_type()?.is_dir() {
+                continue;
+            }
+            for entry in std::fs::read_dir(owner.path())? {
+                let entry = entry?;
+                let file = entry.file_name();
+                let Some(repo) = file.to_str().and_then(|text| text.strip_suffix(".git")) else { continue };
+                if let (true, Ok(repo)) = (entry.file_type()?.is_dir(), Repo::new(&owner_name, repo)) {
+                    repos.push(repo);
+                }
+            }
+        }
+        repos.sort();
+        Ok(repos)
+    }
+
+    /// The repository, if there is one.
+    pub fn find(&self, repo: &Repo) -> Result<PathBuf, GitError> {
+        let path = self.path(repo);
+        match path.join("HEAD").is_file() {
+            true => Ok(path),
+            false => Err(GitError::NotFound(repo.owner.clone(), repo.name.clone())),
+        }
+    }
+
+    /// What a service tells a client first over HTTP (`GET info/refs?service=…`): the references and capabilities.
+    /// `protocol` is the client's `Git-Protocol` header, if any.
+    pub async fn advertise(&self, repo: &Repo, service: Service, protocol: Option<&str>) -> Result<Vec<u8>, GitError> {
+        let path = self.find(repo)?;
+        let version2 = protocol.is_some_and(|p| p.split(':').any(|pair| pair == "version=2"));
+        let output = service_command(service, &path, protocol)?.arg("--advertise-refs").output().await?;
+        if !output.status.success() {
+            return Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
+        }
+        // Version 0 and 1 over HTTP begin with the service's name and a flush; version 2 does not (as http-backend).
+        let mut body = Vec::new();
+        if !version2 {
+            body.extend(pkt_line(&format!("# service={}\n", service.name())));
+            body.extend(b"0000");
+        }
+        body.extend(output.stdout);
+        Ok(body)
+    }
+
+    /// Runs a service on a client's request (`POST git-upload-pack` or `git-receive-pack`) and gives its answer as it
+    /// comes. `gzip` says the request is compressed (`Content-Encoding: gzip`).
+    pub async fn serve(
+        &self,
+        repo: &Repo,
+        service: Service,
+        protocol: Option<&str>,
+        mut request: impl AsyncRead + Send + Unpin + 'static,
+        gzip: bool,
+    ) -> Result<ChildStdout, GitError> {
+        let path = self.find(repo)?;
+        let request: Box<dyn AsyncRead + Send + Unpin> = match gzip {
+            false => Box::new(request),
+            true => {
+                let mut compressed = Vec::new();
+                (&mut request).take(GZIP_MAX as u64 + 1).read_to_end(&mut compressed).await?;
+                if compressed.len() > GZIP_MAX {
+                    return Err(GitError::Invalid("the compressed request is too large"));
+                }
+                let mut plain = Vec::new();
+                flate2::read::GzDecoder::new(&compressed[..])
+                    .take(GZIP_MAX as u64 + 1)
+                    .read_to_end(&mut plain)
+                    .map_err(|_| GitError::Invalid("the request is not valid gzip"))?;
+                if plain.len() > GZIP_MAX {
+                    return Err(GitError::Invalid("the request is too large"));
+                }
+                Box::new(io::Cursor::new(plain))
+            }
+        };
+        let mut child = service_command(service, &path, protocol)?
+            .arg("--stateless-rpc")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("a pipe");
+        let stdout = child.stdout.take().expect("a pipe");
+        // The request goes in while the answer comes out; git ends when its input ends.
+        tokio::spawn(async move {
+            let mut request = request;
+            let _ = tokio::io::copy(&mut request, &mut stdin).await;
+            let _ = stdin.shutdown().await;
+            drop(stdin);
+            let _ = child.wait().await;
+        });
+        Ok(stdout)
+    }
+}
+
+/// `git` without the configuration of the system or the user, which must not change how a server behaves.
+fn git() -> Command {
+    let mut command = Command::new("git");
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_PROTOCOL");
+    command
+}
+
+/// A service on a repository; pushes are checked (`receive.fsckObjects`).
+fn service_command(service: Service, path: &Path, protocol: Option<&str>) -> Result<Command, GitError> {
+    let mut command = git();
+    command.args(["-c", "receive.fsckObjects=true", service.command()]).arg(path);
+    if let Some(protocol) = protocol {
+        // Passed on to git as GIT_PROTOCOL, so only what the protocol knows: `key=value` pairs separated by colons.
+        let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '=' | ':' | '-' | '_' | '.');
+        if protocol.len() > 256 || !protocol.chars().all(allowed) {
+            return Err(GitError::Invalid("the Git-Protocol header"));
+        }
+        command.env("GIT_PROTOCOL", protocol);
+    }
+    Ok(command)
+}
+
+/// Major and minor version from `git --version`, such as `git version 2.55.0` or `git version 2.54.0 (Apple Git-157)`.
+fn version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.strip_prefix("git version ")?.split(|c: char| !c.is_ascii_digit());
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+/// One line of Git's packet format.
+fn pkt_line(text: &str) -> Vec<u8> {
+    let mut line = format!("{:04x}", text.len() + 4).into_bytes();
+    line.extend(text.as_bytes());
+    line
+}
+
+#[cfg(test)]
+mod tests;
