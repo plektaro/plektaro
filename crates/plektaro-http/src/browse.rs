@@ -338,7 +338,7 @@ fn not_found(text: impl Into<String>) -> ApiError {
 }
 
 /// The repository, if the caller may read it – else as if there were none.
-async fn readable<'a>(
+pub(crate) async fn readable<'a>(
     shared: &'a Shared,
     method: &Method,
     headers: &HeaderMap,

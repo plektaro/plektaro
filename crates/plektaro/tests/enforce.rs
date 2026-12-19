@@ -62,10 +62,14 @@ fn serve(data: &Path, open: bool) -> Server {
 }
 
 fn post(address: &str, path: &str, token: Option<&str>, body: &str) -> String {
+    request(address, "POST", path, token, body)
+}
+
+fn request(address: &str, method: &str, path: &str, token: Option<&str>, body: &str) -> String {
     let mut stream = TcpStream::connect(address).unwrap();
     let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
     let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {address}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(request.as_bytes()).unwrap();
@@ -276,4 +280,137 @@ fn a_server_signs_the_moves_it_lets_through() {
     ok(git(&served, &["update-ref", "refs/plektaro/log", "refs/plektaro/log~2"]));
     let rolled = plektaro(&work, &["log", "pull"]);
     assert!(!rolled.status.success() && text(&rolled).contains("withheld or rolled back"), "{}", text(&rolled));
+}
+
+/// Signs `payload` as the web app does in a browser: with the device of `seed` (64 hexadecimal digits), on top of the
+/// work's log as the server gives it.
+fn sign_as_browser(address: &str, token: &str, seed: &str, payload: serde_json::Value) -> String {
+    let answer = request(address, "GET", "/api/v1/repos/ada/notes/work", Some(token), "");
+    let work: serde_json::Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let request = serde_json::json!({"seed": seed, "records": work["records"], "now": now, "payload": payload});
+    let signed: serde_json::Value =
+        serde_json::from_str(&plektaro_wasm::sign(request.to_string().as_bytes()).unwrap()).unwrap();
+    signed["record"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn signed_reviews_let_a_merge_through() {
+    let root = scratch("reviews");
+    let data = root.join("data");
+    let data_arg = data.to_str().unwrap();
+    let mut tokens = Vec::new();
+    for handle in ["ada", "lin"] {
+        ok(plektaro(&root, &["account", "--data", data_arg, "add", handle]));
+        tokens.push(ok(plektaro(&root, &["account", "--data", data_arg, "token", handle])).trim().to_owned());
+    }
+    let (ada, lin) = (tokens[0].as_str(), tokens[1].as_str());
+    let server = serve(&data, false);
+    let address = server.1.as_str();
+    assert!(post(address, "/api/v1/repos", Some(ada), r#"{"owner":"ada","name":"notes"}"#).starts_with("HTTP/1.1 201"));
+    let url = format!("http://ada:{ada}@{address}/ada/notes.git");
+    let public = ok(plektaro(&root, &["server-key", "--data", data_arg]));
+    let public = public.lines().find_map(|l| l.strip_prefix("public ")).unwrap().to_owned();
+
+    // main moves only by merges of proposals that a reviewer approved. Lin reviews, with a key in her browser.
+    let key = root.join("ada.key");
+    let key = key.to_str().unwrap();
+    ok(plektaro(&root, &["key", "new", "--key", key]));
+    let ada_seed = std::fs::read_to_string(key).unwrap().trim().to_owned();
+    let lin_seed = "22".repeat(32);
+    let lin_device: serde_json::Value =
+        serde_json::from_str(&plektaro_wasm::device(format!(r#"{{"seed":"{lin_seed}"}}"#).as_bytes()).unwrap())
+            .unwrap();
+    let rules = root.join("rules.json");
+    std::fs::write(
+        &rules,
+        r#"{"rules": {"group": "maintainers"}, "members": {"group": "maintainers"},
+            "groups": {"maintainers": ["ada"], "reviewers": ["ada", "lin"]},
+            "protect": [{"refs": "refs/heads/main", "reviews": {"group": "reviewers"}}]}"#,
+    )
+    .unwrap();
+    let work = root.join("work");
+    std::fs::create_dir(&work).unwrap();
+    ok(git(&work, &["init", "-q", "--object-format=sha256"]));
+    ok(git(&work, &["remote", "add", "origin", &url]));
+    ok(git(&work, &["commit", "-q", "--allow-empty", "-m", "First"]));
+    // main is there before the rules are.
+    ok(git(&work, &["push", "-q", "origin", "main"]));
+    let rules = rules.to_str().unwrap();
+    ok(plektaro(&work, &["init", "--key", key, "--name", "notes", "--handle", "ada", "--rules", rules]));
+    let server_key = format!(r#"{{"kind":"key_added","handle":"work","device":"server","public":"{public}"}}"#);
+    ok(plektaro(&work, &["sign", "--key", key, &server_key]));
+    ok(plektaro(&work, &["sign", "--key", key, r#"{"kind":"person","handle":"lin"}"#]));
+    let lin_key = format!(
+        r#"{{"kind":"key_added","handle":"lin","device":"browser","public":"{}"}}"#,
+        lin_device["public"].as_str().unwrap()
+    );
+    ok(plektaro(&work, &["sign", "--key", key, &lin_key]));
+    ok(git(&work, &["push", "-q", "origin", "refs/plektaro/log:refs/plektaro/log"]));
+
+    // Ada asks to bring feature into main.
+    ok(git(&work, &["checkout", "-q", "-b", "feature"]));
+    ok(git(&work, &["commit", "-q", "--allow-empty", "-m", "A feature"]));
+    ok(git(&work, &["push", "-q", "origin", "feature"]));
+    let made = post(
+        address,
+        "/api/v1/repos/ada/notes/pulls",
+        Some(ada),
+        r#"{"title":"Feature","base":"main","head":"feature"}"#,
+    );
+    assert!(made.starts_with("HTTP/1.1 201"), "{made}");
+    let pulls = "/api/v1/repos/ada/notes/pulls/1";
+    let merge = || post(address, &format!("{pulls}/merge"), Some(ada), "{}");
+    let refused = merge();
+    assert!(refused.starts_with("HTTP/1.1 409") && refused.contains("only merges of proposals"), "{refused}");
+    let head = |work: &Path| format!("git:{}", ok(git(work, &["rev-parse", "feature"])).trim());
+
+    // She signs its proposal; only hers is taken.
+    let proposal = serde_json::json!({"kind": "proposal", "title": "Feature", "from": "refs/heads/feature",
+        "into": "refs/heads/main", "head": head(&work)});
+    let by_lin = sign_as_browser(address, lin, &lin_seed, proposal.clone());
+    let body = |record: &str| serde_json::json!({"record": record}).to_string();
+    let wrong = post(address, &format!("{pulls}/proposal"), Some(ada), &body(&by_lin));
+    assert!(wrong.starts_with("HTTP/1.1 422") && wrong.contains("signed by lin, not by ada"), "{wrong}");
+    let signed = post(
+        address,
+        &format!("{pulls}/proposal"),
+        Some(ada),
+        &body(&sign_as_browser(address, ada, &ada_seed, proposal)),
+    );
+    assert!(signed.starts_with("HTTP/1.1 200") && signed.contains(r#""proposal":"sha256:"#), "{signed}");
+    let id = signed.split(r#""proposal":""#).nth(1).unwrap().split('"').next().unwrap().to_owned();
+
+    // Lin approves its head, signed in her browser.
+    let review = |head: String| {
+        let payload = serde_json::json!({"kind": "review", "proposal": id, "head": head, "verdict": "approve"});
+        let record = sign_as_browser(address, lin, &lin_seed, payload);
+        post(
+            address,
+            &format!("{pulls}/reviews"),
+            Some(lin),
+            &serde_json::json!({"verdict": "approve", "record": record}).to_string(),
+        )
+    };
+    let approved = review(head(&work));
+    assert!(approved.starts_with("HTTP/1.1 201") && approved.contains(r#""signer":"lin""#), "{approved}");
+    let stale = review(format!("git:{}", "0".repeat(64)));
+    assert!(stale.starts_with("HTTP/1.1 422") && stale.contains("not of the head"), "{stale}");
+
+    // The head moves: her approval holds for the old one, so the merge is refused – until she approves again.
+    ok(git(&work, &["commit", "-q", "--allow-empty", "-m", "More"]));
+    ok(git(&work, &["push", "-q", "origin", "feature"]));
+    let moved = merge();
+    assert!(moved.starts_with("HTTP/1.1 409") && moved.contains("0 of 1 reviews"), "{moved}");
+    assert!(review(head(&work)).starts_with("HTTP/1.1 201"));
+    let merged = merge();
+    assert!(merged.starts_with("HTTP/1.1 200") && merged.contains(r#""state":"merged""#), "{merged}");
+
+    // A copy verifies it: main moved as the merge of the proposal that Lin approved.
+    let mirror = root.join("mirror.git");
+    ok(git(&root, &["clone", "-q", "--mirror", &url, mirror.to_str().unwrap()]));
+    let log = ok(plektaro(&mirror, &["verify", "log"]));
+    assert!(log.contains("\nvalid\n"), "{log}");
+    let main = ok(plektaro(&mirror, &["verify", "ref", "refs/heads/main"]));
+    assert!(main.contains("\nvalid\n"), "{main}");
 }

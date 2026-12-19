@@ -2269,6 +2269,99 @@
         }
       }
     },
+    "/api/v1/repos/{owner}/{name}/pulls/{number}/proposal": {
+      "post": {
+        "tags": [
+          "pulls"
+        ],
+        "summary": "Links a pull request to its proposal in the work's log: a `proposal` record of its branches and head, signed by\nits author with a key of the work.",
+        "operationId": "propose",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRecord"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/repos/{owner}/{name}/pulls/{number}/reviews": {
       "post": {
         "tags": [
@@ -2455,6 +2548,53 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RefsView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/work": {
+      "get": {
+        "tags": [
+          "pulls"
+        ],
+        "summary": "A repository's work: the records of its log and the keys it knows – what a device signs on top of.",
+        "operationId": "work",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkView"
                 }
               }
             }
@@ -3626,6 +3766,19 @@
           }
         }
       },
+      "NewRecord": {
+        "type": "object",
+        "description": "A record signed by a key of the work.",
+        "required": [
+          "record"
+        ],
+        "properties": {
+          "record": {
+            "type": "string",
+            "description": "The record as JSON (kernoid RFC 0013)."
+          }
+        }
+      },
       "NewRepo": {
         "type": "object",
         "description": "A new repository.",
@@ -3658,6 +3811,13 @@
           "body": {
             "type": "string",
             "description": "What it says; needed unless it approves."
+          },
+          "record": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The same review signed: a `review` record of its proposal and head, with this verdict and text (RFC 0001,\n7.4), signed by a key of the work – the caller's own on a server with accounts."
           },
           "verdict": {
             "$ref": "#/components/schemas/VerdictView",
@@ -3889,6 +4049,13 @@
             "format": "int64",
             "description": "Its number in the repository."
           },
+          "proposal": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its proposal in the work's log, `sha256:…`, once its author signed one."
+          },
           "state": {
             "$ref": "#/components/schemas/StateView",
             "description": "Where it stands."
@@ -4036,10 +4203,24 @@
             "format": "int64",
             "description": "When, in seconds since 1970."
           },
+          "event": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its `review` event in the work's log, if it is signed."
+          },
           "id": {
             "type": "integer",
             "format": "int64",
             "description": "Its id."
+          },
+          "signer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person of the work whose key signed it."
           },
           "verdict": {
             "$ref": "#/components/schemas/VerdictView",
@@ -4235,6 +4416,72 @@
           "changes",
           "comment"
         ]
+      },
+      "WorkKeyView": {
+        "type": "object",
+        "description": "A key a work knows.",
+        "required": [
+          "key",
+          "handle",
+          "device",
+          "revoked"
+        ],
+        "properties": {
+          "device": {
+            "type": "string",
+            "description": "The device's name."
+          },
+          "handle": {
+            "type": "string",
+            "description": "Whose: a person's handle, or `work` – the server's."
+          },
+          "key": {
+            "type": "string",
+            "description": "Its id, `sha256:…`."
+          },
+          "revoked": {
+            "type": "boolean",
+            "description": "Whether it was revoked."
+          }
+        }
+      },
+      "WorkView": {
+        "type": "object",
+        "description": "A repository's work: its log, as a device needs it to sign on top of it.",
+        "required": [
+          "records",
+          "keys"
+        ],
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The work's id – its genesis event – if the log has one."
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkKeyView"
+            },
+            "description": "The keys it knows."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its name."
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The records of `refs/plektaro/log`, each as JSON."
+          }
+        }
       }
     }
   }

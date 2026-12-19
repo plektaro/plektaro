@@ -136,6 +136,11 @@ impl Repositories {
         self
     }
 
+    /// The file of the server's key, if it has one.
+    pub fn server_key(&self) -> Option<&Path> {
+        self.server_key.as_deref()
+    }
+
     fn install_hook(&self, path: &Path) -> Result<(), GitError> {
         let Some(program) = &self.hook else { return Ok(()) };
         let program = program.to_str().ok_or(GitError::Invalid("the program's path is not UTF-8"))?;
@@ -360,7 +365,7 @@ fn std_service_command(
     hooks: Option<&HookEnv>,
 ) -> Result<std::process::Command, GitError> {
     let mut command = std_git();
-    command.env_remove("PLEKTARO_SERVER_KEY").env_remove("PLEKTARO_PUSHER");
+    command.env_remove("PLEKTARO_SERVER_KEY").env_remove("PLEKTARO_PUSHER").env_remove("PLEKTARO_PROPOSAL");
     if let Some(hooks) = hooks {
         if let Some(key) = &hooks.server_key {
             command.env("PLEKTARO_SERVER_KEY", key);

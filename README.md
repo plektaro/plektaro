@@ -21,7 +21,7 @@ The brand kit lives in its own repository, [plektaro/brand](https://github.com/p
 ## Try it
 
 ```sh
-(cd web && pnpm install && pnpm build)   # the web app the binary embeds
+(cd web && pnpm install && pnpm wasm && pnpm build)   # the web app the binary embeds
 cargo run -- tui                         # the terminal interface
 cargo run -- serve                       # the API and the web app on http://127.0.0.1:18100
 ```

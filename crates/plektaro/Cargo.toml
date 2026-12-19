@@ -19,6 +19,9 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+# Signs in the tests as the web app does in a browser.
+plektaro-wasm.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 
 [lints]

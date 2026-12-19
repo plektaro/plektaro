@@ -27,7 +27,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The web app first: the binary embeds its build.
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      # The web app first: the binary embeds its build, which bundles the SDK as WebAssembly.
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
         with:
           package_json_file: web/package.json
@@ -36,10 +38,11 @@ jobs:
           node-version: 26
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
-      - name: Web app – install, types from api/openapi.json up to date, check, build
+      - name: Web app – install, types from api/openapi.json up to date, the SDK as WebAssembly, check, build
         working-directory: web
         run: |
           pnpm install --frozen-lockfile
+          pnpm wasm
           pnpm api
           git diff --exit-code src/lib/api-types.ts
           pnpm check
@@ -56,8 +59,6 @@ jobs:
           fi
           hash -r
           git --version
-      - name: Rust toolchain from rust-toolchain.toml
-        run: rustup toolchain install
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets

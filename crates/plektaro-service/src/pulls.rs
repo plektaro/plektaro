@@ -28,6 +28,9 @@ pub enum PullError {
     /// What was given is not valid.
     #[error("{0}")]
     Invalid(&'static str),
+    /// It is linked to a proposal of the work's log already.
+    #[error("pull request #{0} has its proposal already")]
+    Linked(i64),
     /// Its state does not allow it.
     #[error("pull request #{0} is {1}")]
     State(i64, &'static str),
@@ -94,6 +97,8 @@ pub struct Pull {
     pub created: i64,
     /// When it last changed.
     pub updated: i64,
+    /// Its proposal in the work's log, `sha256:…`, once someone signed one.
+    pub proposal: Option<String>,
 }
 
 /// A verdict on a pull request's head.
@@ -142,6 +147,17 @@ pub struct Review {
     pub commit: String,
     /// When, in milliseconds since 1970.
     pub created: i64,
+    /// Where it is signed: the `review` event in the work's log, and whose key signed it.
+    pub signed: Option<Signature>,
+}
+
+/// A review's signature: its event in the work's log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signature {
+    /// The `review` event's id, `sha256:…`.
+    pub event: String,
+    /// The person of the work whose key signed it.
+    pub signer: String,
 }
 
 /// Which side of a diff a line is on.
@@ -230,10 +246,25 @@ type PullRow = (
     Option<String>,
     i64,
     i64,
+    Option<String>,
 );
 
 fn pull(row: PullRow) -> Result<Pull, PullError> {
-    let (number, title, body, author, base, head, state, head_commit, merge_commit, closed_by, created, updated) = row;
+    let (
+        number,
+        title,
+        body,
+        author,
+        base,
+        head,
+        state,
+        head_commit,
+        merge_commit,
+        closed_by,
+        created,
+        updated,
+        proposal,
+    ) = row;
     Ok(Pull {
         number,
         title,
@@ -247,6 +278,7 @@ fn pull(row: PullRow) -> Result<Pull, PullError> {
         closed_by,
         created,
         updated,
+        proposal,
     })
 }
 
@@ -468,7 +500,28 @@ impl Pulls {
             .collect()
     }
 
-    /// A verdict on the pull request's head `commit`.
+    /// Links a pull request to its proposal in the work's log – once.
+    pub async fn link(&self, repo: &Repo, number: i64, proposal: &str) -> Result<Pull, PullError> {
+        let pull = self.get(repo, number).await?;
+        if pull.proposal.is_some() {
+            return Err(PullError::Linked(number));
+        }
+        let changed = with_pool!(&self.database, pool => {
+            sqlx::query(
+                "UPDATE plektaro_pulls SET proposal = $4
+                 WHERE owner = $1 AND name = $2 AND number = $3 AND proposal IS NULL",
+            )
+            .bind(&repo.owner).bind(&repo.name).bind(number).bind(proposal)
+            .execute(pool).await?.rows_affected()
+        });
+        match changed {
+            0 => Err(PullError::Linked(number)),
+            _ => self.get(repo, number).await,
+        }
+    }
+
+    /// A verdict on the pull request's head `commit` – with `signed`, one signed into the work's log.
+    #[allow(clippy::too_many_arguments, reason = "each is one part of the review")]
     pub async fn review(
         &self,
         repo: &Repo,
@@ -477,6 +530,7 @@ impl Pulls {
         verdict: Verdict,
         text: &str,
         commit: &str,
+        signed: Option<&Signature>,
     ) -> Result<Review, PullError> {
         let text = body(text)?;
         if verdict != Verdict::Approve && text.is_empty() {
@@ -489,40 +543,44 @@ impl Pulls {
         let created = now();
         let id: i64 = with_pool!(&self.database, pool => {
             sqlx::query_scalar(
-                "INSERT INTO plektaro_pull_reviews (owner, name, number, author, verdict, body, commit_id, created)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+                "INSERT INTO plektaro_pull_reviews
+                 (owner, name, number, author, verdict, body, commit_id, created, event, signer)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
             )
             .bind(&repo.owner).bind(&repo.name).bind(number).bind(author).bind(verdict.as_str()).bind(&text)
-            .bind(commit).bind(created)
+            .bind(commit).bind(created).bind(signed.map(|s| &s.event)).bind(signed.map(|s| &s.signer))
             .fetch_one(pool).await?
         });
-        Ok(Review { id, author: author.map(str::to_owned), verdict, body: text, commit: commit.to_owned(), created })
+        let (author, commit, signed) = (author.map(str::to_owned), commit.to_owned(), signed.cloned());
+        Ok(Review { id, author, verdict, body: text, commit, created, signed })
     }
 
     /// The reviews of a pull request, oldest first.
     pub async fn reviews(&self, repo: &Repo, number: i64) -> Result<Vec<Review>, PullError> {
-        let rows: Vec<(i64, Option<String>, String, String, String, i64)> = with_pool!(&self.database, pool => {
+        type Row = (i64, Option<String>, String, String, String, i64, Option<String>, Option<String>);
+        let rows: Vec<Row> = with_pool!(&self.database, pool => {
             sqlx::query_as(
-                "SELECT id, author, verdict, body, commit_id, created FROM plektaro_pull_reviews
+                "SELECT id, author, verdict, body, commit_id, created, event, signer FROM plektaro_pull_reviews
                  WHERE owner = $1 AND name = $2 AND number = $3 ORDER BY id",
             )
             .bind(&repo.owner).bind(&repo.name).bind(number).fetch_all(pool).await?
         });
         rows.into_iter()
-            .map(|(id, author, verdict, body, commit, created)| {
-                Ok(Review { id, author, verdict: Verdict::parse(&verdict)?, body, commit, created })
+            .map(|(id, author, verdict, body, commit, created, event, signer)| {
+                let signed = event.zip(signer).map(|(event, signer)| Signature { event, signer });
+                Ok(Review { id, author, verdict: Verdict::parse(&verdict)?, body, commit, created, signed })
             })
             .collect()
     }
 }
 
 const LIST: &str =
-    "SELECT number, title, body, author, base, head, state, head_commit, merge_commit, closed_by, created, updated
-    FROM plektaro_pulls WHERE owner = $1 AND name = $2 AND ($3 IS NULL OR state = $3) ORDER BY number DESC";
+    "SELECT number, title, body, author, base, head, state, head_commit, merge_commit, closed_by, created, updated,
+    proposal FROM plektaro_pulls WHERE owner = $1 AND name = $2 AND ($3 IS NULL OR state = $3) ORDER BY number DESC";
 
 const ONE: &str =
-    "SELECT number, title, body, author, base, head, state, head_commit, merge_commit, closed_by, created, updated
-    FROM plektaro_pulls WHERE owner = $1 AND name = $2 AND number = $3";
+    "SELECT number, title, body, author, base, head, state, head_commit, merge_commit, closed_by, created, updated,
+    proposal FROM plektaro_pulls WHERE owner = $1 AND name = $2 AND number = $3";
 
 #[cfg(test)]
 mod tests {
@@ -565,11 +623,19 @@ mod tests {
         assert_eq!((comments[0].place.as_ref(), comments[1].place.as_ref()), (None, Some(&place)));
 
         let head = "d".repeat(64);
-        pulls.review(&notes, 1, Some("ada"), Verdict::Changes, "Add a test", &head).await.unwrap();
-        pulls.review(&notes, 1, Some("ada"), Verdict::Approve, "", &head).await.unwrap();
-        assert!(matches!(pulls.review(&notes, 1, None, Verdict::Changes, "", &head).await, Err(PullError::Invalid(_))));
+        pulls.review(&notes, 1, Some("ada"), Verdict::Changes, "Add a test", &head, None).await.unwrap();
+        let signature = Signature { event: format!("sha256:{}", "f".repeat(64)), signer: "ada".into() };
+        pulls.review(&notes, 1, Some("ada"), Verdict::Approve, "", &head, Some(&signature)).await.unwrap();
+        assert!(matches!(
+            pulls.review(&notes, 1, None, Verdict::Changes, "", &head, None).await,
+            Err(PullError::Invalid(_))
+        ));
         let reviews = pulls.reviews(&notes, 1).await.unwrap();
         assert_eq!(reviews.iter().map(|r| r.verdict).collect::<Vec<_>>(), [Verdict::Changes, Verdict::Approve]);
+        assert_eq!((reviews[0].signed.as_ref(), reviews[1].signed.as_ref()), (None, Some(&signature)));
+        let proposal = format!("sha256:{}", "a".repeat(64));
+        assert_eq!(pulls.link(&notes, 1, &proposal).await.unwrap().proposal, Some(proposal.clone()));
+        assert!(matches!(pulls.link(&notes, 1, &proposal).await, Err(PullError::Linked(1))));
 
         let closed = pulls.close(&notes, 2, Some("ada"), Some(&head)).await.unwrap();
         assert_eq!((closed.state, closed.closed_by.as_deref()), (PullState::Closed, Some("ada")));
@@ -579,7 +645,7 @@ mod tests {
         assert_eq!((merged.state, merged.head_commit.as_deref()), (PullState::Merged, Some(head.as_str())));
         assert!(matches!(pulls.reopen(&notes, 1).await, Err(PullError::State(1, "merged"))));
         assert!(matches!(
-            pulls.review(&notes, 1, None, Verdict::Approve, "", &head).await,
+            pulls.review(&notes, 1, None, Verdict::Approve, "", &head, None).await,
             Err(PullError::State(1, "merged"))
         ));
         let open: Vec<i64> =

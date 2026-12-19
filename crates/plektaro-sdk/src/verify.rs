@@ -71,6 +71,7 @@ impl Answer {
 #[derive(Debug, Clone)]
 struct Key {
     handle: String,
+    device: String,
     key: HybridVerifyingKey,
     /// The kind of revocation, when the revocation was written, and from when the key's events do not count.
     revoked: Option<(Revocation, u64, Option<u64>)>,
@@ -90,11 +91,28 @@ struct Pending {
     approvals: BTreeSet<String>,
 }
 
-#[derive(Debug, Clone)]
-struct Proposal {
-    author: String,
-    into: String,
-    head: String,
+/// A proposal as the log has it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposal {
+    /// Who signed it: a person's handle.
+    pub author: String,
+    /// The ref it asks to bring its commits into.
+    pub into: String,
+    /// The commit it stands at, `git:…` – the last `proposal_head`'s.
+    pub head: String,
+}
+
+/// A key the work knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownKey {
+    /// Its id, `sha256:…`.
+    pub key: Sha256Hash,
+    /// Whose: a person's handle, or `work`.
+    pub handle: String,
+    /// The device's name, to show.
+    pub device: String,
+    /// Whether it was revoked.
+    pub revoked: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -287,7 +305,8 @@ impl Verifier {
                 if !valid_handle(&founder.handle) || founder.handle == WORK {
                     return self.problem(Some(id), format!("not a valid handle: {:?}", founder.handle));
                 }
-                keys.insert(key.id(), Key { handle: founder.handle.clone(), key, revoked: None });
+                let device = founder.device.clone();
+                keys.insert(key.id(), Key { handle: founder.handle.clone(), device, key, revoked: None });
             }
             let Some(signer) = keys.get(record.key()) else {
                 return self.problem(Some(id), "the genesis is not signed by a founder");
@@ -339,7 +358,7 @@ impl Verifier {
                 }
                 self.persons.insert(handle, Person { left: false, keys: 0 });
             }
-            Payload::KeyAdded { handle, public, .. } => {
+            Payload::KeyAdded { handle, public, device } => {
                 let Some(new) = verifying_key(&public) else {
                     return self.problem(Some(id), "not a valid key");
                 };
@@ -357,7 +376,7 @@ impl Verifier {
                 if let Some(person) = self.persons.get_mut(&handle) {
                     person.keys += 1;
                 }
-                self.keys.insert(new.id(), Key { handle, key: new, revoked: None });
+                self.keys.insert(new.id(), Key { handle, device, key: new, revoked: None });
             }
             Payload::KeyRevoked { key: revoked, reason, from } => {
                 let Some(target) = revoked.parse::<Sha256Hash>().ok().filter(|k| self.keys.contains_key(k)) else {
@@ -647,6 +666,27 @@ impl Verifier {
     /// Every move of a ref, in the order of the log.
     pub fn moves(&self) -> &[RefMove] {
         &self.moves
+    }
+
+    /// The keys the work knows, revoked ones included.
+    pub fn keys(&self) -> Vec<KnownKey> {
+        let view = |(id, k): (&Sha256Hash, &Key)| KnownKey {
+            key: *id,
+            handle: k.handle.clone(),
+            device: k.device.clone(),
+            revoked: k.revoked.is_some(),
+        };
+        self.keys.iter().map(view).collect()
+    }
+
+    /// Whose key `key` is, if the work knows it.
+    pub fn holder(&self, key: &Sha256Hash) -> Option<&str> {
+        self.keys.get(key).map(|k| k.handle.as_str())
+    }
+
+    /// A proposal of the log.
+    pub fn proposal(&self, id: &EventHash) -> Option<&Proposal> {
+        self.proposals.get(id)
     }
 
     /// The heads of the log, in the log's order.

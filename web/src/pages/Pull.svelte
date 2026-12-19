@@ -4,6 +4,7 @@
   import type { components } from "../lib/api-types";
   import { ago, short, when } from "../lib/format";
   import { href, route } from "../lib/router.svelte";
+  import * as sdk from "../lib/sdk";
   import { mayChange, session } from "../lib/session.svelte";
   import Diff from "./Diff.svelte";
 
@@ -12,6 +13,7 @@
   type Verdict = components["schemas"]["VerdictView"];
   type Method = components["schemas"]["MethodView"];
   type Side = components["schemas"]["SideView"];
+  type Work = components["schemas"]["WorkView"];
 
   let { owner, name, number }: { owner: string; name: string; number: number } = $props();
 
@@ -23,6 +25,11 @@
   let review = $state("");
   let method = $state<Method>("merge");
   let busy = $state(false);
+  /** The work's log and keys; this browser's seed and key; whether a review is to be signed. */
+  let work = $state<Work | null>(null);
+  let seed = $state<string | null>(sdk.seed());
+  let key = $state<sdk.Key | null>(null);
+  let signing = $state(true);
 
   const tab = $derived(route.query.get("tab") ?? "conversation");
   /** The pull request's address in the API. */
@@ -34,6 +41,16 @@
   const me = $derived(session.user?.handle ?? null);
   const mine = $derived(!!me && pull?.author === me);
   const writer = $derived(detail?.permission === "write" || detail?.permission === "admin");
+  /** Whose key of the work this browser holds, if any. */
+  const holder = $derived(key && work ? (work.keys.find((k) => k.key === key!.key && !k.revoked)?.handle ?? null) : null);
+  /** Whether this browser signs for the caller: its key is theirs (on an open server, anyone's). */
+  const signs = $derived(holder !== null && holder !== "work" && (!session.accounts || holder === me));
+  /** The command that makes this browser's key a key of the work. */
+  const addKey = $derived(
+    key
+      ? `plektaro log pull\nplektaro sign '${JSON.stringify({ kind: "key_added", handle: me ?? "<handle>", device: "browser", public: key.public })}'\ngit push origin refs/plektaro/log`
+      : "",
+  );
   /** The verdicts that stand: the latest of each person, on the head as it is now. */
   const standing = $derived.by(() => {
     const latest = new Map<string, Verdict>();
@@ -54,7 +71,8 @@
     for (const r of detail?.reviews ?? []) {
       const what = { approve: "approved", changes: "asked for changes", comment: "reviewed" }[r.verdict];
       const outdated = r.commit !== head;
-      said.push({ at: r.created, key: `r${r.id}`, who: r.author ?? "someone", text: r.body, what: `${what} ${short(r.commit)}`, outdated });
+      const by = r.signer ? `, signed by ${r.signer}` : "";
+      said.push({ at: r.created, key: `r${r.id}`, who: r.author ?? r.signer ?? "someone", text: r.body, what: `${what} ${short(r.commit)}${by}`, outdated });
     }
     return said.sort((a, b) => a.at - b.at);
   });
@@ -63,6 +81,53 @@
     const { data, error: problem } = await api.GET("/api/v1/repos/{owner}/{name}/pulls/{number}", at());
     detail = data ?? null;
     error = problem?.error ?? "";
+  }
+
+  /** The work's log as it is now: signing continues on top of it. */
+  async function loadWork() {
+    const { data } = await api.GET("/api/v1/repos/{owner}/{name}/work", { params: { path: { owner, name } } });
+    work = data ?? null;
+    if (seed && !key) {
+      try {
+        key = await sdk.key(seed);
+      } catch (problem) {
+        error = `This browser's key: ${problem}`;
+      }
+    }
+  }
+
+  async function makeKey() {
+    seed = sdk.makeSeed();
+    key = null;
+    await loadWork();
+  }
+
+  function forgetKey() {
+    sdk.forgetSeed();
+    seed = null;
+    key = null;
+  }
+
+  /** `payload` signed with this browser's key, on top of the log as it is now. */
+  async function signed(payload: Record<string, unknown>): Promise<string> {
+    await loadWork();
+    if (!seed || !work) throw new Error("no key or no work");
+    return (await sdk.sign(seed, work.records, payload)).record;
+  }
+
+  async function propose() {
+    if (!pull || !head) return;
+    busy = true;
+    try {
+      const payload = { kind: "proposal", title: pull.title, from: `refs/heads/${pull.head}`, into: `refs/heads/${pull.base}`, head: `git:${head}` };
+      const record = await signed(payload);
+      const { error: problem } = await api.POST("/api/v1/repos/{owner}/{name}/pulls/{number}/proposal", { ...at(), body: { record } });
+      error = problem?.error ?? "";
+    } catch (problem) {
+      error = String(problem);
+    }
+    busy = false;
+    await load();
   }
 
   async function loadDiff() {
@@ -95,9 +160,20 @@
 
   async function judge(event: SubmitEvent) {
     event.preventDefault();
+    let record: string | null = null;
+    if (signs && signing && pull?.proposal && head) {
+      const text = review.trim();
+      const payload = { kind: "review", proposal: pull.proposal, head: `git:${head}`, verdict, ...(text ? { text } : {}) };
+      try {
+        record = await signed(payload);
+      } catch (problem) {
+        error = String(problem);
+        return;
+      }
+    }
     const { error: problem } = await api.POST("/api/v1/repos/{owner}/{name}/pulls/{number}/reviews", {
       ...at(),
-      body: { verdict, body: review },
+      body: { verdict, body: review, record },
     });
     error = problem?.error ?? "";
     if (!problem) review = "";
@@ -126,6 +202,7 @@
   });
 
   load();
+  if (mayChange()) loadWork();
 </script>
 
 {#if detail === null}
@@ -198,7 +275,7 @@
         {/if}
         <p class="muted">
           {approvals} {approvals === 1 ? "approval" : "approvals"}{changes > 0 ? `, ${changes} asking for changes` : ""} of
-          the head {head ? short(head) : ""}. Reviews here are not signed: a work's rules count only signed ones.
+          the head {head ? short(head) : ""}. A work's rules count only signed ones.
         </p>
         {#if writer && detail.compare && detail.compare.total > 0 && detail.compare.mergeable?.clean}
           <div class="row">
@@ -232,6 +309,44 @@
           {/if}
         </div>
       </form>
+      {#if work?.id && pull.state === "open"}
+        <section class="panel stack">
+          <h2>Signed in the work</h2>
+          {#if pull.proposal}
+            <p class="muted">Its proposal is <span class="mono">{pull.proposal.slice(7, 19)}</span> in the work's log.</p>
+          {/if}
+          {#if !seed}
+            <p class="muted">
+              Signed, a proposal and its reviews count for the work's rules. This browser has no key to sign with yet;
+              its key stays here.
+            </p>
+            <div class="row"><button onclick={makeKey}>Make a key for this browser</button></div>
+          {:else if key && !holder}
+            <p class="muted">
+              This browser's key is not a key of the work yet. It becomes one when it is signed in: a person's first
+              key by a member of the work, any further one by the person from a device the work knows –
+            </p>
+            <pre class="command">{addKey}</pre>
+            <div class="row">
+              <button onclick={() => navigator.clipboard.writeText(addKey)}>Copy</button>
+              <button onclick={loadWork}>Check again</button>
+              <span class="grow"></span>
+              <button onclick={forgetKey}>Forget this key</button>
+            </div>
+          {:else if holder && !signs}
+            <p class="deleted">This browser holds a key of {holder}, not yours: it signs nothing here.</p>
+            <div class="row"><button onclick={forgetKey}>Forget this key</button></div>
+          {:else if signs}
+            <p class="muted">This browser signs as {holder} (<span class="mono">{key?.key.slice(7, 19)}</span>).</p>
+            {#if !pull.proposal && (mine || !session.accounts)}
+              <p class="muted">Sign its proposal, so that signed reviews of it count.</p>
+              <div class="row"><button onclick={propose} disabled={busy}>Sign the proposal</button></div>
+            {:else if !pull.proposal}
+              <p class="muted">Its author has not signed its proposal yet; until then, reviews are not signed.</p>
+            {/if}
+          {/if}
+        </section>
+      {/if}
       {#if pull.state === "open" && !mine && head}
         <h2>Review {short(head)}</h2>
         <form class="stack" onsubmit={judge}>
@@ -240,6 +355,9 @@
             <label><input type="radio" bind:group={verdict} value="comment" /> Comment</label>
             <label><input type="radio" bind:group={verdict} value="approve" /> Approve</label>
             <label><input type="radio" bind:group={verdict} value="changes" /> Ask for changes</label>
+            {#if signs && pull.proposal}
+              <label><input type="checkbox" bind:checked={signing} /> Sign it</label>
+            {/if}
             <button type="submit">Send the review</button>
           </div>
         </form>

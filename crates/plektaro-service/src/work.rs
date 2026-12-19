@@ -2,6 +2,7 @@
 //! A work in a Git repository: its log in `refs/plektaro/log` read and verified (`plk verify`), events signed into it
 //! by this device, and every push checked against it on a server (RFC 0001, 11).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use plektaro_git::{
@@ -12,7 +13,7 @@ use plektaro_sdk::{
     events::{Founder, Payload},
     log::{Device, WorkLog, id_of_path},
     rules::{History, RuleSet},
-    verify::{Answer, Outcome, Verifier},
+    verify::{Answer, KnownKey, Outcome, Verifier},
 };
 
 use crate::AppError;
@@ -54,6 +55,24 @@ impl LocalWork {
             rewritten = log_rewrites_since(&repo, commit, since)?;
         }
         Ok(LocalWork { verifier: Verifier::new(&log), log, repo, unreadable, rewritten })
+    }
+
+    /// The records of the log in canonical JSON, as `refs/plektaro/log` keeps them – what a device signs on top of.
+    pub fn records(&self) -> Vec<String> {
+        self.log
+            .records()
+            .map(|(_, signed)| String::from_utf8(signed.to_canonical()).expect("canonical JSON is UTF-8"))
+            .collect()
+    }
+
+    /// The keys the work knows.
+    pub fn keys(&self) -> Vec<KnownKey> {
+        self.verifier.keys()
+    }
+
+    /// The log replayed against its rules.
+    pub fn verifier(&self) -> &Verifier {
+        &self.verifier
     }
 
     /// The work's id and name, if the log has its genesis.
@@ -167,28 +186,37 @@ pub fn server_key_file(data: &Path) -> PathBuf {
 pub struct ServerPush {
     pub device: Device,
     pub pusher: Option<String>,
+    /// The proposal a push merges: a merge of a pull request on the server.
+    pub proposal: Option<String>,
 }
 
 impl ServerPush {
-    /// What the server tells its hooks: `PLEKTARO_SERVER_KEY` (the key's file) and `PLEKTARO_PUSHER` – none without a
-    /// key.
+    /// What the server tells its hooks: `PLEKTARO_SERVER_KEY` (the key's file), `PLEKTARO_PUSHER` and, when it merges
+    /// a proposal, `PLEKTARO_PROPOSAL` – none without a key.
     pub fn from_env() -> Result<Option<Self>, AppError> {
         let Some(file) = std::env::var_os("PLEKTARO_SERVER_KEY") else { return Ok(None) };
         let device = load_device(Path::new(&file))?;
         let pusher = std::env::var("PLEKTARO_PUSHER").ok().filter(|p| !p.is_empty());
-        Ok(Some(ServerPush { device, pusher }))
+        let proposal = std::env::var("PLEKTARO_PROPOSAL").ok().filter(|p| !p.is_empty());
+        Ok(Some(ServerPush { device, pusher, proposal }))
     }
 }
 
 /// The `ref_update`s a server signs for a push, on top of `work`'s log: one for every move that no allowed
 /// `ref_update` attests yet – by the pusher (`by`), or by the work itself where the pusher is no person of it and the
-/// ref is not protected. A move the rules do not allow either way gets none. The log with them, and the refs they
-/// attest. As every candidate is replayed by the verifier, a server whose key the work did not add signs nothing.
-fn server_moves(work: &LocalWork, server: &mut ServerPush, changes: &[RefChange]) -> (WorkLog, Vec<String>) {
+/// ref is not protected. A move the rules do not allow either way gets none. The log with them, the refs they
+/// attest, and why the rules allow the others not, as far as the server tried. As every candidate is replayed by the
+/// verifier, a server whose key the work did not add signs nothing.
+fn server_moves(
+    work: &LocalWork,
+    server: &mut ServerPush,
+    changes: &[RefChange],
+) -> (WorkLog, Vec<String>, BTreeMap<String, String>) {
     let mut log = work.log.clone();
     let mut attested = Vec::new();
+    let mut refused = BTreeMap::new();
     if work.verifier.rules().is_none() {
-        return (log, attested);
+        return (log, attested, refused);
     }
     let mut verifier = Verifier::new(&log);
     for change in changes.iter().filter(|c| c.reference != LOG_REF) {
@@ -208,19 +236,30 @@ fn server_moves(work: &LocalWork, server: &mut ServerPush, changes: &[RefChange]
                 from: from.clone(),
                 to: to.clone(),
                 by,
-                proposal: None,
+                proposal: server.proposal.clone(),
             };
             let Ok(id) = server.device.write(&mut trial, now_ms(), &payload) else { break };
             let checked = Verifier::new(&trial);
-            let allowed = checked.moves().iter().any(|m| m.event == id && m.allowed.is_ok());
-            if allowed && !checked.problems().iter().any(|p| p.event == Some(id)) {
-                (log, verifier) = (trial, checked);
-                attested.push(change.reference.clone());
+            // Without a move, the work did not take the server's key: no reason of the rules.
+            let Some(allowed) = checked.moves().iter().find(|m| m.event == id).map(|m| m.allowed.clone()) else {
                 break;
+            };
+            match allowed {
+                Ok(()) if !checked.problems().iter().any(|p| p.event == Some(id)) => {
+                    (log, verifier) = (trial, checked);
+                    attested.push(change.reference.clone());
+                    refused.remove(&change.reference);
+                    break;
+                }
+                Ok(()) => {}
+                // The first reason is the pusher's own; the work's own key is only the fallback.
+                Err(why) => {
+                    refused.entry(change.reference.clone()).or_insert(why);
+                }
             }
         }
     }
-    (log, attested)
+    (log, attested, refused)
 }
 
 /// The log with the server's head of it added (kernoid RFC 0013, 4), if the work takes the server's key.
@@ -243,7 +282,7 @@ pub fn post_receive(repo: &Path, changes: &[RefChange], server: &mut ServerPush)
         if work.verifier.rules().is_none() {
             return Ok(Vec::new());
         }
-        let (log, attested) = server_moves(&work, server, changes);
+        let (log, attested, _) = server_moves(&work, server, changes);
         let Some(log) = with_head(log, server) else {
             // A work that does not take the server's key gets nothing signed by it.
             return Ok(Vec::new());
@@ -260,6 +299,77 @@ pub fn post_receive(repo: &Path, changes: &[RefChange], server: &mut ServerPush)
         }
     }
     Err(AppError::Work("the log kept moving; the push is not recorded".into()))
+}
+
+/// A record signed elsewhere – by a person's device, such as a browser's key – as the work takes it.
+#[derive(Debug)]
+pub struct Taken {
+    /// The event's id.
+    pub id: String,
+    /// Whose key signed it.
+    pub signer: String,
+    /// What it says.
+    pub payload: Payload,
+}
+
+/// Adds a record signed elsewhere to `refs/plektaro/log` if the work takes it: well formed, new, signed by a key the
+/// work knows, without a problem the verifier finds – and if `check`, given the log with it, the signer and what it
+/// says, agrees.
+pub fn add_record(
+    repo: &Path,
+    record: &[u8],
+    check: impl Fn(&Verifier, &str, &Payload) -> Result<(), String>,
+) -> Result<Taken, AppError> {
+    // Another push may move the log at the same time; then the record is added again on top of it.
+    for _ in 0..5 {
+        let work = LocalWork::open(repo)?;
+        if work.verifier.rules().is_none() {
+            return Err(AppError::NoWork);
+        }
+        let mut log = work.log.clone();
+        let (id, new) = log.insert(record).map_err(|e| AppError::Record(format!("not a record: {e}")))?;
+        if !new {
+            return Err(AppError::Record("the log has it already".into()));
+        }
+        let verifier = Verifier::new(&log);
+        if let Some(problem) = verifier.problems().iter().find(|p| p.event == Some(id)) {
+            return Err(AppError::Record(problem.text.clone()));
+        }
+        let signed = log.get(&id).expect("just inserted");
+        let payload: Payload = signed.event().payload().map_err(|e| AppError::Record(format!("not readable: {e}")))?;
+        let signer = verifier.holder(signed.key()).ok_or_else(|| AppError::Record("an unknown key".into()))?.to_owned();
+        check(&verifier, &signer, &payload).map_err(AppError::Record)?;
+        let files: Vec<_> = log.files().collect();
+        match append_log(repo, &files, "Record a signed event") {
+            Ok(_) => return Ok(Taken { id: id.to_string(), signer, payload }),
+            Err(GitError::Git(_)) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(AppError::Work("the log kept moving; the event is not recorded".into()))
+}
+
+/// Signs `payload` with the server's key into `refs/plektaro/log`, if the work takes it from the server. Its id.
+pub fn server_sign(repo: &Path, server: &mut Device, payload: &Payload) -> Result<String, AppError> {
+    for _ in 0..5 {
+        let work = LocalWork::open(repo)?;
+        if work.verifier.rules().is_none() {
+            return Err(AppError::NoWork);
+        }
+        let mut log = work.log.clone();
+        let id = server.write(&mut log, now_ms(), payload).map_err(|e| AppError::Work(e.to_string()))?;
+        let verifier = Verifier::new(&log);
+        if let Some(problem) = verifier.problems().iter().find(|p| p.event == Some(id)) {
+            return Err(AppError::Record(format!("the work does not take it from the server: {}", problem.text)));
+        }
+        let files: Vec<_> = log.files().collect();
+        match append_log(repo, &files, "Record an event of the server") {
+            Ok(_) => return Ok(id.to_string()),
+            Err(GitError::Git(_)) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(AppError::Work("the log kept moving; the event is not recorded".into()))
 }
 
 /// Merges the log of a remote copy – fetched from `remote` into `refs/plektaro/remote-log` – into this repository's,
@@ -361,12 +471,16 @@ pub fn pre_receive(repo: &Path, changes: &[RefChange], server: Option<&mut Serve
             false => Err(refused),
         };
     };
-    let by_server = match server {
-        Some(server) => server_moves(&work, server, changes).1,
-        None => Vec::new(),
+    let (by_server, why_not) = match server {
+        Some(server) => {
+            let (_, attested, refused) = server_moves(&work, server, changes);
+            (attested, refused)
+        }
+        None => Default::default(),
     };
     for change in changes.iter().filter(|c| c.reference != LOG_REF) {
-        if let Err(why) = check_move(repo, &work, rules, change, by_server.contains(&change.reference)) {
+        let server = by_server.contains(&change.reference);
+        if let Err(why) = check_move(repo, &work, rules, change, server, why_not.get(&change.reference)) {
             refused.push(format!("{}: {why}", change.reference));
         }
     }
@@ -382,6 +496,7 @@ fn check_move(
     rules: &RuleSet,
     change: &RefChange,
     by_server: bool,
+    server_why: Option<&String>,
 ) -> Result<(), String> {
     let Some(protect) = rules.protection(&change.reference) else { return Ok(()) };
     let (from, to) = (RefChange::value(&change.old), RefChange::value(&change.new));
@@ -396,9 +511,10 @@ fn check_move(
     if !allowed {
         return Err(match reasons.is_empty() {
             true => format!(
-                "protected, and you may not move it from {} to {} (or push a signed ref_update in {LOG_REF} with it: plektaro sign-ref)",
+                "protected, and you may not move it from {} to {}{} (or push a signed ref_update in {LOG_REF} with it: plektaro sign-ref)",
                 from.as_deref().unwrap_or("nothing"),
-                to.as_deref().unwrap_or("nothing")
+                to.as_deref().unwrap_or("nothing"),
+                server_why.map(|why| format!(": {why}")).unwrap_or_default(),
             ),
             false => reasons.join("; "),
         });

@@ -6,8 +6,14 @@
 //! their own. On an open server everyone may do everything, without a name.
 //!
 //! A merge moves the base branch by a push of the server into the repository, so the work's rules decide as for every
-//! push: a protected branch refuses it unless they allow the person who merges (409, with the rules' reason). The
-//! reviews here are not signed and do not count for those rules (RFC 0001, 7.4) – OPEN.
+//! push: a protected branch refuses it unless they allow the person who merges (409, with the rules' reason).
+//!
+//! Signed, a pull request and its reviews count for those rules too (RFC 0001, 7.4, 8.2): its author signs a
+//! `proposal` with a key of the work – in the web app, a key kept in the browser – and reviewers sign `review`s of its
+//! head. The server takes such a record only if the work does (the verifier finds no problem with it) and it says
+//! what the request says, and adds it to `refs/plektaro/log`. A merge of a pull request with a proposal is the merge
+//! of that proposal: the server signs where its head stands now (`proposal_head`), the move of the base with the
+//! proposal (`ref_update`), and that it is done (`proposal_closed`) – as far as the work takes the server's key.
 
 use axum::{
     Json,
@@ -19,12 +25,12 @@ use utoipa::{IntoParams, ToSchema};
 
 use plektaro_core::Repo;
 use plektaro_service::{
-    AppError, Comment, Git, Permission, Place, Pull, PullState, Pulls, Review, Side, Verdict, merge,
+    AppError, Comment, Git, Payload, Permission, Place, Pull, PullState, Pulls, Review, Side, Signature, Verdict, merge,
 };
 
 use crate::{
     ApiError, Caller, Problem, Shared,
-    browse::{CommitView, DiffView},
+    browse::{CommitView, DiffView, readable},
 };
 
 /// Where a pull request stands.
@@ -76,6 +82,8 @@ pub struct PullView {
     pub created: i64,
     /// When it last changed, in seconds since 1970.
     pub updated: i64,
+    /// Its proposal in the work's log, `sha256:…`, once its author signed one.
+    pub proposal: Option<String>,
 }
 
 impl From<Pull> for PullView {
@@ -93,6 +101,7 @@ impl From<Pull> for PullView {
             closed_by: pull.closed_by,
             created: pull.created / 1000,
             updated: pull.updated / 1000,
+            proposal: pull.proposal,
         }
     }
 }
@@ -144,6 +153,10 @@ pub struct ReviewView {
     pub commit: String,
     /// When, in seconds since 1970.
     pub created: i64,
+    /// Its `review` event in the work's log, if it is signed.
+    pub event: Option<String>,
+    /// The person of the work whose key signed it.
+    pub signer: Option<String>,
 }
 
 impl From<Review> for ReviewView {
@@ -155,6 +168,8 @@ impl From<Review> for ReviewView {
             body: review.body,
             commit: review.commit,
             created: review.created / 1000,
+            event: review.signed.as_ref().map(|s| s.event.clone()),
+            signer: review.signed.map(|s| s.signer),
         }
     }
 }
@@ -339,6 +354,42 @@ pub struct NewReview {
     /// What it says; needed unless it approves.
     #[serde(default)]
     pub body: String,
+    /// The same review signed: a `review` record of its proposal and head, with this verdict and text (RFC 0001,
+    /// 7.4), signed by a key of the work – the caller's own on a server with accounts.
+    pub record: Option<String>,
+}
+
+/// A record signed by a key of the work.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct NewRecord {
+    /// The record as JSON (kernoid RFC 0013).
+    pub record: String,
+}
+
+/// A key a work knows.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct WorkKeyView {
+    /// Its id, `sha256:…`.
+    pub key: String,
+    /// Whose: a person's handle, or `work` – the server's.
+    pub handle: String,
+    /// The device's name.
+    pub device: String,
+    /// Whether it was revoked.
+    pub revoked: bool,
+}
+
+/// A repository's work: its log, as a device needs it to sign on top of it.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct WorkView {
+    /// The work's id – its genesis event – if the log has one.
+    pub id: Option<String>,
+    /// Its name.
+    pub name: Option<String>,
+    /// The records of `refs/plektaro/log`, each as JSON.
+    pub records: Vec<String>,
+    /// The keys it knows.
+    pub keys: Vec<WorkKeyView>,
 }
 
 fn not_found(text: impl Into<String>) -> ApiError {
@@ -436,6 +487,10 @@ async fn compare_commits(
         mergeable,
         diff: None,
     })
+}
+
+fn git_id(commit: &str) -> String {
+    format!("git:{commit}")
 }
 
 /// The commits a pull request spans: its base and head as they stand while it is open; when merged, the base before
@@ -644,7 +699,25 @@ pub(crate) async fn merge_pull(
         MethodView::Merge => merge::Method::Merge,
         MethodView::Squash => merge::Method::Squash,
     };
-    let merged = git.merge(repo, &pull.base, &base, &head, method, &message, &visitor.identity(), who).await?;
+    if let Some(proposal) = &pull.proposal {
+        // The proposal stands at the head that is merged, so that the reviews of that head count.
+        let work = git.work(repo).await?;
+        let stands = work.verifier().proposal(&proposal.parse().map_err(|_| AppError::Id(proposal.clone()))?);
+        if stands.is_none_or(|p| p.head != git_id(&head)) {
+            let moved = Payload::ProposalHead { proposal: proposal.clone(), head: git_id(&head) };
+            git.server_sign(repo, moved).await?;
+        }
+    }
+    let identity = visitor.identity();
+    let proposal = pull.proposal.as_deref();
+    let merged = git.merge(repo, &pull.base, &base, &head, method, &message, &identity, who, proposal).await?;
+    if let Some(proposal) = proposal {
+        let done = Payload::ProposalClosed { proposal: proposal.to_owned(), merged: Some(git_id(&merged)) };
+        // The merge happened: a work that does not take this from the server changes nothing about it.
+        if let Err(error) = git.server_sign(repo, done).await {
+            eprintln!("plektaro: {owner}/{name}#{number}: proposal_closed not signed: {error}");
+        }
+    }
     let pull = pulls.merged(repo, number, who, &head, &merged).await.map_err(AppError::from)?;
     Ok(Json(pull.into()))
 }
@@ -706,6 +779,116 @@ pub(crate) async fn review(
         return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "one does not approve or reject one's own".into()));
     }
     let head = git.branch(repo, &pull.head).await?.ok_or_else(|| not_found(format!("no branch {}", pull.head)))?;
-    let review = pulls.review(repo, number, who, new.verdict.into(), &new.body, &head).await.map_err(AppError::from)?;
+    let verdict: Verdict = new.verdict.into();
+    let signed = match new.record {
+        None => None,
+        Some(record) => {
+            if pull.state != PullState::Open {
+                return Err(AppError::from(plektaro_service::PullError::State(number, pull.state.as_str())).into());
+            }
+            let Some(proposal) = pull.proposal.clone() else {
+                return Err(ApiError(StatusCode::CONFLICT, "its author has not signed its proposal yet".into()));
+            };
+            let (caller, author) = (visitor.handle().map(str::to_owned), pull.author.clone());
+            let (head, body) = (git_id(&head), new.body.trim().to_owned());
+            let taken = git
+                .add_record(repo, record.into_bytes(), move |_, signer, payload| {
+                    if let Some(handle) = &caller
+                        && handle != signer
+                    {
+                        return Err(format!("signed by {signer}, not by {handle}"));
+                    }
+                    let Payload::Review { proposal: of, head: on, verdict: said, text } = payload else {
+                        return Err("not a review".into());
+                    };
+                    if of.as_deref() != Some(proposal.as_str()) {
+                        return Err("a review of another proposal".into());
+                    }
+                    if *on != head {
+                        return Err(format!("a review of {on}, not of the head {head}"));
+                    }
+                    let said = serde_json::to_value(said).ok().and_then(|v| v.as_str().map(str::to_owned));
+                    if said.as_deref() != Some(verdict.as_str()) || text.as_deref().unwrap_or("").trim() != body {
+                        return Err("its verdict or text is not the review's".into());
+                    }
+                    if verdict != Verdict::Comment && author.as_deref() == Some(signer) {
+                        return Err("one does not approve or reject one's own".into());
+                    }
+                    Ok(())
+                })
+                .await?;
+            Some(Signature { event: taken.id, signer: taken.signer })
+        }
+    };
+    let review =
+        pulls.review(repo, number, who, verdict, &new.body, &head, signed.as_ref()).await.map_err(AppError::from)?;
     Ok((StatusCode::CREATED, Json(review.into())))
+}
+
+/// Links a pull request to its proposal in the work's log: a `proposal` record of its branches and head, signed by
+/// its author with a key of the work.
+#[utoipa::path(post, path = "/api/v1/repos/{owner}/{name}/pulls/{number}/proposal", request_body = NewRecord,
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    responses((status = 200, body = PullView), (status = 401, body = Problem), (status = 404, body = Problem),
+        (status = 409, body = Problem), (status = 422, body = Problem)))]
+pub(crate) async fn propose(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name, number)): Path<(String, String, i64)>,
+    Json(new): Json<NewRecord>,
+) -> Result<Json<PullView>, ApiError> {
+    let visitor = visit(&shared, &method, &headers, &owner, &name).await?;
+    visitor.speaker()?;
+    let (git, pulls, repo) = (visitor.git, visitor.pulls, &visitor.repo);
+    let pull = pulls.get(repo, number).await.map_err(AppError::from)?;
+    if pull.state != PullState::Open {
+        return Err(ApiError(StatusCode::CONFLICT, format!("pull request #{number} is {}", pull.state.as_str())));
+    }
+    if pull.proposal.is_some() {
+        return Err(AppError::from(plektaro_service::PullError::Linked(number)).into());
+    }
+    let head = git.branch(repo, &pull.head).await?.ok_or_else(|| not_found(format!("no branch {}", pull.head)))?;
+    let (author, caller) = (pull.author.clone(), visitor.handle().map(str::to_owned));
+    let (from, into, head) = (format!("refs/heads/{}", pull.head), format!("refs/heads/{}", pull.base), git_id(&head));
+    let taken = git
+        .add_record(repo, new.record.into_bytes(), move |_, signer, payload| {
+            if let Some(handle) = &caller
+                && handle != signer
+            {
+                return Err(format!("signed by {signer}, not by {handle}"));
+            }
+            if author.as_deref().is_some_and(|author| author != signer) {
+                return Err("a pull request's proposal is signed by its author".into());
+            }
+            match payload {
+                Payload::Proposal { from: f, into: i, head: h, .. } if *f == from && *i == into && *h == head => Ok(()),
+                Payload::Proposal { .. } => Err(format!("a proposal of {from} at {head} into {into} is wanted")),
+                _ => Err("not a proposal".into()),
+            }
+        })
+        .await?;
+    let pull = pulls.link(repo, number, &taken.id).await.map_err(AppError::from)?;
+    Ok(Json(pull.into()))
+}
+
+/// A repository's work: the records of its log and the keys it knows – what a device signs on top of.
+#[utoipa::path(get, path = "/api/v1/repos/{owner}/{name}/work",
+    params(("owner" = String, Path), ("name" = String, Path)),
+    responses((status = 200, body = WorkView), (status = 404, body = Problem)))]
+pub(crate) async fn work(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+) -> Result<Json<WorkView>, ApiError> {
+    let (git, repo) = readable(&shared, &method, &headers, &owner, &name).await?;
+    let work = git.work(&repo).await?;
+    let (id, name) = work.work().unzip();
+    let keys = work
+        .keys()
+        .into_iter()
+        .map(|k| WorkKeyView { key: k.key.to_string(), handle: k.handle, device: k.device, revoked: k.revoked })
+        .collect();
+    Ok(Json(WorkView { id, name, records: work.records(), keys }))
 }

@@ -443,6 +443,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repos/{owner}/{name}/pulls/{number}/proposal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Links a pull request to its proposal in the work's log: a `proposal` record of its branches and head, signed by
+         *     its author with a key of the work.
+         */
+        post: operations["propose"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repos/{owner}/{name}/pulls/{number}/reviews": {
         parameters: {
             query?: never;
@@ -489,6 +509,23 @@ export interface paths {
         };
         /** The branches and tags of a repository. */
         get: operations["refs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/work": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A repository's work: the records of its log and the keys it knows – what a device signs on top of. */
+        get: operations["work"];
         put?: never;
         post?: never;
         delete?: never;
@@ -910,6 +947,11 @@ export interface components {
             /** @description What it is about: one line. */
             title: string;
         };
+        /** @description A record signed by a key of the work. */
+        NewRecord: {
+            /** @description The record as JSON (kernoid RFC 0013). */
+            record: string;
+        };
         /** @description A new repository. */
         NewRepo: {
             /** @description What it is called, by the same rule; not ending in `.git`. */
@@ -923,6 +965,11 @@ export interface components {
         NewReview: {
             /** @description What it says; needed unless it approves. */
             body?: string;
+            /**
+             * @description The same review signed: a `review` record of its proposal and head, with this verdict and text (RFC 0001,
+             *     7.4), signed by a key of the work – the caller's own on a server with accounts.
+             */
+            record?: string | null;
             /** @description The verdict. */
             verdict: components["schemas"]["VerdictView"];
         };
@@ -998,6 +1045,8 @@ export interface components {
              * @description Its number in the repository.
              */
             number: number;
+            /** @description Its proposal in the work's log, `sha256:…`, once its author signed one. */
+            proposal?: string | null;
             /** @description Where it stands. */
             state: components["schemas"]["StateView"];
             /** @description What it is about. */
@@ -1054,11 +1103,15 @@ export interface components {
              * @description When, in seconds since 1970.
              */
             created: number;
+            /** @description Its `review` event in the work's log, if it is signed. */
+            event?: string | null;
             /**
              * Format: int64
              * @description Its id.
              */
             id: number;
+            /** @description The person of the work whose key signed it. */
+            signer?: string | null;
             /** @description The verdict. */
             verdict: components["schemas"]["VerdictView"];
         };
@@ -1140,6 +1193,28 @@ export interface components {
          * @enum {string}
          */
         VerdictView: "approve" | "changes" | "comment";
+        /** @description A key a work knows. */
+        WorkKeyView: {
+            /** @description The device's name. */
+            device: string;
+            /** @description Whose: a person's handle, or `work` – the server's. */
+            handle: string;
+            /** @description Its id, `sha256:…`. */
+            key: string;
+            /** @description Whether it was revoked. */
+            revoked: boolean;
+        };
+        /** @description A repository's work: its log, as a device needs it to sign on top of it. */
+        WorkView: {
+            /** @description The work's id – its genesis event – if the log has one. */
+            id?: string | null;
+            /** @description The keys it knows. */
+            keys: components["schemas"]["WorkKeyView"][];
+            /** @description Its name. */
+            name?: string | null;
+            /** @description The records of `refs/plektaro/log`, each as JSON. */
+            records: string[];
+        };
     };
     responses: never;
     parameters: never;
@@ -2701,6 +2776,65 @@ export interface operations {
             };
         };
     };
+    propose: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewRecord"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PullView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     review: {
         parameters: {
             query?: never;
@@ -2814,6 +2948,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RefsView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    work: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkView"];
                 };
             };
             404: {

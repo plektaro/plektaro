@@ -34,7 +34,9 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/plekt
 | GET, PATCH | `/api/v1/repos/{owner}/{name}/pulls/{number}` | one with its commits, reviews and comments; changes title, text or `state` (`closed`, `open`) |
 | GET | `/api/v1/repos/{owner}/{name}/pulls/{number}/diff` | what it changes |
 | POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/comments` | a comment; on a line with `path`, `line`, `side` (`old`, `new`) and `commit` |
-| POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/reviews` | a verdict on its head: `{"verdict": "approve\|changes\|comment", "body"}` |
+| POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/reviews` | a verdict on its head: `{"verdict": "approve\|changes\|comment", "body"}`, signed with `"record"` |
+| POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/proposal` | links it to its proposal: `{"record"}`, a `proposal` signed by its author |
+| GET | `/api/v1/repos/{owner}/{name}/work` | the work: its id, name, the records of `refs/plektaro/log` and the keys it knows |
 | POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/merge` | merges it: `{"method": "merge\|squash"}` |
 | GET, POST | `/api/v1/user` | the caller's account; makes it after the first login: `{"handle": "…"}` |
 | GET, POST | `/api/v1/user/keys` | SSH keys; adds one: `{"title": "…", "key": "ssh-ed25519 …"}` |
@@ -66,12 +68,32 @@ protected branch they may not move refuses it (409, with the rules' reason), and
 `ref_update` signed by the server for them. Its commit is made in the person's name with an address that reaches no
 one, `<handle>@users.plektaro.invalid`.
 
-**The reviews here are not signed.** A work's rules (`protect.reviews`, RFC 0001, 8.2) count only signed `review`
-events of a `proposal`, which the web app cannot write yet: a person's key is on their device. Until then, someone
-who may move a protected branch merges, and the reviews say what the people think.
+**Signed, reviews count for the work's rules.** A work's rules (`protect.reviews`, RFC 0001, 8.2) count only `review`
+events of a `proposal` signed by keys of the work – a review only in the server's database says what a person thinks,
+nothing more. So a pull request can be signed into the work's log:
 
-**OPEN:** signing reviews in the web app (the SDK as WebAssembly) and linking a pull request to its `proposal`;
-pull requests from forks; rebasing, and updating the head from the base; requiring approvals or passing checks per
+1. Its author signs its `proposal` (the branches as `refs/heads/…`, the head as `git:…`) and sends it to
+   `…/proposal`; the pull request is linked to it.
+2. Reviewers sign `review`s of that proposal and the head as it stands, with the verdict and text they send to
+   `…/reviews` as `record`.
+3. A merge of a linked pull request is the merge of its proposal: the server first signs where the proposal stands
+   now (`proposal_head`, as the work's key), merges with the proposal in the `ref_update` it signs for the person who
+   merges, and afterwards signs `proposal_closed`. A review of an earlier head does not count.
+
+The server takes a record only if the work does – it is new, signed by a key the work knows, and the verifier finds no
+problem with it – and if it says what the request says; on a server with accounts it must be signed by the caller's
+own key (422 otherwise). It adds the record to `refs/plektaro/log`. A server whose key is not a key of the work
+(`key_added` with handle `work`) cannot sign the proposal's head and its end: then merges of protected branches go only
+through keys of persons.
+
+The web app signs with a key kept in the browser (the SDK as WebAssembly, `crates/plektaro-wasm`): it makes one on
+request and keeps its seed in the browser's storage for the server – it never leaves the browser. The key becomes a
+key of the work like any device's: the page shows the `plektaro sign` command with its `key_added`, which a member
+signs for a person's first key, or the person from a device the work knows. **OPEN:** a key that cannot be read out
+of the browser (WebCrypto has no ML-DSA; WebAuthn's PRF extension to derive the seed is a candidate), revoking it from
+the web app, and closing a proposal without a merge.
+
+**OPEN:** pull requests from forks; rebasing, and updating the head from the base; requiring approvals or passing checks per
 branch; a pull request that was merged by a push marked as merged; notifications; editing and deleting comments.
 
 **OPEN:** blame, the latest commit of every entry of a folder, archives

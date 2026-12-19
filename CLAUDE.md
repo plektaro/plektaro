@@ -18,7 +18,7 @@ plektaro – where every work comes together: branches, merges and signed approv
 | `crates/plektaro-http` | HTTP/JSON with axum, described in OpenAPI by utoipa; Git's smart HTTP protocol at `/<owner>/<name>.git`; the login with an OpenID provider through `kernoid-auth` (`/auth/…`) and access tokens, its sessions in the server's database; Git LFS's API (`/<owner>/<name>.git/info/lfs/…`); serves the embedded web app |
 | `crates/plektaro-sdk` | **MIT** – plektaro on a device: the events and rule sets of RFC 0001, a device's key, the log as a set of signed records (kernoid RFC 0013), the verifier; synchronising is OPEN. Depends on kernoid by Git revision until kernoid releases RFC 0013 |
 | `crates/plektaro-ffi` | **MIT** – the C ABI of the SDK, for Flutter (`packages/flutter`, later) and other hosts |
-| `crates/plektaro-wasm` | **MIT** – the SDK as WebAssembly, for the TypeScript package (`packages/ts`, later) and demo pages |
+| `crates/plektaro-wasm` | **MIT** – the SDK as WebAssembly: a browser's key and what it signs, for the web app (`web/src/lib/sdk.ts`, built by `pnpm wasm` into `web/src/lib/plektaro.wasm`, not tracked) and later the TypeScript package (`packages/ts`); JSON through its memory, no wasm-bindgen; randomness from the page through getrandom's custom backend; its own lints, as it needs `unsafe` |
 | `crates/plektaro-tui` | the terminal interface (ratatui) – keyboard and mouse |
 | `crates/plektaro` | the command line: `serve` (checks every push against the work's rules through a pre-receive hook, `hook pre-receive`, and with the server's key signs a `ref_update` for every push it accepts, `hook post-receive`; with accounts unless `--open`), `server-key`, `log pull` (merges a remote's log), `account` (for the operator), `ssh keys`/`ssh serve` (sshd's AuthorizedKeysCommand and forced command), `tui`, `openapi`, `verify` (log, ref, deploy – RFC 0001, 12), `key`, `init`, `sign`, `sign-ref` |
 | `web/` | the web app: Vite, Svelte 5, TypeScript; types from `api/openapi.json` (openapi-typescript, openapi-fetch); routes by the address (`src/lib/router.svelte.ts`: `/<owner>`, `/<owner>/<name>/src/<path>?ref=…`, `…/commits`, `…/commit/<id>`, `…/pulls`, `…/pull/<n>`, `…/compare?base=…&head=…`, `…/settings`), pages in `src/pages/` |
@@ -59,5 +59,5 @@ plektaro – where every work comes together: branches, merges and signed approv
 
 ```sh
 cargo fmt --check && cargo clippy --all-targets && cargo test && cargo deny check
-(cd web && pnpm check && pnpm build)
+(cd web && pnpm wasm && pnpm check && pnpm build)
 ```

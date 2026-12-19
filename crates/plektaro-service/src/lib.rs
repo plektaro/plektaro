@@ -18,12 +18,12 @@ pub use plektaro_sdk::{
     events::Payload,
     log::Device,
     rules::RuleSet,
-    verify::{Answer, Outcome},
+    verify::{Answer, KnownKey, Outcome, Proposal, Verifier},
 };
-pub use pulls::{Comment, Place, Pull, PullError, PullState, Pulls, Review, Side, TEXT_MAX, Verdict};
+pub use pulls::{Comment, Place, Pull, PullError, PullState, Pulls, Review, Side, Signature, TEXT_MAX, Verdict};
 pub use ssh::{SshRequest, authorized_key, ssh_command};
 pub use work::{
-    LocalWork, RefChange, ServerPush, default_key_file, load_device, merge_remote_log, new_device, post_receive,
+    LocalWork, RefChange, ServerPush, Taken, default_key_file, load_device, merge_remote_log, new_device, post_receive,
     pre_receive, server_key_file,
 };
 
@@ -62,6 +62,12 @@ pub enum AppError {
     /// A pull request.
     #[error(transparent)]
     Pull(#[from] PullError),
+    /// The repository has no work: no log with a genesis.
+    #[error("this repository has no work (refs/plektaro/log)")]
+    NoWork,
+    /// The work does not take a signed record.
+    #[error("the work does not take it: {0}")]
+    Record(String),
     /// A work's log could not be read or written.
     #[error("{0}")]
     Work(String),
@@ -141,6 +147,13 @@ impl Workspace {
     pub fn git(&self) -> Result<Git, AppError> {
         self.git.clone().ok_or(AppError::NoRepositories)
     }
+}
+
+/// Runs work on files and `git` that blocks, beside the server's tasks.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    tokio::task::spawn_blocking(work).await.map_err(|e| AppError::Work(format!("a task failed: {e}")))?
 }
 
 /// The repositories of a workspace: making and listing them, and serving Git's protocol.
@@ -231,6 +244,33 @@ impl Git {
         Ok(self.repositories.branch(repo, name).await?)
     }
 
+    /// The log of a repository's work as it is now, replayed against its rules.
+    pub async fn work(&self, repo: &Repo) -> Result<LocalWork, AppError> {
+        let path = self.repositories.find(repo)?;
+        blocking(move || LocalWork::open(path)).await
+    }
+
+    /// Adds a record signed elsewhere – a person's device, such as a browser's key – to a repository's log, if the
+    /// work takes it and `check` agrees ([`work::add_record`]).
+    pub async fn add_record(
+        &self,
+        repo: &Repo,
+        record: Vec<u8>,
+        check: impl Fn(&Verifier, &str, &Payload) -> Result<(), String> + Send + 'static,
+    ) -> Result<Taken, AppError> {
+        let path = self.repositories.find(repo)?;
+        blocking(move || work::add_record(&path, &record, check)).await
+    }
+
+    /// Signs an event with the server's key into a repository's log, if the work takes it from the server. Its id.
+    pub async fn server_sign(&self, repo: &Repo, payload: Payload) -> Result<String, AppError> {
+        let path = self.repositories.find(repo)?;
+        let Some(key) = self.repositories.server_key().map(Path::to_owned) else {
+            return Err(AppError::Record("this server has no key".into()));
+        };
+        blocking(move || work::server_sign(&path, &mut load_device(&key)?, &payload)).await
+    }
+
     /// The best common ancestor of two commits.
     pub async fn merge_base(&self, repo: &Repo, a: &str, b: &str) -> Result<Option<String>, AppError> {
         Ok(self.repositories.merge_base(repo, a, b).await?)
@@ -247,7 +287,7 @@ impl Git {
     }
 
     /// Brings `head` into the branch `branch` (at `base`) and moves it by a push that the work's rules check as one
-    /// of `pusher`. The branch's new commit.
+    /// of `pusher` – with `proposal`, as the merge of that proposal of the log. The branch's new commit.
     #[allow(clippy::too_many_arguments, reason = "each is one part of the merge")]
     pub async fn merge(
         &self,
@@ -259,8 +299,9 @@ impl Git {
         message: &str,
         who: &merge::Identity,
         pusher: Option<&str>,
+        proposal: Option<&str>,
     ) -> Result<String, AppError> {
-        Ok(self.repositories.merge(repo, branch, base, head, method, message, who, pusher).await?)
+        Ok(self.repositories.merge(repo, branch, base, head, method, message, who, pusher, proposal).await?)
     }
 
     /// What changed from one commit to another (from nothing, if `from` is none).

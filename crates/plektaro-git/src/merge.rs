@@ -120,7 +120,8 @@ impl Repositories {
 
     /// Brings `head` into the branch `branch`, which stands at `base`, as `method` says, with `message`, made by
     /// `who` – and moves the branch by a push of the server into the repository, which the work's rules check as
-    /// any push of `pusher`. The new commit of the branch.
+    /// any push of `pusher`; with `proposal` (an event id of the log), as the merge of that proposal. The new commit
+    /// of the branch.
     #[allow(clippy::too_many_arguments, reason = "each is one part of the merge")]
     pub async fn merge(
         &self,
@@ -132,8 +133,12 @@ impl Repositories {
         message: &str,
         who: &Identity,
         pusher: Option<&str>,
+        proposal: Option<&str>,
     ) -> Result<String, GitError> {
         let path = self.find(repo)?;
+        if proposal.is_some_and(|p| !is_event_id(p)) {
+            return Err(GitError::Invalid("not an event id"));
+        }
         let (base, head) = (object(base)?, object(head)?);
         let tree = match self.mergeable(repo, base, head).await? {
             Mergeable::Clean(tree) => tree,
@@ -171,7 +176,10 @@ impl Repositories {
         let target = format!("refs/heads/{branch}");
         let env = self.hook_env(pusher)?;
         let mut push = git(&path);
-        push.env_remove("PLEKTARO_SERVER_KEY").env_remove("PLEKTARO_PUSHER");
+        push.env_remove("PLEKTARO_SERVER_KEY").env_remove("PLEKTARO_PUSHER").env_remove("PLEKTARO_PROPOSAL");
+        if let Some(proposal) = proposal {
+            push.env("PLEKTARO_PROPOSAL", proposal);
+        }
         if let Some(key) = &env.server_key {
             push.env("PLEKTARO_SERVER_KEY", key);
         }
@@ -202,6 +210,12 @@ impl Repositories {
         }
         Ok(new)
     }
+}
+
+/// An event id of a work's log: `sha256:` and 64 lowercase hexadecimal digits.
+fn is_event_id(text: &str) -> bool {
+    text.strip_prefix("sha256:")
+        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 #[cfg(test)]
@@ -277,7 +291,9 @@ mod tests {
         let ada = Identity { name: "ada".into(), email: "ada@users.plektaro.invalid".into() };
         let merge = |branch: &'static str, base: String, head: String, method, pusher: &'static str| {
             let (repositories, repo, ada) = (repositories.clone(), repo.clone(), ada.clone());
-            async move { repositories.merge(&repo, branch, &base, &head, method, "Merge it", &ada, Some(pusher)).await }
+            async move {
+                repositories.merge(&repo, branch, &base, &head, method, "Merge it", &ada, Some(pusher), None).await
+            }
         };
         // Lin's merge is refused by the hook, and main stays.
         let refused = merge("main", main.clone(), feature.clone(), Method::Merge, "lin").await;

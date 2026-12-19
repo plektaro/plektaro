@@ -10,6 +10,7 @@
   },
   "scripts": {
     "api": "openapi-typescript ../api/openapi.json -o src/lib/api-types.ts",
+    "wasm": "sh scripts/wasm.sh",
     "dev": "vite",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "build": "vite build"

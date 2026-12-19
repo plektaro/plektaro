@@ -417,3 +417,17 @@ a.button {
   margin: var(--spacing-xs) 0;
   white-space: pre-wrap;
 }
+
+/* A command to copy: wraps anywhere, as a key is one long word. */
+.command {
+  margin: 0;
+  padding: var(--spacing-s);
+  border-radius: var(--radius-m);
+  background: var(--background);
+  font-family: var(--font-mono);
+  font-size: var(--size-s);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 12em;
+  overflow: auto;
+}

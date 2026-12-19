@@ -9,7 +9,7 @@ This file adds how to work on this one.
 Rust from `rust-toolchain.toml`, Node 26 and pnpm (the version in `web/package.json`).
 
 ```sh
-(cd web && pnpm install && pnpm build)
+(cd web && pnpm install && pnpm wasm && pnpm build)   # pnpm wasm: the SDK as WebAssembly, the web app signs with it
 cargo fmt --check && cargo clippy --all-targets && cargo test
 cargo run -q -- openapi > api/openapi.json && (cd web && pnpm api)   # after changing the API
 (cd web && pnpm check)

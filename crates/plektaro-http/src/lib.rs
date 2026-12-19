@@ -87,6 +87,8 @@ use access::PermissionView;
         pulls::merge_pull,
         pulls::comment,
         pulls::review,
+        pulls::propose,
+        pulls::work,
         server,
         health,
         ready,
@@ -186,13 +188,16 @@ impl From<AppError> for ApiError {
     fn from(error: AppError) -> Self {
         use plektaro_service::GitError;
         let status = match &error {
-            AppError::Invalid(_) | AppError::Name(_) | AppError::Id(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            AppError::Invalid(_) | AppError::Name(_) | AppError::Id(_) | AppError::Record(_) => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            AppError::NoWork => StatusCode::CONFLICT,
             AppError::Store(_) | AppError::Git(GitError::NotFound(..)) => StatusCode::NOT_FOUND,
             AppError::Git(GitError::Exists(..)) => StatusCode::CONFLICT,
             AppError::Git(GitError::Invalid(_)) => StatusCode::BAD_REQUEST,
             AppError::Git(GitError::Refused(_)) => StatusCode::CONFLICT,
             AppError::Pull(PullError::NotFound(_)) => StatusCode::NOT_FOUND,
-            AppError::Pull(PullError::Exists(_) | PullError::State(..)) => StatusCode::CONFLICT,
+            AppError::Pull(PullError::Exists(_) | PullError::State(..) | PullError::Linked(_)) => StatusCode::CONFLICT,
             AppError::Pull(PullError::Invalid(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             AppError::NoRepositories => StatusCode::SERVICE_UNAVAILABLE,
             AppError::Account(
@@ -882,8 +887,9 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
 #[allow_missing = true]
 struct WebApp;
 
-/// What the web app may load: itself only – no script, style, font or connection elsewhere, no frames.
-const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
+/// What the web app may load: itself only – no script, style, font or connection elsewhere, no frames; its own
+/// WebAssembly (the SDK, which signs in the browser) may be compiled.
+const POLICY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; \
 font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 
 /// The page shown where the web app is not built into the binary.
@@ -971,6 +977,8 @@ pub fn router_full(
         .route("/repos/{owner}/{name}/pulls/{number}/merge", post(pulls::merge_pull))
         .route("/repos/{owner}/{name}/pulls/{number}/comments", post(pulls::comment))
         .route("/repos/{owner}/{name}/pulls/{number}/reviews", post(pulls::review))
+        .route("/repos/{owner}/{name}/pulls/{number}/proposal", post(pulls::propose))
+        .route("/repos/{owner}/{name}/work", get(pulls::work))
         .route("/user/orgs", get(access::user_orgs))
         .route("/orgs", post(access::create_org))
         .route("/orgs/{org}", get(access::org))

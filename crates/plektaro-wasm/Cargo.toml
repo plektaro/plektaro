@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: MIT
 [package]
 name = "plektaro-wasm"
-description = "plektaro-sdk for the web: WebAssembly bindings for the TypeScript SDK and demo pages"
+description = "plektaro-sdk for the web: WebAssembly for the web app, the TypeScript SDK and demo pages"
 license = "MIT"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-# Not on crates.io: the TypeScript package (packages/ts, later) ships it built.
+# Not on crates.io: the web app embeds it, and the TypeScript package (packages/ts, later) ships it built.
 publish = false
 
 [lib]
@@ -15,7 +15,19 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 plektaro-sdk.workspace = true
-# wasm-bindgen comes with the first function, at an exact version at least 14 days old (scripts/check-age.py).
+serde.workspace = true
+serde_json.workspace = true
 
-[lints]
-workspace = true
+# Randomness comes from the page (crypto.getRandomValues) through getrandom's custom backend: built with
+# `--cfg getrandom_backend="custom"` (web/scripts/wasm.sh), without wasm-bindgen and its generated glue.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom.workspace = true
+
+# The workspace's lints, but `unsafe_code` denied instead of forbidden: a WebAssembly ABI needs it, here only, every
+# use checked and commented.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
