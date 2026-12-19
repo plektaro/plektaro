@@ -106,7 +106,7 @@ the work. As the server's log moves ahead of yours, merge it before you push you
 plk log pull        # fetches the server's log and merges it: forward, or as a union of both
 ```
 
-With every push the server also signs a **head** of the log: what it held, now (kernoid RFC 0013, 4). A copy that
+With every push the server also signs a **head** of the log: what it held, now (kernoid KPR-0013, 4). A copy that
 lacks what one of its heads names is incomplete, and `plk verify log` says so. `plk log pull` refuses a remote log that
 is older than a head you already hold, because then events were withheld or the log was set back.
 

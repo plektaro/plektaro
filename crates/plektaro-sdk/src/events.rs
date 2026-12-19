@@ -195,7 +195,7 @@ pub enum Payload {
         /// The result.
         result: Outcome,
     },
-    /// What the signer has of the log, now (kernoid RFC 0013, 4): a checkpoint of the log as it was before this
+    /// What the signer has of the log, now (kernoid KPR-0013, 4): a checkpoint of the log as it was before this
     /// event – a server writes one with every push. A copy that lacks what a head names is not complete, and a device
     /// that holds a head finds out when it is shown an older copy.
     #[serde(rename = "kernoid_head")]

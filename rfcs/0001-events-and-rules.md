@@ -4,7 +4,7 @@
 - **Status:** draft, 2026-12-19. The direction was decided by the maintainer on 2026-12-19: plektaro's own format, not
   gittuf's; events in a Git ref and in a kernoid space; hybrid post-quantum signatures from the first day; this
   specification in `rfcs/`. Everything else is a proposal. Nothing is implemented yet. Signed events, checkpoints and
-  heads are taken from kernoid, which is generalised for them – kernoid RFC 0013 (accepted 2026-12-19, not implemented yet).
+  heads are taken from kernoid, which is generalised for them – kernoid KPR-0013 (accepted 2026-12-19, not implemented yet).
 - **Scope:** how a work keeps its agreements – who may change what, who reviewed and who approved – as signed events
   inside the work: their encoding, signatures, storage, the rules, approvals for deployments, and how anyone checks
   them after a `git clone`.
@@ -57,7 +57,7 @@ keeps issues and patches as events in a branch. plektaro takes ideas from both a
 
 ## 4. Encoding
 
-An event is a **kernoid-log event** (kernoid RFC 0010, crate `kernoid-log`): a JSON object with the frame
+An event is a **kernoid-log event** (kernoid KPR-0010, crate `kernoid-log`): a JSON object with the frame
 
 | Member | Content |
 |---|---|
@@ -79,7 +79,7 @@ A device's events form a chain through `seq` and `prev`. Two different events wi
 
 ### 5.1 The signed record
 
-What is stored and exchanged is a **signed record** – a *signed event* of kernoid (kernoid RFC 0013, 2), a canonical
+What is stored and exchanged is a **signed record** – a *signed event* of kernoid (kernoid KPR-0013, 2), a canonical
 JSON object:
 
 ```json
@@ -95,7 +95,7 @@ it is stored.
 
 ### 5.2 Hybrid signatures
 
-The construction is `kernoid_crypt::pq` (kernoid RFC 0010, 6): **Ed25519 and ML-DSA-65** (FIPS 204, deterministic)
+The construction is `kernoid_crypt::pq` (kernoid KPR-0010, 6): **Ed25519 and ML-DSA-65** (FIPS 204, deterministic)
 over the same message, which is prefixed with `"plektaro/crypt hybrid signature v1\0"`; ML-DSA gets the domain label
 `plektaro/crypt` as context. The same key of a device signs its events and, in a space, its stream records and
 requests to the relay – one key per device. A signature holds only when **both** halves hold. Public key 1984 bytes (Ed25519 first,
@@ -104,14 +104,14 @@ recovery code gives back the key.
 
 Why both: Ed25519 is small, fast and reviewed for years; ML-DSA protects signatures that must hold for decades
 against quantum computers. A work's log is such a record. **OPEN:** a review of `kernoid_crypt::pq` by someone besides
-its author (kernoid RFC 0010, 6) – before a work depends on it.
+its author (kernoid KPR-0010, 6) – before a work depends on it.
 
 ### 5.3 Devices and persons
 
 Each **device** has its own key; a key belongs to exactly one device, and a device to exactly one person or to the
 work itself (a server, a runner). Persons are named by a **handle** (1–64 characters of `a-z`, `0-9`, `-`), unique in
 the work. Keys come and go by events (section 7.1); the verifier knows at each point of the log which keys were valid.
-An event's `time.device` is the 64 hex digits of its signer's key id (kernoid RFC 0013, 2): a device's chain is the
+An event's `time.device` is the 64 hex digits of its signer's key id (kernoid KPR-0013, 2): a device's chain is the
 chain of its key, and a new key starts a new chain. The `device` of `key_added` is only a name to show.
 
 SSH or OpenPGP keys are not accepted as signers of events. A person may **link** an existing key (`key_link`, section
@@ -139,8 +139,8 @@ remote can carry it – which is what local-first needs.
 ### 6.2 In a kernoid space
 
 For the relay and for end-to-end encryption, the same records are events of a kernoid space of the domain `plektaro`
-(kernoid RFCs 0010 and 0012: streams, the roster, the relay sees nothing). A signed record is the payload of a
-stream's `event` record as it is (kernoid RFC 0013, 2); a device takes it only if its signer is the record's author.
+(kernoid KPRs 0010 and 0012: streams, the roster, the relay sees nothing). A signed record is the payload of a
+stream's `event` record as it is (kernoid KPR-0013, 2); a device takes it only if its signer is the record's author.
 A device that has both writes what is missing in one into the other. **OPEN:** the streams of a work (one, or one
 per kind); how persons of the work map to persons of the space; which events a server that is a node of the space
 reads.
@@ -148,7 +148,7 @@ reads.
 ### 6.3 Sizes
 
 A record is about 5 KB (most of it the signature). A work with 100,000 events keeps about 500 MB of them – packed by
-Git, less. **Checkpoints** (kernoid RFC 0013, 3) keep that manageable: a signed Merkle root over every event up to a
+Git, less. **Checkpoints** (kernoid KPR-0013, 3) keep that manageable: a signed Merkle root over every event up to a
 point, so that a new copy need not check every old signature. A checkpoint counts if signed by a key of the work (a
 server) or by `members`' threshold – **OPEN:** which, and in which mode.
 
@@ -311,7 +311,7 @@ use `*` (within one segment) and `**` (any number of segments).
   verifier reports both; a server only ever writes one.
 - Clocks can lie. A device's clock is trusted only within its own chain; `valid_for` and `expires` are checked against
   the verifier's clock and, on a server, against the server's. **Freshness** – that a copy of the log is not
-  withheld or old – rests on **signed heads** (kernoid RFC 0013, 4): a server writes one with every push, devices
+  withheld or old – rests on **signed heads** (kernoid KPR-0013, 4): a server writes one with every push, devices
   with every sync; a verifier that holds a newer head than the copy it is shown reports what is missing. Without
   any newer head, a withheld copy is not detectable (gittuf has no answer to this either).
   A head is an event of the log of kind `kernoid_head` with kernoid's members (`count`, `root`, `heads`), signed by a
@@ -362,7 +362,7 @@ policy: not planned.
 ## 14. Open
 
 - A review of the hybrid signatures (5.2) before a work depends on them.
-- kernoid RFC 0013 (signed events, checkpoints, heads): accepted, to be built in kernoid first.
+- kernoid KPR-0013 (signed events, checkpoints, heads): accepted, to be built in kernoid first.
 - How a newcomer learns the work id (7.2); who signs checkpoints (6.3); how old a head may be (10).
 - The details of the kernoid space mapping (6.2); the federation RFC (11); delivery of secrets (9).
 - Resolution of a device fork (10); recovery of a person who lost every key.

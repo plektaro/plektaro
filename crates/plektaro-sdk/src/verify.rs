@@ -186,7 +186,7 @@ pub struct Verifier {
     heads: Vec<SignedHead>,
 }
 
-/// A head of the log (kernoid RFC 0013, 4): what a device – a server, with every push – had of it.
+/// A head of the log (kernoid KPR-0013, 4): what a device – a server, with every push – had of it.
 #[derive(Debug, Clone)]
 pub struct SignedHead {
     /// The `kernoid_head` event.

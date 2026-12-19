@@ -362,7 +362,7 @@ pub struct NewReview {
 /// A record signed by a key of the work.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct NewRecord {
-    /// The record as JSON (kernoid RFC 0013).
+    /// The record as JSON (kernoid KPR-0013).
     pub record: String,
 }
 
