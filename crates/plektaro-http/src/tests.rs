@@ -118,6 +118,40 @@ async fn repositories_are_pushed_and_cloned_over_http() {
 
     let (_, body) = call(&router, "GET", "/api/v1/repos", None).await;
     assert_eq!(body, r#"[{"owner":"ada","name":"notes","path":"/ada/notes.git","private":false}]"#);
+
+    // What was pushed is read through the API.
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    let refs = json(&call(&router, "GET", "/api/v1/repos/ada/notes/refs", None).await.1);
+    assert_eq!(refs["default"], "main");
+    let head = refs["branches"][0]["commit"].as_str().unwrap().to_owned();
+    let root = json(&call(&router, "GET", "/api/v1/repos/ada/notes/contents", None).await.1);
+    assert_eq!((root["type"].as_str(), root["commit"].as_str()), (Some("tree"), Some(head.as_str())));
+    assert_eq!(root["entries"][0]["name"], "README.md");
+    let file = json(&call(&router, "GET", "/api/v1/repos/ada/notes/contents?ref=main&path=README.md", None).await.1);
+    assert_eq!((file["type"].as_str(), file["text"].as_str()), (Some("file"), Some("hello again\n")));
+    let (status, raw) = call(&router, "GET", "/api/v1/repos/ada/notes/raw?path=README.md", None).await;
+    assert_eq!((status, raw.as_str()), (StatusCode::OK, "hello again\n"));
+    for missing in ["contents?path=nothing", "contents?ref=HEAD~1", "raw?path=", "commits?ref=nope"] {
+        let (status, _) = call(&router, "GET", &format!("/api/v1/repos/ada/notes/{missing}"), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+    }
+    let (status, _) = call(&router, "GET", "/api/v1/repos/ada/notes/contents?path=../x", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&router, "GET", "/api/v1/repos/ada/none/refs", None).await.0, StatusCode::NOT_FOUND);
+    let commits = json(&call(&router, "GET", "/api/v1/repos/ada/notes/commits?limit=1", None).await.1);
+    assert_eq!(commits.as_array().unwrap().len(), 1);
+    assert_eq!((commits[0]["id"].as_str(), commits[0]["summary"].as_str()), (Some(head.as_str()), Some("Second")));
+    let first = commits[0]["parents"][0].as_str().unwrap().to_owned();
+    let shown = json(&call(&router, "GET", &format!("/api/v1/repos/ada/notes/commits/{head}"), None).await.1);
+    assert_eq!(shown["commit"]["author"]["email"], "test@example.org");
+    let file = &shown["diff"]["files"][0];
+    assert_eq!((file["change"].as_str(), file["new_path"].as_str()), (Some("modified"), Some("README.md")));
+    let lines: Vec<_> = file["hunks"][0]["lines"].as_array().unwrap().iter().map(|l| l["kind"].clone()).collect();
+    assert_eq!(lines, [json(r#""deleted""#), json(r#""added""#)]);
+    let shown = json(&call(&router, "GET", &format!("/api/v1/repos/ada/notes/commits/{first}"), None).await.1);
+    assert_eq!(shown["diff"]["files"][0]["change"], "added");
+    let (status, _) = call(&router, "GET", "/api/v1/repos/ada/notes/commits/main", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "only full ids");
 }
 
 /// A request with headers, and what came back.
@@ -338,6 +372,10 @@ async fn organisations_teams_and_private_repositories() {
     .unwrap();
     let text = |output: std::process::Output| String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(text(clone("sam", "sam-1").await).contains("not found"));
+    // Reading it through the API is reading it too.
+    assert_eq!(status(as_("lin", "GET", "/api/v1/repos/falk/site/commits", None)).await, StatusCode::OK);
+    assert_eq!(status(as_("sam", "GET", "/api/v1/repos/falk/site/commits", None)).await, StatusCode::NOT_FOUND);
+    assert_eq!(status(as_("", "GET", "/api/v1/repos/falk/site/refs", None)).await, StatusCode::NOT_FOUND);
     assert!(text(clone("", "anonymous-1").await).contains("terminal prompts disabled"));
 
     // A collaborator reads; then the repository is public.

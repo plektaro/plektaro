@@ -1411,6 +1411,351 @@
         }
       }
     },
+    "/api/v1/repos/{owner}/{name}/commits": {
+      "get": {
+        "tags": [
+          "browse"
+        ],
+        "summary": "A page of the history, newest first.",
+        "operationId": "commits",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "description": "A branch, a tag or a full commit id; the default branch if not given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "Only commits that changed this path.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "description": "How many of the newest to leave out.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many, at most 100 (the default 30).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CommitView"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/commits/{id}": {
+      "get": {
+        "tags": [
+          "browse"
+        ],
+        "summary": "A commit and what it changed – against the first commit it follows, or against nothing for a first commit.",
+        "operationId": "commit",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "the full id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitDiffView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/contents": {
+      "get": {
+        "tags": [
+          "browse"
+        ],
+        "summary": "A folder or a file at a commit.",
+        "operationId": "contents",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "description": "A branch, a tag or a full commit id; the default branch if not given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "A path in it; the root if not given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContentView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/raw": {
+      "get": {
+        "tags": [
+          "browse"
+        ],
+        "summary": "A file at a commit as it is, to download. It is never shown as a page of this server: whatever it holds, it comes\nas `application/octet-stream` in a sandbox.",
+        "operationId": "raw",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ref",
+            "in": "query",
+            "description": "A branch, a tag or a full commit id; the default branch if not given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "description": "A path in it; the root if not given.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file.",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/refs": {
+      "get": {
+        "tags": [
+          "browse"
+        ],
+        "summary": "The branches and tags of a repository.",
+        "operationId": "refs",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefsView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/server": {
       "get": {
         "tags": [],
@@ -1800,6 +2145,18 @@
   },
   "components": {
     "schemas": {
+      "ChangeView": {
+        "type": "string",
+        "description": "How a file changed.",
+        "enum": [
+          "added",
+          "deleted",
+          "modified",
+          "renamed",
+          "copied",
+          "type_changed"
+        ]
+      },
       "CollaboratorView": {
         "type": "object",
         "description": "Someone given a permission on a repository.",
@@ -1816,6 +2173,267 @@
           }
         }
       },
+      "CommitDiffView": {
+        "type": "object",
+        "description": "A commit and what it changed against the first commit it follows.",
+        "required": [
+          "commit",
+          "diff"
+        ],
+        "properties": {
+          "commit": {
+            "$ref": "#/components/schemas/CommitView",
+            "description": "The commit."
+          },
+          "diff": {
+            "$ref": "#/components/schemas/DiffView",
+            "description": "What it changed."
+          }
+        }
+      },
+      "CommitView": {
+        "type": "object",
+        "description": "A commit.",
+        "required": [
+          "id",
+          "parents",
+          "author",
+          "committer",
+          "summary",
+          "body"
+        ],
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/SignatureView",
+            "description": "Who wrote it."
+          },
+          "body": {
+            "type": "string",
+            "description": "The rest of its message."
+          },
+          "committer": {
+            "$ref": "#/components/schemas/SignatureView",
+            "description": "Who committed it."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id."
+          },
+          "parents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The commits it follows."
+          },
+          "summary": {
+            "type": "string",
+            "description": "The first line of its message."
+          }
+        }
+      },
+      "ContentView": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A folder.",
+            "required": [
+              "commit",
+              "path",
+              "entries",
+              "type"
+            ],
+            "properties": {
+              "commit": {
+                "type": "string",
+                "description": "The commit."
+              },
+              "entries": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/EntryView"
+                },
+                "description": "Its entries: folders first, then by name."
+              },
+              "path": {
+                "type": "string",
+                "description": "The folder's path, `\"\"` for the root."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "tree"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A file.",
+            "required": [
+              "commit",
+              "path",
+              "id",
+              "size",
+              "binary",
+              "type"
+            ],
+            "properties": {
+              "binary": {
+                "type": "boolean",
+                "description": "Whether it is binary; neither this nor `text`: too large to show."
+              },
+              "commit": {
+                "type": "string",
+                "description": "The commit."
+              },
+              "id": {
+                "type": "string",
+                "description": "Its object."
+              },
+              "lfs": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/LfsPointer",
+                    "description": "The file it stands for, if it is a pointer of Git LFS."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "path": {
+                "type": "string",
+                "description": "The file's path."
+              },
+              "size": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Its size in bytes.",
+                "minimum": 0
+              },
+              "text": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Its text, if it is text (UTF-8, no NUL) and small enough to show."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "file"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What is at a path of a commit."
+      },
+      "DiffView": {
+        "type": "object",
+        "description": "What changed.",
+        "required": [
+          "files",
+          "truncated"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileDiffView"
+            },
+            "description": "Every file."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether it was too large to show whole and ends early."
+          }
+        }
+      },
+      "EntryKind": {
+        "type": "string",
+        "description": "What an entry of a folder is.",
+        "enum": [
+          "tree",
+          "file",
+          "executable",
+          "link",
+          "submodule"
+        ]
+      },
+      "EntryView": {
+        "type": "object",
+        "description": "An entry of a folder.",
+        "required": [
+          "name",
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Its object."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/EntryKind",
+            "description": "What it is."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Its size in bytes, for files and links.",
+            "minimum": 0
+          }
+        }
+      },
+      "FileDiffView": {
+        "type": "object",
+        "description": "A file that changed.",
+        "required": [
+          "change",
+          "binary",
+          "hunks"
+        ],
+        "properties": {
+          "binary": {
+            "type": "boolean",
+            "description": "Whether it is binary (then without hunks)."
+          },
+          "change": {
+            "$ref": "#/components/schemas/ChangeView",
+            "description": "How."
+          },
+          "hunks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HunkView"
+            },
+            "description": "What changed."
+          },
+          "new_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its path after."
+          },
+          "old_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its path before."
+          }
+        }
+      },
       "Grant": {
         "type": "object",
         "description": "A permission to give.",
@@ -1825,6 +2443,27 @@
         "properties": {
           "permission": {
             "$ref": "#/components/schemas/PermissionView"
+          }
+        }
+      },
+      "HunkView": {
+        "type": "object",
+        "description": "A part of a file that changed.",
+        "required": [
+          "header",
+          "lines"
+        ],
+        "properties": {
+          "header": {
+            "type": "string",
+            "description": "`@@ -1,3 +1,4 @@` and its context."
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LineView"
+            },
+            "description": "Its lines."
           }
         }
       },
@@ -1880,6 +2519,71 @@
           },
           "title": {
             "type": "string"
+          }
+        }
+      },
+      "LfsPointer": {
+        "type": "object",
+        "description": "A file kept with Git LFS: in the repository is only a pointer to it.",
+        "required": [
+          "oid",
+          "size"
+        ],
+        "properties": {
+          "oid": {
+            "type": "string",
+            "description": "Its SHA-256."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its size in bytes.",
+            "minimum": 0
+          }
+        }
+      },
+      "LineKindView": {
+        "type": "string",
+        "description": "What a line of a hunk is.",
+        "enum": [
+          "context",
+          "added",
+          "deleted"
+        ]
+      },
+      "LineView": {
+        "type": "object",
+        "description": "A line of a hunk.",
+        "required": [
+          "kind",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/LineKindView",
+            "description": "What it is."
+          },
+          "new": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Its number in the new file.",
+            "minimum": 0
+          },
+          "old": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Its number in the old file.",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string",
+            "description": "The line."
           }
         }
       },
@@ -2062,6 +2766,55 @@
           }
         }
       },
+      "RefView": {
+        "type": "object",
+        "description": "A branch or a tag.",
+        "required": [
+          "name",
+          "commit"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string",
+            "description": "The commit it points at."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its short name."
+          }
+        }
+      },
+      "RefsView": {
+        "type": "object",
+        "description": "The branches and tags of a repository.",
+        "required": [
+          "branches",
+          "tags"
+        ],
+        "properties": {
+          "branches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefView"
+            },
+            "description": "Every branch."
+          },
+          "default": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The branch a clone checks out, if the repository has any."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefView"
+            },
+            "description": "Every tag."
+          }
+        }
+      },
       "RepoChange": {
         "type": "object",
         "description": "A change of a repository's settings.",
@@ -2146,6 +2899,30 @@
               "null"
             ],
             "description": "Where the browser logs in (`/auth/login?next=<path>`), if the server has an OpenID provider."
+          }
+        }
+      },
+      "SignatureView": {
+        "type": "object",
+        "description": "Someone named by a commit.",
+        "required": [
+          "name",
+          "email",
+          "time"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "The address."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name."
+          },
+          "time": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When, in seconds since 1970 (UTC)."
           }
         }
       },

@@ -9,6 +9,7 @@
 //!
 //! Nothing here checks who asks: that is the job of the caller.
 
+pub mod browse;
 pub mod log;
 
 use std::{

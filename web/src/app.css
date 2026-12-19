@@ -5,6 +5,7 @@
 :root {
   font-family: var(--font-ui);
   font-size: var(--size-m);
+  line-height: 1.5;
 }
 
 body {
@@ -14,38 +15,309 @@ body {
 }
 
 main {
-  max-width: 40rem;
-  margin: var(--spacing-xxl) auto;
+  max-width: 72rem;
+  margin: var(--spacing-xl) auto var(--spacing-xxl);
   padding: 0 var(--spacing-l);
 }
 
-a,
-button {
+h1 {
+  font-size: var(--size-xl);
+  font-weight: 500;
+  margin: 0 0 var(--spacing-m);
+}
+
+h2 {
+  font-size: var(--size-l);
+  font-weight: 500;
+  margin: var(--spacing-xl) 0 var(--spacing-s);
+}
+
+a {
   color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
 }
 
 input,
+select,
 button {
   font: inherit;
   padding: var(--spacing-xs) var(--spacing-s);
-  border-radius: var(--radius-s);
+  border-radius: var(--radius-m);
   border: 1px solid var(--border);
-  background: transparent;
+  background: var(--background);
   color: inherit;
 }
 
-ul {
-  padding: 0;
-  list-style: none;
+button {
+  color: var(--accent);
+  cursor: pointer;
 }
 
-li {
-  display: flex;
-  justify-content: space-between;
-  padding: var(--spacing-xs) 0;
-  border-bottom: 1px solid var(--border);
+button:hover {
+  background: var(--panel);
+}
+
+pre {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--size-s);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--size-s);
+}
+
+.muted {
+  color: var(--text-muted);
 }
 
 .error {
   color: var(--danger);
+}
+
+.added {
+  color: var(--success);
+}
+
+.deleted {
+  color: var(--danger);
+}
+
+.grow {
+  flex: 1;
+}
+
+.right {
+  text-align: right;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-s);
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  padding: var(--spacing-m);
+  margin: var(--spacing-m) 0;
+}
+
+.panel h2 {
+  margin-top: 0;
+}
+
+.badge {
+  font-size: var(--size-s);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  padding: 0 var(--spacing-xs);
+}
+
+/* The bar at the top. */
+.bar {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-m);
+  padding: var(--spacing-s) var(--spacing-l);
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-s);
+  color: var(--text);
+  font-size: var(--size-l);
+}
+
+/* Lists of repositories, members, commits. */
+.list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+}
+
+.list li {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-s);
+  padding: var(--spacing-s) var(--spacing-m);
+  border-top: 1px solid var(--border);
+}
+
+.list li:first-child {
+  border-top: none;
+}
+
+.commits li {
+  justify-content: space-between;
+}
+
+/* A repository's head. */
+.title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-s);
+}
+
+.title h1 {
+  margin: 0;
+}
+
+.clone {
+  font-family: var(--font-mono);
+  font-size: var(--size-s);
+  min-width: 18rem;
+}
+
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-l);
+  margin: var(--spacing-m) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.tabs a {
+  padding: var(--spacing-s) 0;
+  color: var(--text-muted);
+  border-bottom: 2px solid transparent;
+}
+
+.tabs a.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.tabs select {
+  margin-bottom: var(--spacing-xs);
+}
+
+.crumbs {
+  margin: var(--spacing-s) 0;
+  font-size: var(--size-l);
+}
+
+.latest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-m);
+}
+
+/* Folders. */
+.files {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--border);
+}
+
+.files td {
+  padding: var(--spacing-xs) var(--spacing-m);
+  border-top: 1px solid var(--border);
+}
+
+.kind {
+  display: inline-block;
+  width: 1.2em;
+  color: var(--text-muted);
+}
+
+.readme pre {
+  font-size: var(--size-m);
+}
+
+.filebar {
+  display: flex;
+  gap: var(--spacing-m);
+  padding: var(--spacing-s) var(--spacing-m);
+  border: 1px solid var(--border);
+  border-bottom: none;
+  background: var(--panel);
+}
+
+/* Files and diffs, line by line. */
+.code {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--border);
+}
+
+.code td {
+  padding: 0 var(--spacing-s);
+  vertical-align: top;
+}
+
+.code .number {
+  width: 1%;
+  min-width: 3em;
+  text-align: right;
+  user-select: none;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--size-s);
+}
+
+.code .number a {
+  color: inherit;
+}
+
+.code tr.marked {
+  background: color-mix(in srgb, var(--warning) 18%, transparent);
+}
+
+.code .added {
+  color: inherit;
+  background: color-mix(in srgb, var(--success) 15%, transparent);
+}
+
+.code .deleted {
+  color: inherit;
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+}
+
+.code .hunk {
+  color: var(--text-muted);
+  background: var(--panel);
+}
+
+.diff {
+  margin: var(--spacing-l) 0;
+}
+
+.diff header {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-s);
+  padding: var(--spacing-s) var(--spacing-m);
+  border: 1px solid var(--border);
+  border-bottom: none;
+  background: var(--panel);
+}
+
+.diff .pad {
+  margin: 0;
+  padding: var(--spacing-m);
+  border: 1px solid var(--border);
+}
+
+.message {
+  font-size: var(--size-m);
+  margin-bottom: var(--spacing-s);
 }

@@ -11,7 +11,7 @@ pub use database::{Database, DatabaseError, database_file, database_url, databas
 pub use lfs::{Lfs, LfsError};
 use plektaro_core::{DomainError, Item, NameError, Repo, title};
 use plektaro_git::Repositories;
-pub use plektaro_git::{GitError, Service};
+pub use plektaro_git::{GitError, Service, browse};
 #[cfg(test)]
 use plektaro_sdk::log::WorkLog;
 pub use plektaro_sdk::{
@@ -182,6 +182,48 @@ impl Git {
         gzip: bool,
     ) -> Result<ChildStdout, AppError> {
         Ok(self.repositories.serve(&Repo::new(owner, name)?, service, protocol, pusher, request, gzip).await?)
+    }
+
+    /// The branches and tags of a repository. Who may read it is the caller's to check, here and below.
+    pub async fn references(&self, repo: &Repo) -> Result<browse::References, AppError> {
+        Ok(self.repositories.references(repo).await?)
+    }
+
+    /// The commit a branch, a tag or a full object id names, if any.
+    pub async fn resolve(&self, repo: &Repo, revision: &str) -> Result<Option<String>, AppError> {
+        Ok(self.repositories.resolve(repo, revision).await?)
+    }
+
+    /// The folder or file at `path` of a commit, if there is one.
+    pub async fn content(&self, repo: &Repo, commit: &str, path: &str) -> Result<Option<browse::Content>, AppError> {
+        Ok(self.repositories.content(repo, commit, path).await?)
+    }
+
+    /// A file of a commit as it comes, and its size.
+    pub async fn raw(&self, repo: &Repo, commit: &str, path: &str) -> Result<Option<(u64, ChildStdout)>, AppError> {
+        Ok(self.repositories.raw(repo, commit, path).await?)
+    }
+
+    /// A page of the history from a commit, of the whole tree or of a path.
+    pub async fn commits(
+        &self,
+        repo: &Repo,
+        commit: &str,
+        path: &str,
+        skip: usize,
+        limit: usize,
+    ) -> Result<Vec<browse::Commit>, AppError> {
+        Ok(self.repositories.commits(repo, commit, path, skip, limit).await?)
+    }
+
+    /// One commit, if the repository has it.
+    pub async fn commit(&self, repo: &Repo, id: &str) -> Result<Option<browse::Commit>, AppError> {
+        Ok(self.repositories.commit(repo, id).await?)
+    }
+
+    /// What changed from one commit to another (from nothing, if `from` is none).
+    pub async fn diff(&self, repo: &Repo, from: Option<&str>, to: &str) -> Result<browse::Diff, AppError> {
+        Ok(self.repositories.diff(repo, from, to).await?)
     }
 }
 

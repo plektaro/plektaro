@@ -17,6 +17,11 @@ plektaro serve --data /srv/plektaro --host 0.0.0.0 --port 18100 \
 
 It speaks plain HTTP: put a proxy with TLS in front of a server that others reach. **OPEN:** TLS of its own.
 
+The web app shows the repositories someone may see: their folders and files at any branch, tag or commit, their
+history, and what each commit changed. Organisations show their members and teams to their members; the admins of a
+repository make it private or public and add collaborators. Everything it does goes through the API
+([API](api.md)).
+
 ## Two ways to run it
 
 - **One program on one machine** – no container, no database server: everything is in the folder, the accounts and

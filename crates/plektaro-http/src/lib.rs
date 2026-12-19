@@ -71,6 +71,11 @@ use access::PermissionView;
         access::remove_team_member,
         access::add_team_repo,
         access::remove_team_repo,
+        browse::refs,
+        browse::contents,
+        browse::raw,
+        browse::commits,
+        browse::commit,
         server,
         health,
         ready,
@@ -920,6 +925,11 @@ pub fn router_with(workspace: Workspace, mode: Mode, lfs: Option<plektaro_servic
             "/repos/{owner}/{name}/collaborators/{handle}",
             put(access::set_collaborator).delete(access::remove_collaborator),
         )
+        .route("/repos/{owner}/{name}/refs", get(browse::refs))
+        .route("/repos/{owner}/{name}/contents", get(browse::contents))
+        .route("/repos/{owner}/{name}/raw", get(browse::raw))
+        .route("/repos/{owner}/{name}/commits", get(browse::commits))
+        .route("/repos/{owner}/{name}/commits/{id}", get(browse::commit))
         .route("/user/orgs", get(access::user_orgs))
         .route("/orgs", post(access::create_org))
         .route("/orgs/{org}", get(access::org))
@@ -1000,6 +1010,7 @@ async fn stopped() {
 }
 
 mod access;
+mod browse;
 mod lfs;
 pub mod sessions;
 #[cfg(test)]

@@ -288,6 +288,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repos/{owner}/{name}/commits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A page of the history, newest first. */
+        get: operations["commits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/commits/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A commit and what it changed – against the first commit it follows, or against nothing for a first commit. */
+        get: operations["commit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/contents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A folder or a file at a commit. */
+        get: operations["contents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/raw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A file at a commit as it is, to download. It is never shown as a page of this server: whatever it holds, it comes
+         *     as `application/octet-stream` in a sandbox.
+         */
+        get: operations["raw"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/refs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The branches and tags of a repository. */
+        get: operations["refs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/server": {
         parameters: {
             query?: never;
@@ -417,14 +505,117 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * @description How a file changed.
+         * @enum {string}
+         */
+        ChangeView: "added" | "deleted" | "modified" | "renamed" | "copied" | "type_changed";
         /** @description Someone given a permission on a repository. */
         CollaboratorView: {
             handle: string;
             permission: components["schemas"]["PermissionView"];
         };
+        /** @description A commit and what it changed against the first commit it follows. */
+        CommitDiffView: {
+            /** @description The commit. */
+            commit: components["schemas"]["CommitView"];
+            /** @description What it changed. */
+            diff: components["schemas"]["DiffView"];
+        };
+        /** @description A commit. */
+        CommitView: {
+            /** @description Who wrote it. */
+            author: components["schemas"]["SignatureView"];
+            /** @description The rest of its message. */
+            body: string;
+            /** @description Who committed it. */
+            committer: components["schemas"]["SignatureView"];
+            /** @description Its id. */
+            id: string;
+            /** @description The commits it follows. */
+            parents: string[];
+            /** @description The first line of its message. */
+            summary: string;
+        };
+        /** @description What is at a path of a commit. */
+        ContentView: {
+            /** @description The commit. */
+            commit: string;
+            /** @description Its entries: folders first, then by name. */
+            entries: components["schemas"]["EntryView"][];
+            /** @description The folder's path, `""` for the root. */
+            path: string;
+            /** @enum {string} */
+            type: "tree";
+        } | {
+            /** @description Whether it is binary; neither this nor `text`: too large to show. */
+            binary: boolean;
+            /** @description The commit. */
+            commit: string;
+            /** @description Its object. */
+            id: string;
+            lfs?: components["schemas"]["LfsPointer"] | null;
+            /** @description The file's path. */
+            path: string;
+            /**
+             * Format: int64
+             * @description Its size in bytes.
+             */
+            size: number;
+            /** @description Its text, if it is text (UTF-8, no NUL) and small enough to show. */
+            text?: string | null;
+            /** @enum {string} */
+            type: "file";
+        };
+        /** @description What changed. */
+        DiffView: {
+            /** @description Every file. */
+            files: components["schemas"]["FileDiffView"][];
+            /** @description Whether it was too large to show whole and ends early. */
+            truncated: boolean;
+        };
+        /**
+         * @description What an entry of a folder is.
+         * @enum {string}
+         */
+        EntryKind: "tree" | "file" | "executable" | "link" | "submodule";
+        /** @description An entry of a folder. */
+        EntryView: {
+            /** @description Its object. */
+            id: string;
+            /** @description What it is. */
+            kind: components["schemas"]["EntryKind"];
+            /** @description Its name. */
+            name: string;
+            /**
+             * Format: int64
+             * @description Its size in bytes, for files and links.
+             */
+            size?: number | null;
+        };
+        /** @description A file that changed. */
+        FileDiffView: {
+            /** @description Whether it is binary (then without hunks). */
+            binary: boolean;
+            /** @description How. */
+            change: components["schemas"]["ChangeView"];
+            /** @description What changed. */
+            hunks: components["schemas"]["HunkView"][];
+            /** @description Its path after. */
+            new_path?: string | null;
+            /** @description Its path before. */
+            old_path?: string | null;
+        };
         /** @description A permission to give. */
         Grant: {
             permission: components["schemas"]["PermissionView"];
+        };
+        /** @description A part of a file that changed. */
+        HunkView: {
+            /** @description `@@ -1,3 +1,4 @@` and its context. */
+            header: string;
+            /** @description Its lines. */
+            lines: components["schemas"]["LineView"][];
         };
         /** @description An item as the API shows it. */
         ItemView: {
@@ -450,6 +641,38 @@ export interface components {
             /** @description `<type> <base64>`. */
             key: string;
             title: string;
+        };
+        /** @description A file kept with Git LFS: in the repository is only a pointer to it. */
+        LfsPointer: {
+            /** @description Its SHA-256. */
+            oid: string;
+            /**
+             * Format: int64
+             * @description Its size in bytes.
+             */
+            size: number;
+        };
+        /**
+         * @description What a line of a hunk is.
+         * @enum {string}
+         */
+        LineKindView: "context" | "added" | "deleted";
+        /** @description A line of a hunk. */
+        LineView: {
+            /** @description What it is. */
+            kind: components["schemas"]["LineKindView"];
+            /**
+             * Format: int32
+             * @description Its number in the new file.
+             */
+            new?: number | null;
+            /**
+             * Format: int32
+             * @description Its number in the old file.
+             */
+            old?: number | null;
+            /** @description The line. */
+            text: string;
         };
         /** @description A member of an organisation. */
         MemberView: {
@@ -515,6 +738,22 @@ export interface components {
             /** @description What happened, in English. */
             error: string;
         };
+        /** @description A branch or a tag. */
+        RefView: {
+            /** @description The commit it points at. */
+            commit: string;
+            /** @description Its short name. */
+            name: string;
+        };
+        /** @description The branches and tags of a repository. */
+        RefsView: {
+            /** @description Every branch. */
+            branches: components["schemas"]["RefView"][];
+            /** @description The branch a clone checks out, if the repository has any. */
+            default?: string | null;
+            /** @description Every tag. */
+            tags: components["schemas"]["RefView"][];
+        };
         /** @description A change of a repository's settings. */
         RepoChange: {
             /** @description Whether only those with a permission on it see it. */
@@ -548,6 +787,18 @@ export interface components {
             key?: string | null;
             /** @description Where the browser logs in (`/auth/login?next=<path>`), if the server has an OpenID provider. */
             login?: string | null;
+        };
+        /** @description Someone named by a commit. */
+        SignatureView: {
+            /** @description The address. */
+            email: string;
+            /** @description The name. */
+            name: string;
+            /**
+             * Format: int64
+             * @description When, in seconds since 1970 (UTC).
+             */
+            time: number;
         };
         /** @description A team's settings. */
         TeamSettings: {
@@ -1613,6 +1864,202 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    commits: {
+        parameters: {
+            query?: {
+                /** @description A branch, a tag or a full commit id; the default branch if not given. */
+                ref?: string;
+                /** @description Only commits that changed this path. */
+                path?: string;
+                /** @description How many of the newest to leave out. */
+                skip?: number;
+                /** @description How many, at most 100 (the default 30). */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommitView"][];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    commit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                /** @description the full id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommitDiffView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    contents: {
+        parameters: {
+            query?: {
+                /** @description A branch, a tag or a full commit id; the default branch if not given. */
+                ref?: string;
+                /** @description A path in it; the root if not given. */
+                path?: string;
+            };
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContentView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    raw: {
+        parameters: {
+            query?: {
+                /** @description A branch, a tag or a full commit id; the default branch if not given. */
+                ref?: string;
+                /** @description A path in it; the root if not given. */
+                path?: string;
+            };
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    refs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RefsView"];
                 };
             };
             404: {

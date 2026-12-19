@@ -1,55 +1,34 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
   import { api, CSRF } from "./lib/api";
-  import type { components } from "./lib/api-types";
+  import { route } from "./lib/router.svelte";
+  import { loadSession, session } from "./lib/session.svelte";
+  import Home from "./pages/Home.svelte";
+  import Owner from "./pages/Owner.svelte";
+  import Repository from "./pages/Repository.svelte";
 
-  type Item = components["schemas"]["ItemView"];
-  type User = components["schemas"]["UserView"];
-
-  /** Where to log in, if the server has accounts and a provider. */
-  let login = $state<string | null>(null);
-  let user = $state<User | null>(null);
-  /** Logged in at the provider, without an account here yet. */
-  let newcomer = $state(false);
   let handle = $state("");
-
-  let items = $state<Item[]>([]);
-  let title = $state("");
   let error = $state("");
 
-  async function load() {
-    const { data } = await api.GET("/api/v1/items");
-    items = data ?? [];
-  }
-
-  async function add(event: SubmitEvent) {
-    event.preventDefault();
-    const { error: problem } = await api.POST("/api/v1/items", { body: { title } });
-    error = problem?.error ?? "";
-    if (!problem) title = "";
-    await load();
-  }
-
-  async function remove(id: number) {
-    await api.DELETE("/api/v1/items/{id}", { params: { path: { id } } });
-    await load();
-  }
-
-  async function account() {
-    const { data: server } = await api.GET("/api/v1/server");
-    login = server?.login ?? null;
-    // Only a provider gives a browser a session; without one there is nothing to ask.
-    if (!server?.accounts || login === null) return;
-    const { data, response } = await api.GET("/api/v1/user");
-    user = data ?? null;
-    newcomer = response.status === 404;
-  }
+  /** The parts of the address, decoded; a part that is not valid stays as it is. */
+  const parts = $derived(
+    route.path
+      .split("/")
+      .filter(Boolean)
+      .map((part) => {
+        try {
+          return decodeURIComponent(part);
+        } catch {
+          return part;
+        }
+      }),
+  );
 
   async function choose(event: SubmitEvent) {
     event.preventDefault();
     const { error: problem } = await api.POST("/api/v1/user", { body: { handle } });
     error = problem?.error ?? "";
-    await account();
+    await loadSession();
   }
 
   async function logout() {
@@ -58,33 +37,39 @@
     window.location.assign(next ?? "/");
   }
 
-  account();
-  load();
+  loadSession();
 </script>
 
+<header class="bar">
+  <a class="brand" href="/"><img src="/favicon.svg" alt="" width="20" height="20" />plektaro</a>
+  <span class="grow"></span>
+  {#if session.user}
+    <a href={`/${session.user.handle}`}>{session.user.handle}</a>
+    <button onclick={logout}>Log out</button>
+  {:else if session.login && !session.newcomer}
+    <a href={`${session.login}?next=${encodeURIComponent(route.path)}`}>Log in</a>
+  {/if}
+</header>
+
 <main>
-  <header>
-    <h1>plektaro</h1>
-    {#if user}
-      <span>{user.handle} <button onclick={logout}>Log out</button></span>
-    {:else if login && !newcomer}
-      <a href={`${login}?next=/`}>Log in</a>
-    {/if}
-  </header>
-  {#if newcomer}
-    <form onsubmit={choose}>
+  {#if session.newcomer}
+    <form class="panel" onsubmit={choose}>
+      <p>Choose the handle of your account here – your repositories live under it.</p>
       <input bind:value={handle} placeholder="Your handle" aria-label="Handle" />
       <button type="submit">Make my account</button>
+      {#if error}<p class="error">{error}</p>{/if}
     </form>
   {/if}
-  <form onsubmit={add}>
-    <input bind:value={title} placeholder="A new item" aria-label="Title" />
-    <button type="submit">Add</button>
-  </form>
-  {#if error}<p class="error">{error}</p>{/if}
-  <ul>
-    {#each items as item (item.id)}
-      <li>{item.title} <button onclick={() => remove(item.id)}>Delete</button></li>
-    {/each}
-  </ul>
+
+  {#if !session.loaded}
+    <p class="muted">Loading…</p>
+  {:else if parts.length === 0}
+    <Home />
+  {:else if parts.length === 1}
+    {#key parts[0]}<Owner owner={parts[0] ?? ""} />{/key}
+  {:else}
+    {#key `${parts[0]}/${parts[1]}`}
+      <Repository owner={parts[0] ?? ""} name={parts[1] ?? ""} rest={parts.slice(2)} />
+    {/key}
+  {/if}
 </main>
