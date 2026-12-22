@@ -8,6 +8,11 @@ pub use access::{Collaborator, Member, Org, Permission, RepoInfo, Role, Team};
 pub use accounts::{Account, AccountError, Accounts, Login, SshKey, TOKEN_PREFIX, Token};
 pub use blobs::{BlobError, Blobs, MAX_DIRECT_UPLOAD, UploadLink, valid_oid};
 pub use database::{Database, DatabaseError, database_file, database_url, database_url_file};
+pub use deploy::{DeployRequest, report_deployment, request_deployment, wait_for_approval};
+pub use jobs::{
+    Finish, JOB_TOKEN, Job, JobError, JobLine, JobRun, JobState, Jobs, NewLine, Registration, RunnerInfo, RunnerJob,
+    RunnerToken,
+};
 pub use lfs::{Lfs, LfsError};
 use plektaro_core::{DomainError, Item, NameError, Repo, title};
 use plektaro_git::Repositories;
@@ -15,10 +20,10 @@ pub use plektaro_git::{GitError, Service, browse, merge};
 #[cfg(test)]
 use plektaro_sdk::log::WorkLog;
 pub use plektaro_sdk::{
-    events::Payload,
+    events::{Outcome as DeployOutcome, Payload, Run},
     log::Device,
-    rules::RuleSet,
-    verify::{Answer, KnownKey, Outcome, Proposal, Verifier},
+    rules::{Environment, RuleSet},
+    verify::{Answer, Deployment, GivenApproval, KnownKey, Outcome, Proposal, Verifier},
 };
 pub use pulls::{Comment, Place, Pull, PullError, PullState, Pulls, Review, Side, Signature, TEXT_MAX, Verdict};
 pub use ssh::{SshRequest, authorized_key, ssh_command};
@@ -30,7 +35,10 @@ pub use work::{
 mod access;
 mod accounts;
 mod blobs;
+mod ci;
 mod database;
+mod deploy;
+mod jobs;
 mod lfs;
 mod pulls;
 mod ssh;
@@ -62,6 +70,9 @@ pub enum AppError {
     /// A pull request.
     #[error(transparent)]
     Pull(#[from] PullError),
+    /// Jobs, runners and secrets.
+    #[error(transparent)]
+    Jobs(#[from] JobError),
     /// The repository has no work: no log with a genesis.
     #[error("this repository has no work (refs/plektaro/log)")]
     NoWork,
@@ -116,6 +127,14 @@ impl Workspace {
         Ok(Workspace { store: Store::new(), git: Some(Git { repositories }), folder: Some(folder) })
     }
 
+    /// Tells the hooks which database the server's is – `url`, if it is PostgreSQL –, so that a push starts jobs.
+    pub fn with_jobs(mut self, url: Option<&str>) -> Result<Self, AppError> {
+        if let (Some(git), Some(folder)) = (self.git.take(), &self.folder) {
+            self.git = Some(Git { repositories: git.repositories.with_hook_env(hook_env(folder, url)?) });
+        }
+        Ok(self)
+    }
+
     /// Adds an item.
     pub fn add_item(&mut self, text: &str) -> Result<Item, AppError> {
         Ok(self.store.insert(title(text)?))
@@ -147,6 +166,58 @@ impl Workspace {
     pub fn git(&self) -> Result<Git, AppError> {
         self.git.clone().ok_or(AppError::NoRepositories)
     }
+}
+
+/// What the hooks of a server with the folder `data` are told to start jobs: the folder, and the database if it is not
+/// the folder's own.
+fn hook_env(data: &Path, url: Option<&str>) -> Result<Vec<(&'static str, String)>, AppError> {
+    let data = std::path::absolute(data).map_err(GitError::from)?;
+    let data = data.to_str().ok_or_else(|| AppError::Work("the server's folder is not UTF-8".into()))?.to_owned();
+    let mut env = vec![("PLEKTARO_DATA", data)];
+    env.extend(url.map(|url| ("PLEKTARO_DATABASE_URL", url.to_owned())));
+    Ok(env)
+}
+
+/// After a push, as a server's post-receive hook in `repo`: starts the jobs of the commits it brought, if the server
+/// told its folder. What it did, to tell the pusher.
+pub async fn start_jobs(repo: &Path, changes: &[RefChange], pusher: Option<&str>) -> Result<Vec<String>, AppError> {
+    let Some(data) = std::env::var_os("PLEKTARO_DATA").map(PathBuf::from) else { return Ok(Vec::new()) };
+    let moved = |c: &&RefChange| {
+        (c.reference.starts_with("refs/heads/") || c.reference.starts_with("refs/tags/"))
+            && !c.new.bytes().all(|b| b == b'0')
+    };
+    let moved: Vec<_> = changes.iter().filter(moved).collect();
+    let git = Git { repositories: Repositories::open(&data)? };
+    // `<owner>/<name>.git` in the folder.
+    let part = |path: Option<&Path>| path.and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(str::to_owned);
+    let (Some(owner), Some(name)) = (part(repo.parent()), part(Some(repo))) else { return Ok(Vec::new()) };
+    let repo = Repo::new(&owner, name.strip_suffix(".git").unwrap_or(&name))?;
+    let mut with_file = Vec::new();
+    for change in moved {
+        // A tag may be an object of its own; what it names is the commit.
+        let Some(commit) = git.resolve(&repo, &change.new).await? else { continue };
+        if git.content(&repo, &commit, ci::CI_FILE).await?.is_some() {
+            with_file.push((change, commit));
+        }
+    }
+    if with_file.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut done = Vec::new();
+    if with_file.len() > 20 {
+        done.push("jobs start for the first 20 refs of a push only".into());
+        with_file.truncate(20);
+    }
+    let url =
+        database_url(&data, std::env::var("PLEKTARO_DATABASE_URL").ok()).map_err(|e| AppError::Account(e.into()))?;
+    let database = Database::open(&data, url.as_deref()).await.map_err(|e| AppError::Account(e.into()))?;
+    let jobs = Jobs::open(git, database, &data)?;
+    for (change, commit) in with_file {
+        if let Some(number) = jobs.start(&repo, &change.reference, &commit, pusher).await? {
+            done.push(format!("run {number} of the jobs for {}", change.reference));
+        }
+    }
+    Ok(done)
 }
 
 /// Runs work on files and `git` that blocks, beside the server's tasks.
@@ -405,7 +476,8 @@ mod tests {
         }
         // The first half of the log in one commit, the rest in a second.
         let files: Vec<_> = log.files().collect();
-        assert!(append_log(&repo, &files[..3], "First").unwrap().is_some());
+        let first = append_log(&repo, None, &files[..3], "First").unwrap();
+        assert!(first.is_some());
         let review = Payload::Review { proposal: None, head: commit.clone(), verdict: Verdict::Approve, text: None };
         write(&mut ada, &mut log, review);
         let tag = Payload::RefUpdate {
@@ -425,8 +497,11 @@ mod tests {
         let request = write(&mut runner, &mut log, request);
         write(&mut kim, &mut log, Payload::Approval { request: request.to_string(), expires: None });
         let files: Vec<_> = log.files().collect();
-        assert!(append_log(&repo, &files, "Second").unwrap().is_some());
-        assert!(append_log(&repo, &files, "Nothing new").unwrap().is_none());
+        let second = append_log(&repo, first.as_deref(), &files, "Second").unwrap();
+        assert!(second.is_some());
+        assert!(append_log(&repo, second.as_deref(), &files, "Nothing new").unwrap().is_none());
+        // What was made on top of an older log is not added to a newer one.
+        assert!(append_log(&repo, first.as_deref(), &files, "Too late").is_err());
         git(&repo, &["tag", "v1.0.0", "HEAD"], None);
 
         let work = LocalWork::open(&repo).unwrap();

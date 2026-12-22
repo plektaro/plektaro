@@ -20,7 +20,8 @@ It speaks plain HTTP: put a proxy with TLS in front of a server that others reac
 The web app shows the repositories someone may see: their folders and files at any branch, tag or commit, their
 history, and what each commit changed; pull requests – comparing two branches, comments on lines, reviews, merging
 through the work's rules, and proposals and reviews signed with a key kept in the browser, which count for those rules
-([API](api.md#pull-requests)). Organisations show their members and teams to their members;
+([API](api.md#pull-requests)); deployments, with approvals signed in the browser ([Rules and
+approvals](rules.md#deployments)). Organisations show their members and teams to their members;
 the admins of a repository make it private or public and add collaborators. Everything it does goes through the API
 ([API](api.md)).
 
@@ -106,7 +107,7 @@ the work. As the server's log moves ahead of yours, merge it before you push you
 plk log pull        # fetches the server's log and merges it: forward, or as a union of both
 ```
 
-With every push the server also signs a **head** of the log: what it held, now (KPR 0013, 4). A copy that
+With every push the server also signs a **head** of the log: what it held, now (KPR 0013, 3). A copy that
 lacks what one of its heads names is incomplete, and `plk verify log` says so. `plk log pull` refuses a remote log that
 is older than a head you already hold, because then events were withheld or the log was set back.
 
@@ -163,7 +164,8 @@ People log in with an OpenID provider: a [kernoid](https://kernoid.org), or any 
 Register plektaro there as an application:
 
 - redirect URI `<public-url>/auth/callback`;
-- back-channel logout `<public-url>/auth/backchannel-logout`;
+- post-logout redirect URI `<public-url>/` – where logging out leads back to; without it, kernoid refuses the logout;
+- back-channel logout `<public-url>/auth/backchannel-logout` (kernoid reaches only HTTPS at a public address);
 - scopes `openid profile email`.
 
 The login is at `/auth/login`. The first time, a person chooses their handle (`POST /api/v1/user`), which becomes the
@@ -205,14 +207,16 @@ Match User git
     AuthorizedKeysCommand /usr/local/bin/plektaro ssh --data /srv/plektaro keys %t %k
     AuthorizedKeysCommandUser git
     AcceptEnv GIT_PROTOCOL
+    SetEnv PATH=/usr/local/bin:/usr/bin:/bin
     DisableForwarding yes
     PermitTTY no
 ```
 
-sshd wants the program at an absolute path owned by root and writable only by root. sshd passes no environment of
+sshd wants the program at an absolute path owned by root and writable only by root. `SetEnv PATH` names where the
+server finds `git`: sshd's own default may hold only an older one that plektaro refuses. sshd passes no environment of
 the server's on: a server with PostgreSQL names its database in `.plektaro/database-url` in its folder, a file only
 the `git` user may read, where every `plektaro` command for that folder finds it. People add their keys at
 `POST /api/v1/user/keys`, and then clone with `git@code.example.org:ada/notes.git`.
 
-**OPEN:** this sshd configuration is not tested automatically. A test plays the part of sshd instead, because a real
-sshd needs root.
+A test runs this configuration through a real sshd, as an ordinary user logging in as themselves; `Match User`, a
+system user of its own and the program's place are left to the operator to check.

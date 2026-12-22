@@ -120,11 +120,22 @@ pub fn log_rewrites_since(repo: &Path, tip: &str, since: Option<&str>) -> Result
     Ok(paths)
 }
 
-/// Adds files to the log as one new commit on `refs/plektaro/log` (the first one, if the ref is missing), unless they
-/// are all there already. Files that are there are left as they are. The new head, if there is one.
-pub fn append_log(repo: &Path, files: &[(String, Vec<u8>)], message: &str) -> Result<Option<String>, GitError> {
-    let head = log_head(repo)?;
-    let known = match &head {
+/// Adds files to the log as one new commit on `refs/plektaro/log`, unless they are all there already. Files that are
+/// there are left as they are. The new head, if there is one.
+///
+/// `head` is the log's head the files were made on top of (none: there was no log). If the log has moved since, nothing
+/// is added: an event signed on top of an older log may share its place in its device's chain with one that came
+/// meanwhile, which would break the chain for good. The caller reads the log again and signs anew.
+pub fn append_log(
+    repo: &Path,
+    head: Option<&str>,
+    files: &[(String, Vec<u8>)],
+    message: &str,
+) -> Result<Option<String>, GitError> {
+    if log_head(repo)?.as_deref() != head {
+        return Err(GitError::Git("the log has moved meanwhile".into()));
+    }
+    let known = match head {
         Some(head) => tree_paths(repo, head)?,
         None => Default::default(),
     };
@@ -132,8 +143,16 @@ pub fn append_log(repo: &Path, files: &[(String, Vec<u8>)], message: &str) -> Re
     if new.is_empty() {
         return Ok(None);
     }
-    let parents: Vec<&str> = head.iter().map(String::as_str).collect();
-    commit_log(repo, head.as_deref(), &new, &parents, message).map(Some)
+    let parents: Vec<&str> = head.into_iter().collect();
+    commit_log(repo, head, &new, &parents, message).map(Some)
+}
+
+/// Sets this copy's log back from `from` to `to`, a commit before it – to drop an event that no other copy has seen.
+pub fn set_log_back(repo: &Path, from: &str, to: &str) -> Result<(), GitError> {
+    if !is_ancestor(repo, to, from)? {
+        return Err(GitError::Invalid("not an earlier commit of the log"));
+    }
+    move_log(repo, Some(object_id(from)?), object_id(to)?)
 }
 
 /// What merging another copy of the log into `refs/plektaro/log` did.

@@ -414,3 +414,174 @@ fn signed_reviews_let_a_merge_through() {
     let main = ok(plektaro(&mirror, &["verify", "ref", "refs/heads/main"]));
     assert!(main.contains("\nvalid\n"), "{main}");
 }
+
+#[test]
+fn a_deployment_waits_for_an_approval_signed_in_the_browser() {
+    let root = scratch("deploys");
+    let data = root.join("data");
+    let data_arg = data.to_str().unwrap();
+    let mut tokens = Vec::new();
+    for handle in ["ada", "lin"] {
+        ok(plektaro(&root, &["account", "--data", data_arg, "add", handle]));
+        tokens.push(ok(plektaro(&root, &["account", "--data", data_arg, "token", handle])).trim().to_owned());
+    }
+    let (ada, lin) = (tokens[0].as_str(), tokens[1].as_str());
+    let server = serve(&data, false);
+    let address = server.1.as_str();
+    assert!(post(address, "/api/v1/repos", Some(ada), r#"{"owner":"ada","name":"notes"}"#).starts_with("HTTP/1.1 201"));
+    let url = format!("http://ada:{ada}@{address}/ada/notes.git");
+    let public_of = |text: String| text.lines().find_map(|l| l.strip_prefix("public ")).unwrap().to_owned();
+    let server_key = public_of(ok(plektaro(&root, &["server-key", "--data", data_arg])));
+
+    // What is on main goes to production once ops, that is Lin, approve. The CI's runner has a key of the work.
+    let (key, runner) = (root.join("ada.key"), root.join("runner.key"));
+    let (key, runner) = (key.to_str().unwrap(), runner.to_str().unwrap());
+    ok(plektaro(&root, &["key", "new", "--key", key]));
+    let runner_key = public_of(ok(plektaro(&root, &["key", "new", "--key", runner])));
+    let ada_seed = std::fs::read_to_string(key).unwrap().trim().to_owned();
+    let lin_seed = "33".repeat(32);
+    let lin_device: serde_json::Value =
+        serde_json::from_str(&plektaro_wasm::device(format!(r#"{{"seed":"{lin_seed}"}}"#).as_bytes()).unwrap())
+            .unwrap();
+    let rules = root.join("rules.json");
+    std::fs::write(
+        &rules,
+        r#"{"rules": {"group": "maintainers"}, "members": {"group": "maintainers"},
+            "groups": {"maintainers": ["ada"], "ops": ["lin"]},
+            "protect": [{"refs": "refs/heads/main", "push": {"group": "maintainers"}}],
+            "environment": [{"name": "production", "commits": "refs/heads/main",
+                             "approvals": {"group": "ops", "threshold": 1}, "valid_for": "PT1H"}]}"#,
+    )
+    .unwrap();
+    let work = root.join("work");
+    std::fs::create_dir(&work).unwrap();
+    ok(git(&work, &["init", "-q", "--object-format=sha256"]));
+    ok(git(&work, &["remote", "add", "origin", &url]));
+    ok(git(&work, &["commit", "-q", "--allow-empty", "-m", "First"]));
+    let rules = rules.to_str().unwrap();
+    ok(plektaro(&work, &["init", "--key", key, "--name", "notes", "--handle", "ada", "--rules", rules]));
+    ok(plektaro(&work, &["sign", "--key", key, r#"{"kind":"person","handle":"lin"}"#]));
+    for (handle, device, public) in [
+        ("work", "server", server_key.as_str()),
+        ("work", "runner", runner_key.as_str()),
+        ("lin", "browser", lin_device["public"].as_str().unwrap()),
+    ] {
+        let added =
+            serde_json::json!({"kind": "key_added", "handle": handle, "device": device, "public": public}).to_string();
+        ok(plektaro(&work, &["sign", "--key", key, &added]));
+    }
+    ok(git(&work, &["push", "-q", "origin", "main", "refs/plektaro/log:refs/plektaro/log"]));
+
+    // A CI job in a fresh checkout asks.
+    let checkout = |name: &str| {
+        let path = root.join(name);
+        ok(git(&root, &["clone", "-q", &url, path.to_str().unwrap()]));
+        path
+    };
+    let job = checkout("job");
+    let ask = |job: &Path, more: &[&str]| {
+        plektaro(job, &[&["deploy", "request", "--key", runner, "--environment"], more].concat())
+    };
+    let refused = |output: Output, why: &str| {
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success() && text.contains(why), "{text}");
+    };
+    refused(ask(&job, &["staging", "--by", "ada"]), "no environment");
+    refused(ask(&job, &["production"]), "names the person");
+    ok(git(&job, &["checkout", "-q", "-b", "topic"]));
+    ok(git(&job, &["commit", "-q", "--allow-empty", "-m", "Not on main"]));
+    refused(ask(&job, &["production", "--by", "ada"]), "was not put on a ref matching refs/heads/main");
+    let run =
+        ["production", "--by", "ada", "--commit", "origin/main", "--run-id", "7", "--run-url", "https://ci.test/7"];
+    let id = ok(ask(&job, &run)).trim().to_owned();
+    assert!(id.starts_with("sha256:"), "{id}");
+    let wait =
+        |timeout: &str| plektaro(&job, &["deploy", "wait", "--request", &id, "--timeout", timeout, "--every", "1"]);
+    assert_eq!(wait("0").status.code(), Some(1), "no approval yet");
+
+    // It waits on the server for everyone who reads the repository to see.
+    let list = "/api/v1/repos/ada/notes/deployments";
+    let shown = || {
+        let answer = request(address, "GET", list, None, "");
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        serde_json::from_str::<serde_json::Value>(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+    };
+    let view = shown();
+    assert_eq!(view["environments"][0]["approvers"], serde_json::json!(["lin"]));
+    let (deployment, main) = (&view["deployments"][0], ok(git(&work, &["rev-parse", "main"])));
+    assert_eq!((deployment["id"].as_str(), deployment["state"].as_str()), (Some(id.as_str()), Some("waiting")));
+    assert_eq!((deployment["requester"].as_str(), deployment["commit"].as_str()), (Some("ada"), Some(main.trim())));
+    assert_eq!(deployment["run"]["url"], "https://ci.test/7");
+
+    // The browser reads the signed request itself before it approves.
+    let answer = request(address, "GET", "/api/v1/repos/ada/notes/work", Some(lin), "");
+    let log: serde_json::Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let read = |id: &str| {
+        plektaro_wasm::deployment(serde_json::json!({"records": log["records"], "request": id}).to_string().as_bytes())
+    };
+    let signed: serde_json::Value = serde_json::from_str(&read(&id).unwrap()).unwrap();
+    let wanted = serde_json::json!({"environment": "production", "commit": format!("git:{}", main.trim()),
+        "requester": "ada"});
+    assert_eq!(signed, wanted);
+    assert!(read(&format!("sha256:{}", "0".repeat(64))).is_err());
+
+    // Ada may not approve, nobody without an account may, and Lin only with a key of her own.
+    let body = |record: &str| serde_json::json!({"record": record}).to_string();
+    let approvals = format!("{list}/{id}/approvals");
+    let approval = serde_json::json!({"kind": "approval", "request": id});
+    let by_ada = sign_as_browser(address, ada, &ada_seed, approval.clone());
+    let answer = post(address, &approvals, Some(ada), &body(&by_ada));
+    assert!(answer.starts_with("HTTP/1.1 422") && answer.contains("not in ops"), "{answer}");
+    let answer = post(address, &approvals, Some(lin), &body(&by_ada));
+    assert!(answer.starts_with("HTTP/1.1 422") && answer.contains("signed by ada, not by lin"), "{answer}");
+    let by_lin = sign_as_browser(address, lin, &lin_seed, approval.clone());
+    assert!(post(address, &approvals, None, &body(&by_lin)).starts_with("HTTP/1.1 401"));
+
+    // The job goes ahead as soon as Lin approves. A second click, signed on top of the same log, would fork the chain
+    // of her key: it is refused.
+    let twice = sign_as_browser(
+        address,
+        lin,
+        &lin_seed,
+        serde_json::json!({"kind": "approval", "request": id, "expires": "2099-01-01T00:00:00Z"}),
+    );
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| wait("60"));
+        let answer = post(address, &approvals, Some(lin), &body(&by_lin));
+        assert!(answer.starts_with("HTTP/1.1 201") && answer.contains(r#""state":"approved""#), "{answer}");
+        assert!(ok(waiting.join().unwrap()).contains("approved by lin"));
+    });
+    let answer = post(address, &approvals, Some(lin), &body(&twice));
+    assert!(answer.starts_with("HTTP/1.1 422") && answer.contains("forked"), "{answer}");
+
+    // She takes it back, and approves again.
+    let first = shown()["deployments"][0]["approvals"][0]["id"].as_str().unwrap().to_owned();
+    let withdrawn = serde_json::json!({"kind": "approval_withdrawn", "approval": first});
+    let record = sign_as_browser(address, lin, &lin_seed, withdrawn);
+    let answer = post(address, &format!("{list}/{id}/withdrawals"), Some(lin), &body(&record));
+    assert!(answer.starts_with("HTTP/1.1 201") && answer.contains(r#""state":"waiting""#), "{answer}");
+    assert_eq!(wait("0").status.code(), Some(1), "withdrawn");
+    let again = sign_as_browser(address, lin, &lin_seed, approval.clone());
+    assert!(post(address, &approvals, Some(lin), &body(&again)).starts_with("HTTP/1.1 201"));
+    ok(wait("0"));
+
+    // Only a key of the work reports the result; then it is over.
+    let report = |key: &str| plektaro(&job, &["deploy", "report", "--key", key, "--request", &id, "--result", "done"]);
+    refused(report(key), "by a device of the work only");
+    ok(report(runner));
+    assert_eq!(shown()["deployments"][0]["state"], "done");
+    let late = sign_as_browser(address, lin, &lin_seed, approval);
+    assert!(post(address, &approvals, Some(lin), &body(&late)).starts_with("HTTP/1.1 409"));
+
+    // Jobs that ask at once with the same key do not fork its chain.
+    let jobs: Vec<_> = (0..4).map(|n| checkout(&format!("job{n}"))).collect();
+    std::thread::scope(|scope| {
+        let asked: Vec<_> = jobs.iter().map(|job| scope.spawn(|| ask(job, &["production", "--by", "ada"]))).collect();
+        asked.into_iter().for_each(|job| drop(ok(job.join().unwrap())));
+    });
+    assert_eq!(shown()["deployments"].as_array().unwrap().len(), 5);
+    let mirror = root.join("mirror.git");
+    ok(git(&root, &["clone", "-q", "--mirror", &url, mirror.to_str().unwrap()]));
+    let log = ok(plektaro(&mirror, &["verify", "log"]));
+    assert!(log.contains("\nvalid\n"), "{log}");
+}

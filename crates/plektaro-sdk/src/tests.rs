@@ -2,12 +2,12 @@
 //! The example of RFC 0001, 15, and what must not pass.
 
 use crate::{
-    events::{Founder, Payload, Revocation, Verdict},
+    events::{Founder, Outcome as Reported, Payload, Revocation, Verdict},
     log::{Device, LogError, WorkLog, id_of_path, path_of},
     rules::RuleSet,
     verify::{Outcome, Verifier},
 };
-use kernoid_log::EventHash;
+use kernoid_base::log::EventHash;
 
 const C: &str = "git:9f3c000000000000000000000000000000000000000000000000000000000001";
 const D: &str = "git:9f3c000000000000000000000000000000000000000000000000000000000002";
@@ -338,4 +338,53 @@ fn heads_show_what_a_copy_lacks() {
     let answer = Verifier::new(&copy).log();
     assert_eq!(answer.outcome, Outcome::Undecidable, "{:?}", answer.reasons);
     assert!(answer.reasons.iter().any(|r| r.contains("a head of work")), "{:?}", answer.reasons);
+}
+
+#[test]
+fn deployments_are_listed_with_their_approvals_and_result() {
+    let mut world = World::new();
+    let first = world.request();
+    let verifier = Verifier::new(&world.log);
+    assert!(verifier.deployable("production", C).unwrap_err().contains("refs/tags/v*"), "no tag yet");
+    world.review("ada", C, Verdict::Approve);
+    world.tag("sam", C);
+    let second = world.request();
+    let approval = world.approve("kim", second);
+    world.approve("lin", second);
+    world.by("kim", Payload::ApprovalWithdrawn { approval: approval.to_string() });
+
+    let verifier = Verifier::new(&world.log);
+    assert_eq!(verifier.deployable("production", C), Ok(()));
+    assert!(verifier.deployable("staging", C).unwrap_err().contains("no environment"));
+    assert_eq!(verifier.may_approve(&second, "kim"), Ok(()));
+    assert!(verifier.may_approve(&second, "sam").unwrap_err().contains("not in ops"));
+    let found = verifier.deployments();
+    assert_eq!(found.iter().map(|d| d.request).collect::<Vec<_>>(), [first, second]);
+    let approvals: Vec<_> = found[1].approvals.iter().map(|a| (a.handle.as_str(), a.withdrawn)).collect();
+    assert_eq!(approvals, [("kim", true), ("lin", false)]);
+    assert_eq!((found[1].requester.as_str(), found[1].result), ("sam", None));
+
+    // Only a device of the work reports, and only what was asked for.
+    let done = |request: EventHash| Payload::Deployed { request: request.to_string(), result: Reported::Done };
+    world.by("ada", done(second));
+    assert_eq!(Verifier::new(&world.log).deployment(&second).unwrap().result, None);
+    world.by("runner", done(second));
+    world.by("runner", done(approval));
+    let verifier = Verifier::new(&world.log);
+    assert_eq!(verifier.deployment(&second).unwrap().result, Some(Reported::Done));
+    assert_eq!(verifier.problems().len(), 2, "{:?}", verifier.problems());
+}
+
+#[test]
+fn an_approval_from_the_future_does_not_outlive_valid_for() {
+    let mut world = World::new();
+    world.review("ada", C, Verdict::Approve);
+    world.tag("sam", C);
+    let request = world.request();
+    let real = world.now;
+    world.now += 48 * HOUR;
+    world.approve("kim", request);
+    let answer = Verifier::new(&world.log).deploy(&request, real);
+    assert_eq!(answer.outcome, Outcome::Invalid);
+    assert!(answer.reasons.iter().any(|r| r.contains("in the future")), "{:?}", answer.reasons);
 }

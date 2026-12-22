@@ -10,6 +10,7 @@
 
 use plektaro_sdk::events::Payload;
 use plektaro_sdk::log::{Device, WorkLog};
+use plektaro_sdk::verify::Verifier;
 use serde::{Deserialize, Serialize};
 
 /// A device's key, as `device` answers it.
@@ -28,6 +29,25 @@ pub struct SignedView {
     pub id: String,
     /// The record in canonical JSON, as `refs/plektaro/log` keeps it.
     pub record: String,
+}
+
+/// A deployment someone asked for, as `deployment` answers it: what its signed record says.
+#[derive(Debug, Serialize)]
+pub struct DeploymentView {
+    /// The environment's name.
+    pub environment: String,
+    /// The commit, `git:…`.
+    pub commit: String,
+    /// Who asked.
+    pub requester: String,
+}
+
+#[derive(Deserialize)]
+struct DeploymentRequest {
+    /// The records of the log as the server gives them.
+    records: Vec<String>,
+    /// The `deployment_request` event's id.
+    request: String,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +79,24 @@ fn seed(hex: &str) -> Result<[u8; 32], String> {
     Ok(seed)
 }
 
+fn log_of(records: &[String]) -> Result<WorkLog, String> {
+    let mut log = WorkLog::new();
+    for record in records {
+        log.insert(record.as_bytes()).map_err(|e| format!("a record of the log: {e}"))?;
+    }
+    Ok(log)
+}
+
+/// What the deployment `{"request"}` in the log of `{"records"}` is for, by its signed record – so that a page approves
+/// what it shows, whatever the server says.
+pub fn deployment(request: &[u8]) -> Result<String, String> {
+    let request: DeploymentRequest = serde_json::from_slice(request).map_err(|e| e.to_string())?;
+    let id = request.request.parse().map_err(|_| "not an event's id".to_owned())?;
+    let found = Verifier::new(&log_of(&request.records)?).deployment(&id).ok_or("the log has no such deployment")?;
+    let view = DeploymentView { environment: found.environment, commit: found.commit, requester: found.requester };
+    serde_json::to_string(&view).map_err(|e| e.to_string())
+}
+
 /// The key of the device with `{"seed"}`.
 pub fn device(request: &[u8]) -> Result<String, String> {
     let request: DeviceRequest = serde_json::from_slice(request).map_err(|e| e.to_string())?;
@@ -71,10 +109,7 @@ pub fn device(request: &[u8]) -> Result<String, String> {
 pub fn sign(request: &[u8]) -> Result<String, String> {
     let request: SignRequest = serde_json::from_slice(request).map_err(|e| e.to_string())?;
     let payload: Payload = serde_json::from_value(request.payload).map_err(|e| format!("payload: {e}"))?;
-    let mut log = WorkLog::new();
-    for record in &request.records {
-        log.insert(record.as_bytes()).map_err(|e| format!("a record of the log: {e}"))?;
-    }
+    let mut log = log_of(&request.records)?;
     let mut device = Device::from_seed(seed(&request.seed)?);
     let id = device.write(&mut log, request.now, &payload).map_err(|e| e.to_string())?;
     let record = log.get(&id).expect("just written").to_canonical();
@@ -126,6 +161,12 @@ pub mod abi {
     #[unsafe(no_mangle)]
     pub extern "C" fn plk_sign(ptr: *mut u8, len: usize) -> *mut u8 {
         call(ptr, len, super::sign)
+    }
+
+    /// [`super::deployment`].
+    #[unsafe(no_mangle)]
+    pub extern "C" fn plk_deployment(ptr: *mut u8, len: usize) -> *mut u8 {
+        call(ptr, len, super::deployment)
     }
 
     #[link(wasm_import_module = "env")]

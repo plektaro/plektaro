@@ -8,8 +8,11 @@
   import Commit from "./Commit.svelte";
   import Commits from "./Commits.svelte";
   import Compare from "./Compare.svelte";
+  import Deployments from "./Deployments.svelte";
   import Pull from "./Pull.svelte";
   import Pulls from "./Pulls.svelte";
+  import Run from "./Run.svelte";
+  import Runs from "./Runs.svelte";
   import Settings from "./Settings.svelte";
 
   type Repo = components["schemas"]["RepoView"];
@@ -26,7 +29,7 @@
   const ref = $derived(route.query.get("ref") ?? refs?.default ?? null);
   const path = $derived(tab === "src" ? rest.slice(1).join("/") : (route.query.get("path") ?? ""));
   const clone = $derived(repo ? `${location.origin}${repo.path}` : "");
-  /** Whether the caller may open pull requests: write on the repository. */
+  /** Whether the caller may open pull requests, ask for deployments and start jobs: write on the repository. */
   const mayOpen = $derived(mayChange() && (repo?.permission === "write" || repo?.permission === "admin"));
   /** The `ref` to put into links: only when it is not the default branch. */
   const linkRef = $derived(route.query.get("ref"));
@@ -72,7 +75,9 @@
     <a href={href([owner, name, "pulls"])} class:active={tab === "pulls" || tab === "pull" || tab === "compare"}
       >Pull requests</a
     >
-    {#if session.accounts && repo.permission === "admin"}
+    <a href={href([owner, name, "runs"])} class:active={tab === "runs"}>Jobs</a>
+    <a href={href([owner, name, "deployments"])} class:active={tab === "deployments"}>Deployments</a>
+    {#if repo.permission === "admin"}
       <a href={href([owner, name, "settings"])} class:active={tab === "settings"}>Settings</a>
     {/if}
     <span class="grow"></span>
@@ -111,6 +116,12 @@ git push -u origin main</pre>
     {#key rest[1]}<Pull {owner} {name} number={Number(rest[1])} />{/key}
   {:else if tab === "compare" && refs}
     <Compare {owner} {name} {refs} {mayOpen} />
+  {:else if tab === "runs" && rest[1] && /^\d+$/.test(rest[1])}
+    {#key rest[1]}<Run {owner} {name} number={Number(rest[1])} mayStart={mayOpen} />{/key}
+  {:else if tab === "runs"}
+    <Runs {owner} {name} />
+  {:else if tab === "deployments" && refs}
+    <Deployments {owner} {name} {refs} mayAsk={mayOpen} />
   {:else if tab === "settings" && repo.permission === "admin"}
     <Settings {owner} {name} {repo} changed={load} />
   {:else if refs}

@@ -344,6 +344,7 @@ dependencies = [
  "cipher",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -356,6 +357,7 @@ dependencies = [
  "chacha20",
  "cipher",
  "poly1305",
+ "zeroize",
 ]
 
 [[package]]
@@ -1459,6 +1461,9 @@ name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "is_terminal_polyfill"
@@ -1656,20 +1661,18 @@ dependencies = [
 
 [[package]]
 name = "kernoid-auth"
-version = "0.7.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e451e09329984a2a51c135de406478627954f29ea01db76a6f92e3a03b602a2e"
+checksum = "de982fb3f24b2ea191ffb71083ed869fc51ca8a3648ec335a3026839d1b54ac3"
 dependencies = [
- "aws-lc-rs",
  "axum",
- "base64 0.22.1",
- "getrandom 0.4.3",
  "jiff",
  "jiff-sqlx",
+ "kernoid-codec",
+ "kernoid-crypt",
  "reqwest",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
@@ -1679,12 +1682,12 @@ dependencies = [
 
 [[package]]
 name = "kernoid-base"
-version = "0.8.3"
-source = "git+https://github.com/kernoid/kernoid?rev=dc084202fb60829edd9a239c900e509757fc6dbc#dc084202fb60829edd9a239c900e509757fc6dbc"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca9fe27899ce9c00300b52b3d0f0c48607cb7503196640d8f2c027ca68cd2b41"
 dependencies = [
- "base64 0.23.1",
  "getrandom 0.4.3",
- "hex",
+ "kernoid-codec",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -1693,14 +1696,16 @@ dependencies = [
 
 [[package]]
 name = "kernoid-blob"
-version = "0.8.3"
-source = "git+https://github.com/kernoid/kernoid?rev=dc084202fb60829edd9a239c900e509757fc6dbc#dc084202fb60829edd9a239c900e509757fc6dbc"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1c4005c0d4fd498abe58e2d0fd6d7f40ea917d5f99a49dd5f90eb071de69200"
 dependencies = [
  "bytes",
  "futures-util",
  "hmac",
  "jiff",
  "kernoid-base",
+ "kernoid-codec",
  "reqwest",
  "rustls",
  "sha2 0.11.1",
@@ -1709,18 +1714,43 @@ dependencies = [
 ]
 
 [[package]]
-name = "kernoid-crypt"
-version = "0.8.3"
-source = "git+https://github.com/kernoid/kernoid?rev=dc084202fb60829edd9a239c900e509757fc6dbc#dc084202fb60829edd9a239c900e509757fc6dbc"
+name = "kernoid-codec"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75e7c507ed8bc362a69c1ce4a01fb3e95f003bec053344e2503551a4a36d5ad2"
 dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kernoid-config"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "526985d2a038831f07f516f523f8e838216a9b8486f12aec85ad3beca4031c0c"
+dependencies = [
+ "ipnet",
+ "log",
+ "serde",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing-core",
+]
+
+[[package]]
+name = "kernoid-crypt"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d54950c3d7c1085b3950e3d44b5f9b4c3b0643d02d1f2978251142904ffe577e"
+dependencies = [
+ "aws-lc-rs",
  "chacha20poly1305",
  "ed25519-dalek",
- "hex",
+ "getrandom 0.4.3",
  "hkdf",
  "hmac",
  "hpke",
  "kernoid-base",
- "kernoid-log",
+ "kernoid-codec",
  "ml-dsa",
  "ml-kem",
  "serde",
@@ -1733,15 +1763,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "kernoid-log"
-version = "0.8.3"
-source = "git+https://github.com/kernoid/kernoid?rev=dc084202fb60829edd9a239c900e509757fc6dbc#dc084202fb60829edd9a239c900e509757fc6dbc"
+name = "kernoid-runner"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63b75fca1e7c77abf0bb72b6560366d1b2568be31a4225c2c4acc01b9c666161"
 dependencies = [
- "kernoid-base",
+ "bytes",
+ "clap",
+ "kernoid-config",
+ "reqwest",
  "serde",
  "serde_json",
- "sha2 0.11.1",
- "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -2284,6 +2320,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "kernoid-runner",
  "plektaro-http",
  "plektaro-service",
  "plektaro-tui",
@@ -2291,6 +2328,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -2349,7 +2387,6 @@ version = "0.0.0"
 dependencies = [
  "kernoid-base",
  "kernoid-crypt",
- "kernoid-log",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2365,6 +2402,7 @@ dependencies = [
  "getrandom 0.4.3",
  "kernoid-base",
  "kernoid-blob",
+ "kernoid-crypt",
  "plektaro-core",
  "plektaro-git",
  "plektaro-sdk",
@@ -2375,6 +2413,8 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "uuid",
 ]
 
 [[package]]
@@ -3046,6 +3086,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_spanned"
+version = "1.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "serde_urlencoded"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3281,7 +3330,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",
- "toml",
+ "toml 0.8.23",
  "tracing",
  "url",
 ]
@@ -3754,9 +3803,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc1beb996b9d83529a9e75c17a1686767d148d70663143c7854d8b4a09ced362"
 dependencies = [
  "serde",
- "serde_spanned",
- "toml_datetime",
+ "serde_spanned 0.6.9",
+ "toml_datetime 0.6.11",
  "toml_edit",
+]
+
+[[package]]
+name = "toml"
+version = "1.2.3+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
+dependencies = [
+ "indexmap",
+ "serde_core",
+ "serde_spanned 1.1.3",
+ "toml_datetime 1.1.3+spec-1.1.0",
+ "toml_parser",
+ "toml_writer",
+ "winnow 1.0.5",
 ]
 
 [[package]]
@@ -3769,6 +3833,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml_datetime"
+version = "1.1.3+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "173f25c883cd2176a2d8212155638c0a60d484a9d84546d270866f40f56b6e49"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "toml_edit"
 version = "0.22.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3776,10 +3849,19 @@ checksum = "41fe8c660ae4257887cf66394862d21dbca4a6ddd26f04a3560410406a2f819a"
 dependencies = [
  "indexmap",
  "serde",
- "serde_spanned",
- "toml_datetime",
+ "serde_spanned 0.6.9",
+ "toml_datetime 0.6.11",
  "toml_write",
- "winnow",
+ "winnow 0.7.15",
+]
+
+[[package]]
+name = "toml_parser"
+version = "1.1.7+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
+dependencies = [
+ "winnow 1.0.5",
 ]
 
 [[package]]
@@ -3787,6 +3869,12 @@ name = "toml_write"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tower"
@@ -3864,6 +3952,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+ "valuable",
 ]
 
 [[package]]
@@ -4028,8 +4117,15 @@ dependencies = [
  "atomic",
  "getrandom 0.4.3",
  "js-sys",
+ "serde_core",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "valuable"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vcpkg"
@@ -4395,6 +4491,12 @@ checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "winnow"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "wit-bindgen"

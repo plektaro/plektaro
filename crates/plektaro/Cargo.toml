@@ -12,6 +12,8 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+kernoid-runner.workspace = true
+tokio-util.workspace = true
 plektaro-http.workspace = true
 plektaro-service.workspace = true
 plektaro-tui.workspace = true

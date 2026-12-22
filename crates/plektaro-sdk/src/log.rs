@@ -4,13 +4,13 @@
 
 use std::collections::BTreeMap;
 
+use kernoid_base::log::{Clock, EventError, EventHash, Log};
 use kernoid_base::{Sha256Hash, base64url, from_base64url};
 use kernoid_crypt::{
     Domain,
     pq::{HybridKeys, HybridVerifyingKey, VERIFYING_KEY_LEN},
     signed::{Signed, SignedError, device_of},
 };
-use kernoid_log::{Clock, EventError, EventHash, Log};
 
 use crate::events::Payload;
 

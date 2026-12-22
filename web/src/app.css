@@ -364,17 +364,23 @@ a.button {
 }
 
 /* Pull requests. */
-.state-open {
+.state-open,
+.deploy-approved,
+.job-done {
   color: var(--success);
   border-color: var(--success);
 }
 
-.state-merged {
+.state-merged,
+.deploy-done,
+.job-running {
   color: var(--accent);
   border-color: var(--accent);
 }
 
-.state-closed {
+.state-closed,
+.deploy-failed,
+.job-failed {
   color: var(--danger);
   border-color: var(--danger);
 }
@@ -430,4 +436,33 @@ a.button {
   word-break: break-all;
   max-height: 12em;
   overflow: auto;
+}
+
+/* Deployments. */
+.deployment p {
+  margin: 0 0 var(--spacing-s);
+}
+
+.reasons {
+  margin: 0 0 var(--spacing-s);
+  padding-left: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.job-log {
+  max-height: 32rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.job-log .from-event {
+  color: var(--text-muted);
+}
+
+.row h2 {
+  margin: 0;
+}
+
+.row input {
+  width: auto;
 }

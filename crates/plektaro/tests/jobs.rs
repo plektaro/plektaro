@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Jobs from a push to their end (RFC 0002): the real server, the real git and the real runner, which gets the secrets
+//! of an environment only once the deployment is approved. With `PLEKTARO_TEST_DATABASE_URL` against PostgreSQL,
+//! otherwise against SQLite in the folder.
+
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpStream,
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+
+const PLEKTARO: &str = env!("CARGO_BIN_EXE_plektaro");
+const SECRET: &str = "s3cret-of-production";
+
+fn plektaro(dir: &Path, args: &[&str]) -> Output {
+    Command::new(PLEKTARO).args(args).current_dir(dir).env_remove("PLEKTARO_KEY").output().unwrap()
+}
+
+fn text(output: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+}
+
+fn ok(output: Output) -> String {
+    assert!(output.status.success(), "{}", text(&output));
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn git(dir: &Path, args: &[&str]) -> Output {
+    Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.org", "-c", "init.defaultBranch=main"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .unwrap()
+}
+
+/// A program of the test, ended when dropped.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Everything one test needs: a server, two people – the first owns the repository `notes` –, and a work whose
+/// environment `production` takes commits of `main` that one of them approves, but not who pushed.
+struct World {
+    root: PathBuf,
+    address: String,
+    people: [Person; 2],
+    _server: Running,
+}
+
+struct Person {
+    handle: String,
+    token: String,
+    seed: String,
+}
+
+impl World {
+    fn new(name: &str) -> World {
+        let root = std::env::temp_dir().join(format!("plektaro-jobs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let data = root.join("data");
+        let data_arg = data.to_str().unwrap();
+        // A PostgreSQL database outlives the test, and the tests share it, so the handles are new ones.
+        let database = std::env::var("PLEKTARO_TEST_DATABASE_URL").ok();
+        let database: Vec<&str> = database.iter().flat_map(|url| ["--database", url]).collect();
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let people = [("ada", "44"), ("lin", "55")].map(|(handle, seed)| {
+            let handle = format!("{handle}-{name}-{nanos}");
+            let account = |args: &[&str]| {
+                ok(plektaro(&root, &[&["account", "--data", data_arg], &database[..], args].concat())).trim().to_owned()
+            };
+            account(&["add", &handle]);
+            Person { token: account(&["token", &handle]), handle, seed: seed.repeat(32) }
+        });
+        let mut server = Command::new(PLEKTARO)
+            .args(["serve", "--port", "0", "--data", data_arg])
+            .args(&database)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let address = line.split("http://").nth(1).unwrap().split(' ').next().unwrap().to_owned();
+        let world = World { root, address, people, _server: Running(server) };
+        let [ada, lin] = &world.people;
+        world.expect(201, "POST", "/repos", Some(ada), json!({"owner": ada.handle, "name": "notes"}));
+
+        let key = world.path("ada.key");
+        std::fs::write(&key, format!("{}\n", ada.seed)).unwrap();
+        let rules = json!({"rules": {"group": "maintainers"}, "members": {"group": "maintainers"},
+            "groups": {"maintainers": [ada.handle], "ops": [ada.handle, lin.handle]},
+            "protect": [{"refs": "refs/heads/main", "push": {"group": "maintainers"}}],
+            "environment": [{"name": "production", "commits": "refs/heads/main",
+                             "approvals": {"group": "ops", "threshold": 1}, "valid_for": "PT1H"}]});
+        std::fs::write(world.path("rules.json"), rules.to_string()).unwrap();
+        let work = world.path("work");
+        std::fs::create_dir(&work).unwrap();
+        let url = format!("http://x:{}@{}/{}/notes.git", ada.token, world.address, ada.handle);
+        ok(git(&work, &["init", "-q", "--object-format=sha256"]));
+        ok(git(&work, &["remote", "add", "origin", &url]));
+        let (key, rules) = (key.to_str().unwrap().to_owned(), world.path("rules.json"));
+        let init =
+            ["init", "--key", &key, "--name", "notes", "--handle", &ada.handle, "--rules", rules.to_str().unwrap()];
+        ok(plektaro(&work, &init));
+        let server_key = ok(plektaro(&world.root, &["server-key", "--data", data_arg]));
+        let server_key = server_key.lines().find_map(|l| l.strip_prefix("public ")).unwrap();
+        let device = plektaro_wasm::device(json!({"seed": lin.seed}).to_string().as_bytes()).unwrap();
+        let device: Value = serde_json::from_str(&device).unwrap();
+        for event in [
+            json!({"kind": "person", "handle": lin.handle}),
+            json!({"kind": "key_added", "handle": "work", "device": "server", "public": server_key}),
+            json!({"kind": "key_added", "handle": lin.handle, "device": "browser", "public": device["public"]}),
+        ] {
+            ok(plektaro(&work, &["sign", "--key", &key, &event.to_string()]));
+        }
+        world
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+
+    /// The status and the body of an answer of the API.
+    fn ask(&self, method: &str, path: &str, who: Option<&Person>, body: Value) -> (u16, Value) {
+        let mut stream = TcpStream::connect(&self.address).unwrap();
+        let auth = who.map(|p| format!("Authorization: Bearer {}\r\n", p.token)).unwrap_or_default();
+        let body = if body.is_null() { String::new() } else { body.to_string() };
+        let head = format!(
+            "{method} /api/v1{path} HTTP/1.1\r\nHost: {}\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            self.address,
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let status = answer.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap_or(Value::Null))
+    }
+
+    fn expect(&self, status: u16, method: &str, path: &str, who: Option<&Person>, body: Value) -> Value {
+        let (got, answer) = self.ask(method, path, who, body);
+        assert_eq!(got, status, "{method} {path}: {answer}");
+        answer
+    }
+
+    /// The path of the repository in the API.
+    fn repo(&self, rest: &str) -> String {
+        format!("/repos/{}/notes{rest}", self.people[0].handle)
+    }
+
+    /// Commits `.plektaro/ci.toml` and pushes main with the log; what git said.
+    fn push(&self, file: &str) -> String {
+        let work = self.path("work");
+        std::fs::create_dir_all(work.join(".plektaro")).unwrap();
+        std::fs::write(work.join(".plektaro/ci.toml"), file).unwrap();
+        ok(git(&work, &["add", "."]));
+        ok(git(&work, &["commit", "-q", "--allow-empty", "-m", "Jobs"]));
+        if git(&work, &["ls-remote", "--exit-code", "origin", "refs/plektaro/log"]).status.success() {
+            ok(plektaro(&work, &["log", "pull"]));
+        }
+        let pushed = git(&work, &["push", "origin", "main", "refs/plektaro/log:refs/plektaro/log"]);
+        assert!(pushed.status.success(), "{}", text(&pushed));
+        text(&pushed)
+    }
+
+    /// The job `title` of a run, once it is in `state`.
+    fn until(&self, run: i64, title: &str, state: &str) -> Value {
+        let started = Instant::now();
+        loop {
+            let view = self.expect(200, "GET", &self.repo(&format!("/runs/{run}")), None, Value::Null);
+            let job = view["jobs"].as_array().unwrap().iter().find(|job| job["title"] == title).unwrap().clone();
+            if job["state"] == state {
+                return job;
+            }
+            let over = ["done", "failed", "cancelled", "skipped"].iter().any(|over| job["state"] == *over);
+            assert!(!over && started.elapsed() < Duration::from_secs(40), "not {state}: {view}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    fn log(&self, run: i64, title: &str) -> String {
+        let lines = self.expect(200, "GET", &self.repo(&format!("/runs/{run}/jobs/{title}/log")), None, Value::Null);
+        let lines = lines.as_array().unwrap().iter().map(|line| line["text"].as_str().unwrap().to_owned());
+        lines.collect::<Vec<_>>().join("\n")
+    }
+
+    /// Signs `payload` as the web app does in `who`'s browser, and sends it to `path` below the deployments.
+    fn sign(&self, who: &Person, path: &str, payload: Value) -> (u16, Value) {
+        let work = self.expect(200, "GET", &self.repo("/work"), Some(who), Value::Null);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let request = json!({"seed": who.seed, "records": work["records"], "now": now, "payload": payload});
+        let signed: Value =
+            serde_json::from_str(&plektaro_wasm::sign(request.to_string().as_bytes()).unwrap()).unwrap();
+        self.ask("POST", &self.repo(&format!("/deployments/{path}")), Some(who), json!({"record": signed["record"]}))
+    }
+
+    fn approve(&self, who: &Person, request: &str) -> (u16, Value) {
+        self.sign(who, &format!("{request}/approvals"), json!({"kind": "approval", "request": request}))
+    }
+
+    /// The state of a deployment, and who asked for it.
+    fn deployment(&self, request: &str) -> (String, String) {
+        let all = self.expect(200, "GET", &self.repo("/deployments"), None, Value::Null);
+        let found = all["deployments"].as_array().unwrap().iter().find(|d| d["id"] == request).unwrap().clone();
+        (found["state"].as_str().unwrap().into(), found["requester"].as_str().unwrap().into())
+    }
+
+    /// A token for runners of the first person's repositories.
+    fn runner_token(&self, deployments: bool) -> String {
+        let ada = &self.people[0];
+        let body = json!({"title": "here", "deployments": deployments});
+        let made = self.expect(201, "POST", &format!("/owners/{}/runners", ada.handle), Some(ada), body);
+        made["token"].as_str().unwrap().to_owned()
+    }
+
+    fn runner(&self, token: &str) -> Running {
+        let child = Command::new(PLEKTARO)
+            .args(["runner", "--server", &format!("http://{}", self.address), "--work-dir"])
+            .arg(self.path("runner"))
+            .env("PLEKTARO_RUNNER_TOKEN", token)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Running(child)
+    }
+}
+
+/// A job that tests and one that deploys: it leaves what it got in `out`, and prints it.
+fn file(out: &Path) -> String {
+    format!(
+        r#"
+[job.test]
+run = """
+echo "tests of $PLEKTARO_REPOSITORY"
+test -f .plektaro/ci.toml
+test -z "$DEPLOY_KEY"
+git push -q origin HEAD:refs/heads/by-a-job || echo "a job cannot push"
+"""
+
+[job.deploy]
+refs = ["refs/heads/main"]
+needs = ["test"]
+environment = "production"
+secrets = ["DEPLOY_KEY"]
+run = """
+echo "deploying with $DEPLOY_KEY"
+printf '%s\\n%s\\n' "$DEPLOY_KEY" "$GIT_CONFIG_VALUE_0" >> '{}'
+"""
+"#,
+        out.display()
+    )
+}
+
+#[test]
+fn a_job_gets_its_secrets_once_its_deployment_is_approved() {
+    let world = World::new("deploy");
+    let [ada, lin] = &world.people;
+    let out = world.path("deployed");
+    let secret = world.repo("/secrets/production/DEPLOY_KEY");
+
+    // Secrets are for environments of the rules only; who may set them is an admin; no one reads them.
+    world.expect(404, "PUT", &secret, Some(ada), json!({"value": SECRET}));
+    let runners = format!("/owners/{}/runners", ada.handle);
+    world.expect(403, "POST", &runners, Some(lin), json!({"title": "mine"}));
+    world.expect(401, "GET", &runners, None, Value::Null);
+    let said = world.push(&file(&out));
+    assert!(said.contains("run 1 of the jobs for refs/heads/main"), "{said}");
+    world.expect(204, "PUT", &secret, Some(ada), json!({"value": SECRET}));
+    world.expect(403, "PUT", &secret, Some(lin), json!({"value": "other"}));
+    world.expect(404, "PUT", &world.repo("/secrets/staging/DEPLOY_KEY"), Some(ada), json!({"value": SECRET}));
+    let names = world.expect(200, "GET", &world.repo("/secrets"), Some(ada), Value::Null);
+    assert_eq!((names[0]["name"].as_str(), names.to_string().contains(SECRET)), (Some("DEPLOY_KEY"), false));
+
+    // The tests run at once, in a checkout, without the secret; the deployment waits.
+    let token = world.runner_token(false);
+    let runner = world.runner(&token);
+    world.until(1, "test", "done");
+    let log = world.log(1, "test");
+    assert!(log.contains(&format!("tests of {}/notes", ada.handle)) && log.contains("a job cannot push"), "{log}");
+    let request = loop {
+        // The server asks for it in the work's log, for Ada, who pushed.
+        if let Some(request) = world.until(1, "deploy", "waiting")["request"].as_str() {
+            break request.to_owned();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(world.deployment(&request), ("waiting".into(), ada.handle.clone()));
+
+    // Ada may not approve what she asked for. Lin may: then the job runs, with the secret, which its log hides.
+    let (status, answer) = world.approve(ada, &request);
+    assert!(status == 422 && answer.to_string().contains("approval"), "{status} {answer}");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!out.exists(), "not approved, but deployed");
+    assert_eq!(world.approve(lin, &request).0, 201);
+    world.until(1, "deploy", "done");
+    let deployed = std::fs::read_to_string(&out).unwrap();
+    let mut deployed = deployed.lines();
+    assert_eq!(deployed.next(), Some(SECRET));
+    let log = world.log(1, "deploy");
+    assert!(log.contains("deploying with ***") && !log.contains(SECRET), "{log}");
+    // The token the job read the repository with ended with it.
+    let header = format!("http.extraHeader={}", deployed.next().unwrap());
+    let url = format!("http://{}/{}/notes.git", world.address, ada.handle);
+    let late = git(&world.root, &["-c", &header, "ls-remote", &url]);
+    assert!(!late.status.success(), "{}", text(&late));
+
+    // How it ended is signed into the log, which holds.
+    let started = Instant::now();
+    while world.deployment(&request).0 != "done" {
+        assert!(started.elapsed() < Duration::from_secs(20), "not reported");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let mirror = world.path("mirror.git");
+    ok(git(&world.root, &["clone", "-q", "--mirror", &url, mirror.to_str().unwrap()]));
+    let log = ok(plektaro(&mirror, &["verify", "log"]));
+    assert!(log.contains("\nvalid\n"), "{log}");
+
+    // Again, without a runner: Lin approves, and takes it back before one comes. The secret stays where it is.
+    drop(runner);
+    world.expect(403, "POST", &world.repo("/runs/1/again"), Some(lin), Value::Null);
+    let again = world.expect(201, "POST", &world.repo("/runs/1/again"), Some(ada), Value::Null);
+    assert_eq!(again["number"], 2);
+    let runner = world.runner(&token);
+    let waiting = || world.until(2, "deploy", "waiting")["request"].as_str().map(str::to_owned);
+    world.until(2, "test", "done");
+    let request = loop {
+        if let Some(request) = waiting() {
+            break request;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    drop(runner);
+    let (status, answer) = world.approve(lin, &request);
+    assert_eq!(status, 201, "{answer}");
+    world.until(2, "deploy", "ready");
+    let approval = answer["approvals"][0]["id"].clone();
+    let withdrawn = json!({"kind": "approval_withdrawn", "approval": approval});
+    assert_eq!(world.sign(lin, &format!("{request}/withdrawals"), withdrawn).0, 201);
+    let _runner = world.runner(&token);
+    world.until(2, "deploy", "waiting");
+    std::thread::sleep(Duration::from_secs(3));
+    world.until(2, "deploy", "waiting");
+    assert_eq!(std::fs::read_to_string(&out).unwrap().lines().count(), 2, "deployed without an approval");
+
+    // Stopped, it is over in the log too, and no approval brings it back.
+    world.expect(200, "POST", &world.repo("/runs/2/cancel"), Some(ada), Value::Null);
+    world.until(2, "deploy", "cancelled");
+    let started = Instant::now();
+    while world.deployment(&request).0 != "failed" {
+        assert!(started.elapsed() < Duration::from_secs(20), "not reported");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(world.approve(lin, &request).0, 409);
+}
+
+#[test]
+fn jobs_fail_skip_and_stop() {
+    let world = World::new("ends");
+    let ada = &world.people[0];
+    // A file that makes no sense starts a run that says so.
+    world.push("[job.a]\nrun = 'true'\nneeds = ['b']");
+    let run = world.expect(200, "GET", &world.repo("/runs/1"), None, Value::Null);
+    assert!(run["error"].as_str().unwrap().contains("needs \"b\""), "{run}");
+
+    // One that fails keeps those that need it from running; one that is stopped ends early; one no runner is made for
+    // waits. An environment the rules do not have fails its job at once.
+    world.push(
+        r#"
+[job.fails]
+run = "echo no; exit 3"
+[job.after]
+needs = ["fails"]
+run = "true"
+[job.long]
+run = "exec sleep 600"
+[job.elsewhere]
+requires = ["a-machine-there-is-not"]
+run = "true"
+[job.nowhere]
+environment = "staging"
+run = "true"
+"#,
+    );
+    // A runner for deployments only takes none of them.
+    let token = world.runner_token(true);
+    let only = world.runner(&token);
+    let nowhere = world.until(2, "nowhere", "failed");
+    assert!(nowhere["error"].as_str().unwrap().contains("no environment"), "{nowhere}");
+    std::thread::sleep(Duration::from_secs(3));
+    world.until(2, "fails", "ready");
+    drop(only);
+
+    let _runner = world.runner(&world.runner_token(false));
+    let fails = world.until(2, "fails", "failed");
+    assert_eq!(fails["error"], "exit status 3");
+    world.until(2, "after", "skipped");
+    world.until(2, "long", "running");
+    world.expect(422, "POST", &world.repo("/runs/2/again"), Some(ada), Value::Null);
+    world.expect(200, "POST", &world.repo("/runs/2/cancel"), Some(ada), Value::Null);
+    world.until(2, "elsewhere", "cancelled");
+    world.until(2, "long", "cancelled");
+}

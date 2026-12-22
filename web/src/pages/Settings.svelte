@@ -3,6 +3,8 @@
   import { api } from "../lib/api";
   import type { components } from "../lib/api-types";
   import { href } from "../lib/router.svelte";
+  import { session } from "../lib/session.svelte";
+  import Secrets from "./Secrets.svelte";
 
   type Repo = components["schemas"]["RepoView"];
   type Collaborator = components["schemas"]["CollaboratorView"];
@@ -51,9 +53,12 @@
     await load();
   }
 
-  load();
+  // A server without accounts has no private repositories and no collaborators.
+  // svelte-ignore state_referenced_locally
+  if (session.accounts) load();
 </script>
 
+{#if session.accounts}
 <h2>Who sees it</h2>
 <div class="panel row">
   {#if repo.private}
@@ -94,3 +99,6 @@
   <button type="submit">Add</button>
 </form>
 {#if error}<p class="error">{error}</p>{/if}
+{/if}
+
+<Secrets {owner} {name} />

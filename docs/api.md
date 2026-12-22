@@ -38,6 +38,17 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/plekt
 | POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/proposal` | links it to its proposal: `{"record"}`, a `proposal` signed by its author |
 | GET | `/api/v1/repos/{owner}/{name}/work` | the work: its id, name, the records of `refs/plektaro/log` and the keys it knows |
 | POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/merge` | merges it: `{"method": "merge\|squash"}` |
+| GET, POST | `/api/v1/repos/{owner}/{name}/deployments` | the environments and the deployments asked for; asks for one: `{"record"}` |
+| POST | `/api/v1/repos/{owner}/{name}/deployments/{request}/approvals` | approves it: `{"record"}`, an `approval` |
+| POST | `/api/v1/repos/{owner}/{name}/deployments/{request}/withdrawals` | takes an approval back: `{"record"}`, an `approval_withdrawn` |
+| GET | `/api/v1/repos/{owner}/{name}/runs` | what pushes started, newest first; `?commit=` for one commit |
+| GET | `/api/v1/repos/{owner}/{name}/runs/{number}` | a run and its jobs |
+| GET | `/api/v1/repos/{owner}/{name}/runs/{number}/jobs/{job}/log` | a job's log, 2000 lines at once; `?after=` the last one seen |
+| POST | `/api/v1/repos/{owner}/{name}/runs/{number}/again`, `…/cancel` | starts it again as a new run; stops it (write) |
+| GET | `/api/v1/repos/{owner}/{name}/secrets` | the names of the environments' secrets (admin) |
+| PUT, DELETE | `/api/v1/repos/{owner}/{name}/secrets/{environment}/{secret}` | sets a secret: `{"value"}`; forgets it (admin) |
+| GET, POST | `/api/v1/owners/{owner}/runners` | tokens for runners and who uses them; makes one: `{"title", "deployments"}` |
+| DELETE | `/api/v1/owners/{owner}/runners/{id}` | removes a token |
 | GET, POST | `/api/v1/user` | the caller's account; makes it after the first login: `{"handle": "…"}` |
 | GET, POST | `/api/v1/user/keys` | SSH keys; adds one: `{"title": "…", "key": "ssh-ed25519 …"}` |
 | DELETE | `/api/v1/user/keys/{id}` | removes a key |
@@ -95,6 +106,20 @@ the web app, and closing a proposal without a merge.
 
 **OPEN:** pull requests from forks; rebasing, and updating the head from the base; requiring approvals or passing checks per
 branch; a pull request that was merged by a push marked as merged; notifications; editing and deleting comments.
+
+## Deployments
+
+The environments of the work's rules, the deployments asked for and their approvals are all read from the work's log;
+the server keeps nothing beside it. `state` is the verifier's answer at that moment – `waiting`, `approved`, or
+`unknown` if the log is not complete – or what a runner reported: `done`, `failed`. `reasons` says why.
+
+As with reviews, requests, approvals and withdrawals are records signed by the caller's own key. The server takes only
+what can count: a request, by someone who may write, for an environment of the rules in force and a commit it takes; an
+approval by someone of the group, and not of their own request unless the rules say so (422 otherwise, with the
+reason). Nothing is approved once its result is reported (409). A record signed on top of a log in which the same key
+has signed something else since is refused: it would fork the key's chain. Read `…/work` again and sign anew.
+
+How a CI job asks, waits and reports: [Rules and approvals](rules.md#deployments).
 
 **OPEN:** blame, the latest commit of every entry of a folder, archives
 (zip, tar), Markdown shown as Markdown, highlighted code.

@@ -23,6 +23,8 @@ use crate::AppError;
 #[derive(Debug)]
 pub struct LocalWork {
     repo: PathBuf,
+    /// The commit of the log this is.
+    head: Option<String>,
     log: WorkLog,
     verifier: Verifier,
     /// Files of the log that are not records, or not the record their name says.
@@ -54,7 +56,14 @@ impl LocalWork {
             }
             rewritten = log_rewrites_since(&repo, commit, since)?;
         }
-        Ok(LocalWork { verifier: Verifier::new(&log), log, repo, unreadable, rewritten })
+        Ok(LocalWork {
+            verifier: Verifier::new(&log),
+            head: commit.map(str::to_owned),
+            log,
+            repo,
+            unreadable,
+            rewritten,
+        })
     }
 
     /// The records of the log in canonical JSON, as `refs/plektaro/log` keeps them – what a device signs on top of.
@@ -63,6 +72,11 @@ impl LocalWork {
             .records()
             .map(|(_, signed)| String::from_utf8(signed.to_canonical()).expect("canonical JSON is UTF-8"))
             .collect()
+    }
+
+    /// Whether the log has the event `id`.
+    pub(crate) fn has(&self, id: &str) -> bool {
+        id.parse().is_ok_and(|id| self.log.get(&id).is_some())
     }
 
     /// The keys the work knows.
@@ -170,7 +184,7 @@ impl LocalWork {
     fn write(mut self, device: &mut Device, payload: &Payload, message: &str) -> Result<String, AppError> {
         let id = device.write(&mut self.log, now_ms(), payload).map_err(|e| AppError::Work(e.to_string()))?;
         let files: Vec<_> = self.log.files().collect();
-        append_log(&self.repo, &files, message)?;
+        append_log(&self.repo, self.head.as_deref(), &files, message)?;
         Ok(id.to_string())
     }
 }
@@ -262,7 +276,7 @@ fn server_moves(
     (log, attested, refused)
 }
 
-/// The log with the server's head of it added (KPR 0013, 4), if the work takes the server's key.
+/// The log with the server's head of it added (KPR 0013, 3), if the work takes the server's key.
 fn with_head(mut log: WorkLog, server: &mut ServerPush) -> Option<WorkLog> {
     let head = Payload::head_of(log.events());
     let id = server.device.write(&mut log, now_ms(), &head).ok()?;
@@ -288,7 +302,7 @@ pub fn post_receive(repo: &Path, changes: &[RefChange], server: &mut ServerPush)
             return Ok(Vec::new());
         };
         let files: Vec<_> = log.files().collect();
-        match append_log(repo, &files, "Record a push") {
+        match append_log(repo, work.head.as_deref(), &files, "Record a push") {
             Ok(_) => {
                 let mut done: Vec<String> = attested.into_iter().map(|r| format!("signed the move of {r}")).collect();
                 done.push("signed a head of the log".into());
@@ -332,15 +346,15 @@ pub fn add_record(
             return Err(AppError::Record("the log has it already".into()));
         }
         let verifier = Verifier::new(&log);
-        if let Some(problem) = verifier.problems().iter().find(|p| p.event == Some(id)) {
-            return Err(AppError::Record(problem.text.clone()));
+        if let Some(problem) = new_problem(&work.verifier, &verifier) {
+            return Err(AppError::Record(problem.to_owned()));
         }
         let signed = log.get(&id).expect("just inserted");
         let payload: Payload = signed.event().payload().map_err(|e| AppError::Record(format!("not readable: {e}")))?;
         let signer = verifier.holder(signed.key()).ok_or_else(|| AppError::Record("an unknown key".into()))?.to_owned();
         check(&verifier, &signer, &payload).map_err(AppError::Record)?;
         let files: Vec<_> = log.files().collect();
-        match append_log(repo, &files, "Record a signed event") {
+        match append_log(repo, work.head.as_deref(), &files, "Record a signed event") {
             Ok(_) => return Ok(Taken { id: id.to_string(), signer, payload }),
             Err(GitError::Git(_)) => continue,
             Err(error) => return Err(error.into()),
@@ -349,21 +363,42 @@ pub fn add_record(
     Err(AppError::Work("the log kept moving; the event is not recorded".into()))
 }
 
+/// What is wrong with a log that was not wrong with it before an event came – with the event itself, or with its
+/// device's chain: a fork, when it was signed on top of an older log.
+fn new_problem<'a>(before: &Verifier, after: &'a Verifier) -> Option<&'a str> {
+    after.problems().iter().find(|p| !before.problems().contains(p)).map(|p| p.text.as_str())
+}
+
 /// Signs `payload` with the server's key into `refs/plektaro/log`, if the work takes it from the server. Its id.
 pub fn server_sign(repo: &Path, server: &mut Device, payload: &Payload) -> Result<String, AppError> {
+    sign_taken(repo, server, payload, "Record an event of the server", |_, _| Ok(()))
+}
+
+/// Signs `payload` with this device's key into `refs/plektaro/log`, if the work takes it – no problem the verifier
+/// finds – and `check`, given the log with it and whose key it is, agrees. Its id.
+pub(crate) fn sign_taken(
+    repo: &Path,
+    device: &mut Device,
+    payload: &Payload,
+    message: &str,
+    check: impl Fn(&Verifier, &str) -> Result<(), String>,
+) -> Result<String, AppError> {
+    let key = device.key_id();
     for _ in 0..5 {
         let work = LocalWork::open(repo)?;
         if work.verifier.rules().is_none() {
             return Err(AppError::NoWork);
         }
         let mut log = work.log.clone();
-        let id = server.write(&mut log, now_ms(), payload).map_err(|e| AppError::Work(e.to_string()))?;
+        let id = device.write(&mut log, now_ms(), payload).map_err(|e| AppError::Work(e.to_string()))?;
         let verifier = Verifier::new(&log);
-        if let Some(problem) = verifier.problems().iter().find(|p| p.event == Some(id)) {
-            return Err(AppError::Record(format!("the work does not take it from the server: {}", problem.text)));
+        if let Some(problem) = new_problem(&work.verifier, &verifier) {
+            return Err(AppError::Record(format!("the work does not take it from this key: {problem}")));
         }
+        let signer = verifier.holder(&key).ok_or_else(|| AppError::Record("an unknown key".into()))?;
+        check(&verifier, signer).map_err(AppError::Record)?;
         let files: Vec<_> = log.files().collect();
-        match append_log(repo, &files, "Record an event of the server") {
+        match append_log(repo, work.head.as_deref(), &files, message) {
             Ok(_) => return Ok(id.to_string()),
             Err(GitError::Git(_)) => continue,
             Err(error) => return Err(error.into()),
@@ -544,7 +579,7 @@ fn has_merges(repo: &Path, old: &str, new: &str) -> Result<bool, GitError> {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 

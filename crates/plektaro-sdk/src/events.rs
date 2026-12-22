@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! The kinds of events of a work (RFC 0001, 7) – what a device writes and the verifier reads. Each is the payload of a
-//! kernoid-log event: the members of its kind beside the frame (`type`, `kind`, `time`, `seq`, `prev`).
+//! The kinds of events of a work (RFC 0001, 7) – what a device writes and the verifier reads. Each is the payload of an
+//! event of kernoid's log: the members of its kind beside the frame (`type`, `kind`, `time`, `seq`, `prev`).
 //!
 //! Members a later version adds are kept by the log as they are (it stores the canonical bytes) and ignored here;
 //! kinds this version does not know are skipped by the verifier.
@@ -195,7 +195,7 @@ pub enum Payload {
         /// The result.
         result: Outcome,
     },
-    /// What the signer has of the log, now (KPR 0013, 4): a checkpoint of the log as it was before this
+    /// What the signer has of the log, now (KPR 0013, 3): a checkpoint of the log as it was before this
     /// event – a server writes one with every push. A copy that lacks what a head names is not complete, and a device
     /// that holds a head finds out when it is shown an older copy.
     #[serde(rename = "kernoid_head")]
@@ -221,8 +221,8 @@ pub struct ChainEnd {
 
 impl Payload {
     /// The head of what `log` holds.
-    pub fn head_of(log: &kernoid_log::Log) -> Self {
-        let checkpoint = kernoid_log::checkpoint::Checkpoint::of(log);
+    pub fn head_of(log: &kernoid_base::log::Log) -> Self {
+        let checkpoint = kernoid_base::log::checkpoint::Checkpoint::of(log);
         let heads = checkpoint
             .heads
             .iter()

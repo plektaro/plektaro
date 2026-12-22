@@ -48,6 +48,7 @@ pub async fn ssh_command(
     account: &str,
     request: &str,
     protocol: Option<&str>,
+    database: Option<&str>,
 ) -> Result<std::process::Command, AppError> {
     let request = SshRequest::parse(request)?;
     let account = accounts.get(account).await.map_err(|e| AppError::Work(e.to_string()))?;
@@ -56,7 +57,7 @@ pub async fn ssh_command(
         Service::ReceivePack => Permission::Write,
     };
     accounts.require(Some(&account.handle), &request.repo, needed).await?;
-    let mut repositories = Repositories::open(data)?;
+    let mut repositories = Repositories::open(data)?.with_hook_env(crate::hook_env(data, database)?);
     let key = crate::server_key_file(data);
     if key.exists() {
         repositories = repositories.with_server_key(key);

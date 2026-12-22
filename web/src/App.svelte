@@ -34,7 +34,11 @@
   async function logout() {
     const answer = await fetch("/auth/logout", { method: "POST", headers: CSRF });
     const { next } = (await answer.json()) as { next: string | null };
-    window.location.assign(next ?? "/");
+    if (!next) return window.location.assign("/");
+    // The provider ends its session too, and sends the browser back here.
+    const url = new URL(next);
+    url.searchParams.set("post_logout_redirect_uri", `${location.origin}/`);
+    window.location.assign(url);
   }
 
   loadSession();

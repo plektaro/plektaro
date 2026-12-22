@@ -608,7 +608,7 @@ async fn pull_requests_are_opened_reviewed_and_merged() {
     let data = folder.join("data");
     let workspace = Workspace::open(&data).unwrap();
     let pulls = Pulls::new(plektaro_service::Database::open(&data, None).await.unwrap());
-    let router = router_full(workspace, Mode::Open, None, Some(pulls));
+    let router = router_full(workspace, Mode::Open, None, Some(pulls), None);
     let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
     assert_eq!(
         call(&router, "POST", "/api/v1/repos", Some(r#"{"owner":"ada","name":"notes"}"#)).await.0,

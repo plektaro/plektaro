@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! `.plektaro/ci.toml`: the jobs of a repository (RFC 0002, 2). It is read from the commit that was pushed, so that what
+//! runs is what the commit says – and what an approval of a deployment of that commit covers.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use plektaro_sdk::rules::glob;
+use serde::{Deserialize, Serialize};
+
+/// Where a repository keeps it.
+pub const CI_FILE: &str = ".plektaro/ci.toml";
+/// The most jobs of one file.
+const JOBS_MAX: usize = 100;
+/// The longest a job runs unless it says otherwise, and the longest it may say, in minutes.
+const MINUTES: (u64, u64) = (60, 24 * 60);
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    #[serde(default)]
+    job: BTreeMap<String, JobSpec>,
+}
+
+fn every_branch() -> Vec<String> {
+    vec!["refs/heads/**".into()]
+}
+
+/// A job as the file has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobSpec {
+    /// The refs whose pushes start it, as globs; every branch by default.
+    #[serde(default = "every_branch")]
+    pub refs: Vec<String>,
+    /// The shell script it runs in a checkout of the commit.
+    pub run: String,
+    /// The jobs that must be done first.
+    #[serde(default)]
+    pub needs: Vec<String>,
+    /// The environment of the work's rules it deploys to: it waits for the approval they ask for.
+    #[serde(default)]
+    pub environment: Option<String>,
+    /// The secrets of the environment it gets, as variables of the same names.
+    #[serde(default)]
+    pub secrets: Vec<String>,
+    /// Variables.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// The container image it runs in, which needs `sh` and `git`; without one, it runs on the runner itself.
+    #[serde(default)]
+    pub image: Option<String>,
+    /// A container's memory (`2g`) and processors (`1.5`), as podman and docker take them.
+    #[serde(default)]
+    pub memory: Option<String>,
+    #[serde(default)]
+    pub cpus: Option<String>,
+    /// What its runner must offer, such as `linux-arm64`.
+    #[serde(default)]
+    pub requires: Vec<String>,
+    /// How long it may run.
+    #[serde(default)]
+    pub timeout_minutes: Option<u64>,
+}
+
+impl JobSpec {
+    /// How a runner runs it: in a container or as a process of its own.
+    pub fn kind(&self) -> &'static str {
+        match self.image {
+            Some(_) => "container",
+            None => "process",
+        }
+    }
+
+    /// The longest it may run, in seconds.
+    pub fn timeout_seconds(&self) -> u64 {
+        self.timeout_minutes.unwrap_or(MINUTES.0) * 60
+    }
+}
+
+/// Whether `name` may name a job, or an environment's secrets on the server.
+fn plain(name: &str) -> bool {
+    (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// Whether `name` may name a variable or a secret: a name of the shell, but none the server sets, nor one that would
+/// change how the checkout works.
+pub fn variable(name: &str) -> bool {
+    let first = name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+    first
+        && name.len() <= 100
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !["PLEKTARO_", "GIT_", "LD_", "DYLD_"].iter().any(|taken| name.to_ascii_uppercase().starts_with(taken))
+}
+
+fn check(title: &str, spec: &JobSpec, all: &BTreeMap<String, JobSpec>) -> Result<(), String> {
+    let wrong = |why: String| Err(format!("job {title}: {why}"));
+    if !plain(title) {
+        return Err(format!("a job is named with 1–64 letters, digits, '-' and '_', not {title:?}"));
+    }
+    if spec.run.trim().is_empty() {
+        return wrong("run is empty".into());
+    }
+    if let Some(needed) = spec.needs.iter().find(|n| !all.contains_key(*n)) {
+        return wrong(format!("needs {needed:?}, which there is not"));
+    }
+    if let Some(name) = spec.env.keys().chain(&spec.secrets).find(|name| !variable(name)) {
+        return wrong(format!("{name:?} may not name a variable"));
+    }
+    if let Some(name) = spec.secrets.iter().find(|name| spec.env.contains_key(*name)) {
+        return wrong(format!("{name} is a variable and a secret"));
+    }
+    if spec.environment.is_none() && !spec.secrets.is_empty() {
+        return wrong("secrets belong to an environment: name the one it deploys to".into());
+    }
+    if spec.timeout_minutes.is_some_and(|m| m == 0 || m > MINUTES.1) {
+        return wrong(format!("timeout_minutes is 1 to {}", MINUTES.1));
+    }
+    match &spec.image {
+        Some(image) if image.is_empty() || image.starts_with('-') => wrong(format!("{image:?} is no image")),
+        None if spec.memory.is_some() || spec.cpus.is_some() => wrong("memory and cpus are a container's".into()),
+        _ => Ok(()),
+    }
+}
+
+/// The jobs a push of `reference` starts, each after those it needs. What is wrong with the file, if something is –
+/// also in a job this push does not start.
+pub fn jobs(text: &str, reference: &str) -> Result<Vec<(String, JobSpec)>, String> {
+    let File { job: all } = toml::from_str(text).map_err(|e| format!("{CI_FILE}: {e}"))?;
+    if all.len() > JOBS_MAX {
+        return Err(format!("{CI_FILE}: at most {JOBS_MAX} jobs"));
+    }
+    for (title, spec) in &all {
+        check(title, spec, &all).map_err(|why| format!("{CI_FILE}: {why}"))?;
+    }
+    // Every job after those it needs; a round without one is a circle.
+    let (mut order, mut placed) = (Vec::new(), BTreeSet::new());
+    while order.len() < all.len() {
+        let next: Vec<_> = all
+            .iter()
+            .filter(|(title, spec)| !placed.contains(*title) && spec.needs.iter().all(|n| placed.contains(n)))
+            .collect();
+        if next.is_empty() {
+            return Err(format!("{CI_FILE}: jobs need each other in a circle"));
+        }
+        for (title, spec) in next {
+            placed.insert(title);
+            order.push((title.clone(), spec.clone()));
+        }
+    }
+    let starts = |spec: &JobSpec| spec.refs.iter().any(|pattern| glob(pattern, reference));
+    order.retain(|(_, spec)| starts(spec));
+    for (title, spec) in &order {
+        if let Some(needed) = spec.needs.iter().find(|n| !order.iter().any(|(t, _)| t == *n)) {
+            return Err(format!("{CI_FILE}: job {title} needs {needed}, which does not run for {reference}"));
+        }
+    }
+    Ok(order)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = r#"
+        [job.deploy]
+        refs = ["refs/heads/main"]
+        needs = ["test"]
+        environment = "production"
+        secrets = ["DEPLOY_KEY"]
+        run = "./deploy.sh"
+
+        [job.test]
+        run = "make test"
+    "#;
+
+    fn titles(text: &str, reference: &str) -> Vec<String> {
+        jobs(text, reference).unwrap().into_iter().map(|(title, _)| title).collect()
+    }
+
+    #[test]
+    fn a_push_starts_the_jobs_of_its_ref_in_order() {
+        assert_eq!(titles(FILE, "refs/heads/main"), ["test", "deploy"]);
+        assert_eq!(titles(FILE, "refs/heads/feature/x"), ["test"]);
+        assert!(titles(FILE, "refs/tags/v1").is_empty());
+        assert!(titles("", "refs/heads/main").is_empty());
+    }
+
+    #[test]
+    fn a_file_that_makes_no_sense_says_why() {
+        for (text, why) in [
+            ("[job.a]", "missing field `run`"),
+            ("[job.a]\nrun = ''", "run is empty"),
+            ("[job.a]\nrun = 'x'\nscret = 1", "unknown field"),
+            ("[job.a]\nrun = 'x'\nneeds = ['b']", "there is not"),
+            ("[job.a]\nrun = 'x'\nneeds = ['b']\n[job.b]\nrun = 'x'\nneeds = ['a']", "circle"),
+            ("[job.a]\nrun = 'x'\nsecrets = ['KEY']", "belong to an environment"),
+            ("[job.a]\nrun = 'x'\nenv = { GIT_DIR = 'y' }", "may not name a variable"),
+            ("[job.a]\nrun = 'x'\nenv = { ld_preload = 'y' }", "may not name a variable"),
+            ("[job.a]\nrun = 'x'\nimage = '--privileged'", "is no image"),
+            ("[job.a]\nrun = 'x'\ntimeout_minutes = 100000", "timeout_minutes"),
+            ("[job.a]\nrun = 'x'\nneeds = ['b']\n[job.b]\nrun = 'x'\nrefs = ['refs/tags/*']", "does not run for"),
+        ] {
+            let error = jobs(text, "refs/heads/main").unwrap_err();
+            assert!(error.contains(why), "{text}: {error}");
+        }
+    }
+}

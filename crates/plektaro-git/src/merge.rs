@@ -186,6 +186,7 @@ impl Repositories {
         if let Some(pusher) = &env.pusher {
             push.env("PLEKTARO_PUSHER", pusher);
         }
+        push.envs(env.more.iter().map(|(name, value)| (*name, value)));
         push.args(["push", "--porcelain", "--quiet", "--atomic"])
             .arg(format!("--force-with-lease={target}:{base}"))
             .arg(&path)

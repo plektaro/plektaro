@@ -36,7 +36,8 @@ use tokio_util::io::ReaderStream;
 use utoipa::{OpenApi, ToSchema};
 
 use plektaro_service::{
-    Account, AccountError, Accounts, AppError, Git, Permission, PullError, Pulls, RepoInfo, Service, Workspace,
+    Account, AccountError, Accounts, AppError, Git, JOB_TOKEN, JobError, Jobs, Permission, PullError, Pulls, RepoInfo,
+    Service, Workspace,
 };
 
 use access::PermissionView;
@@ -89,6 +90,21 @@ use access::PermissionView;
         pulls::review,
         pulls::propose,
         pulls::work,
+        deployments::deployments,
+        deployments::request_deployment,
+        deployments::approve_deployment,
+        deployments::withdraw_approval,
+        jobs::runs,
+        jobs::run,
+        jobs::log,
+        jobs::again,
+        jobs::cancel,
+        jobs::secrets,
+        jobs::set_secret,
+        jobs::remove_secret,
+        jobs::runners,
+        jobs::add_runner_token,
+        jobs::remove_runner_token,
         server,
         health,
         ready,
@@ -199,6 +215,10 @@ impl From<AppError> for ApiError {
             AppError::Pull(PullError::NotFound(_)) => StatusCode::NOT_FOUND,
             AppError::Pull(PullError::Exists(_) | PullError::State(..) | PullError::Linked(_)) => StatusCode::CONFLICT,
             AppError::Pull(PullError::Invalid(_)) => StatusCode::UNPROCESSABLE_ENTITY,
+            AppError::Jobs(JobError::NotFound(_)) => StatusCode::NOT_FOUND,
+            AppError::Jobs(JobError::Invalid(_)) => StatusCode::UNPROCESSABLE_ENTITY,
+            AppError::Jobs(JobError::NotHolder) => StatusCode::CONFLICT,
+            AppError::Jobs(JobError::Key(_)) => StatusCode::INTERNAL_SERVER_ERROR,
             AppError::NoRepositories => StatusCode::SERVICE_UNAVAILABLE,
             AppError::Account(
                 AccountError::Handle(_) | AccountError::Key(_) | AccountError::Title | AccountError::KeyTaken,
@@ -226,7 +246,8 @@ impl From<AppError> for ApiError {
             | AppError::Account(AccountError::Import(_)) => StatusCode::INTERNAL_SERVER_ERROR,
             // What the database says stays in the server's log.
             AppError::Account(AccountError::Database(_) | AccountError::Open(_))
-            | AppError::Pull(PullError::Database(_)) => {
+            | AppError::Pull(PullError::Database(_))
+            | AppError::Jobs(JobError::Database(_)) => {
                 eprintln!("plektaro: {error}");
                 return ApiError(StatusCode::INTERNAL_SERVER_ERROR, "the server's database failed".into());
             }
@@ -276,6 +297,8 @@ struct Shared {
     lfs: Option<plektaro_service::Lfs>,
     /// The pull requests, if the server keeps them – in its database, open or not.
     pulls: Option<Pulls>,
+    /// The jobs, if the server runs any.
+    jobs: Option<Jobs>,
 }
 
 /// Who sent a request.
@@ -745,6 +768,17 @@ async fn git_allowed(
     name: &str,
     service: Service,
 ) -> Result<Option<String>, Response> {
+    if let (Some(jobs), Some(token)) = (&shared.jobs, token(headers).filter(|t| t.starts_with(JOB_TOKEN))) {
+        // A running job reads its own repository, and nothing else.
+        return match jobs.job_token(&token).await {
+            Ok(Some(repo)) if repo.owner == owner && repo.name == repo_name(name) => match service {
+                Service::UploadPack => Ok(None),
+                Service::ReceivePack => Err(git_refusal(StatusCode::FORBIDDEN, "a job may not push")),
+            },
+            Ok(_) => Err(git_unauthorized("the job's token is not valid here")),
+            Err(error) => Err(git_error(error)),
+        };
+    }
     let caller = match shared.caller(&axum::http::Method::GET, headers).await {
         Ok(caller) => caller,
         Err(ApiError(StatusCode::UNAUTHORIZED, text)) => return Err(git_unauthorized(&text)),
@@ -935,16 +969,17 @@ pub fn router_with(workspace: Workspace, mode: Mode, lfs: Option<plektaro_servic
         Mode::Accounts { accounts, .. } => Some(Pulls::new(accounts.database().clone())),
         Mode::Open => None,
     };
-    router_full(workspace, mode, lfs, pulls)
+    router_full(workspace, mode, lfs, pulls, None)
 }
 
-/// The routes of a server with Git LFS (`lfs`) and pull requests (`pulls`), if it has them – an open server too keeps
-/// them in a database.
+/// The routes of a server with Git LFS (`lfs`), pull requests (`pulls`) and `jobs`, if it has them – an open server
+/// too keeps them in a database.
 pub fn router_full(
     workspace: Workspace,
     mode: Mode,
     lfs: Option<plektaro_service::Lfs>,
     pulls: Option<Pulls>,
+    jobs: Option<Jobs>,
 ) -> Router {
     let api = Router::new()
         .route("/openapi.json", get(openapi_json))
@@ -979,6 +1014,27 @@ pub fn router_full(
         .route("/repos/{owner}/{name}/pulls/{number}/reviews", post(pulls::review))
         .route("/repos/{owner}/{name}/pulls/{number}/proposal", post(pulls::propose))
         .route("/repos/{owner}/{name}/work", get(pulls::work))
+        .route("/repos/{owner}/{name}/deployments", get(deployments::deployments).post(deployments::request_deployment))
+        .route("/repos/{owner}/{name}/deployments/{request}/approvals", post(deployments::approve_deployment))
+        .route("/repos/{owner}/{name}/deployments/{request}/withdrawals", post(deployments::withdraw_approval))
+        .route("/repos/{owner}/{name}/runs", get(jobs::runs))
+        .route("/repos/{owner}/{name}/runs/{number}", get(jobs::run))
+        .route("/repos/{owner}/{name}/runs/{number}/again", post(jobs::again))
+        .route("/repos/{owner}/{name}/runs/{number}/cancel", post(jobs::cancel))
+        .route("/repos/{owner}/{name}/runs/{number}/jobs/{job}/log", get(jobs::log))
+        .route("/repos/{owner}/{name}/secrets", get(jobs::secrets))
+        .route(
+            "/repos/{owner}/{name}/secrets/{environment}/{secret}",
+            put(jobs::set_secret).delete(jobs::remove_secret),
+        )
+        .route("/owners/{owner}/runners", get(jobs::runners).post(jobs::add_runner_token))
+        .route("/owners/{owner}/runners/{id}", delete(jobs::remove_runner_token))
+        // The routes of runners (KPR 0018, 4.2). OPEN: results of jobs.
+        .route("/queue/runners/register", post(jobs::register))
+        .route("/queue/runners/{id}/claim", post(jobs::claim))
+        .route("/queue/jobs/{id}/heartbeat", post(jobs::heartbeat))
+        .route("/queue/jobs/{id}/logs", post(jobs::append).layer(axum::extract::DefaultBodyLimit::max(64 << 20)))
+        .route("/queue/jobs/{id}/finish", post(jobs::finish))
         .route("/user/orgs", get(access::user_orgs))
         .route("/orgs", post(access::create_org))
         .route("/orgs/{org}", get(access::org))
@@ -1008,8 +1064,15 @@ pub fn router_full(
         Mode::Open => (None, None),
         Mode::Accounts { accounts, login } => (Some(accounts), login),
     };
-    let shared =
-        Shared { git: workspace.git().ok(), accounts, login, lfs, pulls, workspace: Arc::new(Mutex::new(workspace)) };
+    let shared = Shared {
+        git: workspace.git().ok(),
+        accounts,
+        login,
+        lfs,
+        pulls,
+        jobs,
+        workspace: Arc::new(Mutex::new(workspace)),
+    };
     let logging_in = match shared.login.clone() {
         Some(login) => Login::routes::<Login>().with_state(login),
         None => Router::new(),
@@ -1019,12 +1082,14 @@ pub fn router_full(
 
 /// Serves a workspace at `host` and `port` until interrupted (Ctrl-C, or SIGTERM as an orchestrator sends it) – then
 /// takes no new connections and finishes the requests it has; `ready` is told the address. An open server only
-/// listens on the device itself.
+/// listens on the device itself. Looks after the `jobs` meanwhile.
+#[allow(clippy::too_many_arguments, reason = "each is one part of the server")]
 pub async fn serve(
     workspace: Workspace,
     mode: Mode,
     lfs: Option<plektaro_service::Lfs>,
     pulls: Option<Pulls>,
+    jobs: Option<Jobs>,
     host: IpAddr,
     port: u16,
     ready: impl FnOnce(SocketAddr),
@@ -1033,12 +1098,28 @@ pub async fn serve(
         return Err(std::io::Error::other("an open server only listens on the device itself (127.0.0.1 or ::1)"));
     }
     let listener = tokio::net::TcpListener::bind(SocketAddr::from((host, port))).await?;
-    ready(listener.local_addr()?);
-    axum::serve(listener, router_full(workspace, mode, lfs, pulls)).with_graceful_shutdown(stopped()).await
+    let address = listener.local_addr()?;
+    ready(address);
+    if let Some(jobs) = &jobs {
+        // Unless it was told where others reach it.
+        jobs.set_url(&format!("http://{address}"));
+        tokio::spawn(jobs.clone().look_after());
+    }
+    let stop = {
+        let jobs = jobs.clone();
+        async move {
+            stopped().await;
+            // Runners waiting for a job would hold the server up.
+            if let Some(jobs) = jobs {
+                jobs.stop();
+            }
+        }
+    };
+    axum::serve(listener, router_full(workspace, mode, lfs, pulls, jobs)).with_graceful_shutdown(stop).await
 }
 
 /// When the program is asked to stop: Ctrl-C, or SIGTERM where there are signals.
-async fn stopped() {
+pub async fn stopped() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
@@ -1062,6 +1143,8 @@ async fn stopped() {
 
 mod access;
 mod browse;
+mod deployments;
+mod jobs;
 mod lfs;
 mod pulls;
 pub mod sessions;

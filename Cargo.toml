@@ -33,19 +33,18 @@ futures-util = "=0.3.34"
 getrandom = "=0.4.3"
 http = "=1.5.0"
 http-body-util = "=0.1.5"
-# kernoid's signed events, checkpoints and heads (KPR 0013) and kernoid-blob's signed links are not released
-# yet: its main at that commit until a release of kernoid on crates.io.
-# kernoid's login for other programs' servers (KPR 0009, 2): 0.8 is younger than 14 days.
 jiff = "=1.1.0"
-kernoid-auth = { version = "=0.7.0", default-features = false, features = ["axum", "postgres"] }
-kernoid-blob = { git = "https://github.com/kernoid/kernoid", rev = "dc084202fb60829edd9a239c900e509757fc6dbc", features = ["s3"] }
-kernoid-base = { git = "https://github.com/kernoid/kernoid", rev = "dc084202fb60829edd9a239c900e509757fc6dbc" }
-kernoid-crypt = { git = "https://github.com/kernoid/kernoid", rev = "dc084202fb60829edd9a239c900e509757fc6dbc" }
-kernoid-log = { git = "https://github.com/kernoid/kernoid", rev = "dc084202fb60829edd9a239c900e509757fc6dbc" }
+# kernoid 0.9.0 (2026-12-20): an exception to the 14 days, allowed by the maintainer on 2026-12-22 – it replaces a Git
+# revision (scripts/check-age.py). The login for other programs' servers: KPR 0009, 2; signed events, checkpoints and
+# heads: KPR 0013.
+kernoid-auth = { version = "=0.9.0", default-features = false, features = ["axum", "postgres"] }
+kernoid-base = { version = "=0.9.0", features = ["log"] }
+kernoid-blob = { version = "=0.9.0", features = ["s3"] }
+kernoid-crypt = "=0.9.0"
+# Runs the jobs of a work on another machine (KPR 0018, 4) – `plektaro runner`.
+kernoid-runner = "=0.9.0"
 ratatui = "=0.30.2"
 rust-embed = { version = "=8.13.0", features = ["mime-guess"] }
-# serde: an exception to the 14 days, allowed by the maintainer on 2026-12-19 – 1.0.229 is yanked and kernoid needs
-# at least it; 1.0.230 (2026-12-08) is old enough from 2026-12-22.
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 sha2 = "=0.11.1"
@@ -53,8 +52,10 @@ sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-toki
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "process", "io-util"] }
 tokio-util = { version = "=0.7.20", features = ["io"] }
+toml = "=1.2.3"
 tower = { version = "=0.5.3", features = ["util"] }
 url = "=2.5.9"
+uuid = { version = "=1.28.0", features = ["v7"] }
 utoipa = { version = "=6.0.0", features = ["axum_extras"] }
 
 [workspace.lints.rust]

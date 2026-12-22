@@ -24,6 +24,9 @@ tokio.workspace = true
 sqlx.workspace = true
 kernoid-base.workspace = true
 kernoid-blob.workspace = true
+kernoid-crypt = { workspace = true, features = ["seal", "secret"] }
+toml.workspace = true
+uuid.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 

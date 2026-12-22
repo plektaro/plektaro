@@ -13,6 +13,7 @@ interface Module {
   plk_free(ptr: number, len: number): void;
   plk_device(ptr: number, len: number): number;
   plk_sign(ptr: number, len: number): number;
+  plk_deployment(ptr: number, len: number): number;
 }
 
 let loading: Promise<Module> | null = null;
@@ -37,7 +38,7 @@ function load(): Promise<Module> {
   return loading;
 }
 
-async function call<T>(name: "plk_device" | "plk_sign", request: unknown): Promise<T> {
+async function call<T>(name: "plk_device" | "plk_sign" | "plk_deployment", request: unknown): Promise<T> {
   const module = await load();
   const input = new TextEncoder().encode(JSON.stringify(request));
   const ptr = module.plk_alloc(input.length);
@@ -92,4 +93,16 @@ export function key(seed: string): Promise<Key> {
 /** Signs `payload` (one of RFC 0001's kinds, with `kind`) on top of the log's `records`. */
 export function sign(seed: string, records: string[], payload: Record<string, unknown>): Promise<Signed> {
   return call<Signed>("plk_sign", { seed, records, now: Date.now(), payload });
+}
+
+/** What a deployment is for, as its signed record in the log says. */
+export interface Deployment {
+  environment: string;
+  commit: string;
+  requester: string;
+}
+
+/** The deployment `request` (its event's id) in the log's `records`, read and checked here rather than by the server. */
+export function deployment(records: string[], request: string): Promise<Deployment> {
+  return call<Deployment>("plk_deployment", { records, request });
 }

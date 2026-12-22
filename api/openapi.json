@@ -954,6 +954,179 @@
         }
       }
     },
+    "/api/v1/owners/{owner}/runners": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "The tokens for runners of a person's or an organisation's repositories, and the runners that use them.",
+        "operationId": "runners",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RunnerTokenView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Makes a token for runners of a person's or an organisation's repositories; its answer is the one time it is shown.",
+        "operationId": "add_runner_token",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRunnerToken"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunnerTokenView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/owners/{owner}/runners/{id}": {
+      "delete": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Removes a token for runners: those that use it get no more jobs, and lose those they run.",
+        "operationId": "remove_runner_token",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/ready": {
       "get": {
         "tags": [],
@@ -1701,6 +1874,328 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/deployments": {
+      "get": {
+        "tags": [
+          "deployments"
+        ],
+        "summary": "The environments of a repository's work and the deployments asked for.",
+        "operationId": "deployments",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentsView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "deployments"
+        ],
+        "summary": "Asks for a deployment: a `deployment_request` signed by the caller's key, for those who may write.",
+        "operationId": "request_deployment",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRecord"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/deployments/{request}/approvals": {
+      "post": {
+        "tags": [
+          "deployments"
+        ],
+        "summary": "Approves a deployment: an `approval` of it, signed by the caller's key – by someone whose approval counts.",
+        "operationId": "approve_deployment",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "request",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRecord"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/deployments/{request}/withdrawals": {
+      "post": {
+        "tags": [
+          "deployments"
+        ],
+        "summary": "Withdraws an approval of a deployment: an `approval_withdrawn` signed by the one who approved.",
+        "operationId": "withdraw_approval",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "request",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRecord"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
             "content": {
               "application/json": {
                 "schema": {
@@ -2564,6 +3059,586 @@
         }
       }
     },
+    "/api/v1/repos/{owner}/{name}/runs": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "The runs of a repository's jobs, newest first, at most 50.",
+        "operationId": "runs",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "commit",
+            "in": "query",
+            "description": "Only the runs of this commit.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/JobRunView"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/runs/{number}": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "A run.",
+        "operationId": "run",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRunView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/runs/{number}/again": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Starts the jobs of a run that is over again, as a new run – for those who may write. A deployment needs its approval\nanew.",
+        "operationId": "again",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRunView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/runs/{number}/cancel": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Stops a run – for those who may write.",
+        "operationId": "cancel",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRunView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/runs/{number}/jobs/{job}/log": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "The log of a job, at most 2000 lines at once.",
+        "operationId": "log",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "job",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Only the lines after this one.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LogLineView"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/secrets": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "The names of the secrets of a repository's environments – for its admins.",
+        "operationId": "secrets",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SecretView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/secrets/{environment}/{secret}": {
+      "put": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Sets a secret of an environment that the rules in force name – for the repository's admins. A job gets it only once\nits deployment there is approved.",
+        "operationId": "set_secret",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "secret",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewSecret"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Forgets a secret – for the repository's admins.",
+        "operationId": "remove_secret",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "secret",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/repos/{owner}/{name}/work": {
       "get": {
         "tags": [
@@ -3000,6 +4075,42 @@
   },
   "components": {
     "schemas": {
+      "ApprovalView": {
+        "type": "object",
+        "description": "An approval of a deployment.",
+        "required": [
+          "id",
+          "signer",
+          "created",
+          "withdrawn"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When, in seconds since 1970, by the signer's clock."
+          },
+          "expires": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Until when it holds, RFC 3339, if it says."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its event, `sha256:…`."
+          },
+          "signer": {
+            "type": "string",
+            "description": "Who signed it."
+          },
+          "withdrawn": {
+            "type": "boolean",
+            "description": "Whether it was withdrawn."
+          }
+        }
+      },
       "ChangeView": {
         "type": "string",
         "description": "How a file changed.",
@@ -3311,6 +4422,107 @@
         ],
         "description": "What is at a path of a commit."
       },
+      "DeploymentState": {
+        "type": "string",
+        "description": "Where a deployment stands.",
+        "enum": [
+          "waiting",
+          "approved",
+          "done",
+          "failed",
+          "unknown"
+        ]
+      },
+      "DeploymentView": {
+        "type": "object",
+        "description": "A deployment someone asked for.",
+        "required": [
+          "id",
+          "environment",
+          "commit",
+          "requester",
+          "created",
+          "state",
+          "reasons",
+          "approvals"
+        ],
+        "properties": {
+          "approvals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApprovalView"
+            },
+            "description": "Its approvals, oldest first – those that do not count, too."
+          },
+          "commit": {
+            "type": "string",
+            "description": "The commit."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When, in seconds since 1970, by the signer's clock."
+          },
+          "environment": {
+            "type": "string",
+            "description": "The environment's name."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its `deployment_request` event, `sha256:…` – what approvals name."
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Why, in English."
+          },
+          "requester": {
+            "type": "string",
+            "description": "Who asked: a person's handle, or `work` for a run that names no one."
+          },
+          "run": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunView",
+                "description": "The CI run that asked, if one did."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/DeploymentState",
+            "description": "Where it stands."
+          }
+        }
+      },
+      "DeploymentsView": {
+        "type": "object",
+        "description": "A work's environments and deployments.",
+        "required": [
+          "environments",
+          "deployments"
+        ],
+        "properties": {
+          "deployments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeploymentView"
+            },
+            "description": "The deployments asked for, newest first, at most 100."
+          },
+          "environments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnvironmentView"
+            },
+            "description": "The environments of the rules in force."
+          }
+        }
+      },
       "DiffView": {
         "type": "object",
         "description": "What changed.",
@@ -3372,6 +4584,56 @@
             "format": "int64",
             "description": "Its size in bytes, for files and links.",
             "minimum": 0
+          }
+        }
+      },
+      "EnvironmentView": {
+        "type": "object",
+        "description": "Where a work is deployed to, as the rules in force say.",
+        "required": [
+          "name",
+          "commits",
+          "group",
+          "approvers",
+          "threshold",
+          "requester_counts"
+        ],
+        "properties": {
+          "approvers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The persons in it."
+          },
+          "commits": {
+            "type": "string",
+            "description": "The refs whose commits go there: a glob such as `refs/tags/v*`."
+          },
+          "group": {
+            "type": "string",
+            "description": "The group that approves."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "requester_counts": {
+            "type": "boolean",
+            "description": "Whether the approval of the person who asked counts."
+          },
+          "threshold": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many of them must approve.",
+            "minimum": 0
+          },
+          "valid_for": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How long an approval holds, an ISO 8601 duration such as `PT1H`; none if for good."
           }
         }
       },
@@ -3465,6 +4727,127 @@
           "title": {
             "type": "string",
             "description": "What the item is called."
+          }
+        }
+      },
+      "JobRunView": {
+        "type": "object",
+        "description": "What a push started.",
+        "required": [
+          "number",
+          "reference",
+          "commit",
+          "created",
+          "jobs"
+        ],
+        "properties": {
+          "by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who pushed, or started it again."
+          },
+          "commit": {
+            "type": "string",
+            "description": "The commit."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When, in seconds since 1970."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What is wrong with `.plektaro/ci.toml`, if something is: then it has no jobs."
+          },
+          "jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JobView"
+            },
+            "description": "Its jobs, each after those it needs."
+          },
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its number in the repository."
+          },
+          "reference": {
+            "type": "string",
+            "description": "The ref that was pushed."
+          }
+        }
+      },
+      "JobStateView": {
+        "type": "string",
+        "description": "Where a job stands.",
+        "enum": [
+          "blocked",
+          "waiting",
+          "ready",
+          "running",
+          "done",
+          "failed",
+          "cancelled",
+          "skipped"
+        ]
+      },
+      "JobView": {
+        "type": "object",
+        "description": "A job of a run.",
+        "required": [
+          "title",
+          "state"
+        ],
+        "properties": {
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The environment it deploys to."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it did not end well."
+          },
+          "finished": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it ended, in seconds since 1970."
+          },
+          "request": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its deployment, `sha256:…`: the request in the work's log that approvals name."
+          },
+          "started": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When a runner took it, in seconds since 1970."
+          },
+          "state": {
+            "$ref": "#/components/schemas/JobStateView",
+            "description": "Where it stands."
+          },
+          "title": {
+            "type": "string",
+            "description": "Its name in `.plektaro/ci.toml`."
           }
         }
       },
@@ -3565,6 +4948,36 @@
           "text": {
             "type": "string",
             "description": "The line."
+          }
+        }
+      },
+      "LogLineView": {
+        "type": "object",
+        "description": "A line of a job's log.",
+        "required": [
+          "seq",
+          "at",
+          "stream",
+          "text"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When, in seconds since 1970."
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its number, from 1."
+          },
+          "stream": {
+            "type": "string",
+            "description": "`stdout`, `stderr`, or `event` for what the runner says itself."
+          },
+          "text": {
+            "type": "string",
+            "description": "The line, without the job's secrets."
           }
         }
       },
@@ -3822,6 +5235,36 @@
           "verdict": {
             "$ref": "#/components/schemas/VerdictView",
             "description": "The verdict."
+          }
+        }
+      },
+      "NewRunnerToken": {
+        "type": "object",
+        "description": "A token for runners to make.",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "deployments": {
+            "type": "boolean",
+            "description": "Give its runners only jobs that deploy to an environment, once approved."
+          },
+          "title": {
+            "type": "string",
+            "description": "What to call it."
+          }
+        }
+      },
+      "NewSecret": {
+        "type": "object",
+        "description": "The value of a secret.",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "The value: text of at most 48 KiB. No one can read it back."
           }
         }
       },
@@ -4235,6 +5678,127 @@
           "member",
           "owner"
         ]
+      },
+      "RunView": {
+        "type": "object",
+        "description": "The CI run that asked for a deployment.",
+        "required": [
+          "id",
+          "url"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Its id in its CI system."
+          },
+          "url": {
+            "type": "string",
+            "description": "Where to see it, as the run said – shown as a link only if it is one of the web."
+          }
+        }
+      },
+      "RunnerTokenView": {
+        "type": "object",
+        "description": "What lets runners in.",
+        "required": [
+          "id",
+          "title",
+          "deployments",
+          "created",
+          "runners"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was made, in seconds since 1970."
+          },
+          "deployments": {
+            "type": "boolean",
+            "description": "Whether its runners get only jobs that deploy, once approved."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id."
+          },
+          "runners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunnerView"
+            },
+            "description": "The runners that use it."
+          },
+          "title": {
+            "type": "string",
+            "description": "What it is called."
+          },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The token itself – only in the answer that made it."
+          }
+        }
+      },
+      "RunnerView": {
+        "type": "object",
+        "description": "A runner.",
+        "required": [
+          "name",
+          "capabilities",
+          "kinds",
+          "last_seen"
+        ],
+        "properties": {
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What it offers."
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "How it runs jobs: `process`, `container`."
+          },
+          "last_seen": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it last asked for a job, in seconds since 1970."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          }
+        }
+      },
+      "SecretView": {
+        "type": "object",
+        "description": "A secret of an environment: its name only.",
+        "required": [
+          "environment",
+          "name",
+          "updated"
+        ],
+        "properties": {
+          "environment": {
+            "type": "string",
+            "description": "The environment."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name, and that of the variable a job finds it in."
+          },
+          "updated": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was set, in seconds since 1970."
+          }
+        }
       },
       "ServerView": {
         "type": "object",

@@ -197,6 +197,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/owners/{owner}/runners": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The tokens for runners of a person's or an organisation's repositories, and the runners that use them. */
+        get: operations["runners"];
+        put?: never;
+        /** Makes a token for runners of a person's or an organisation's repositories; its answer is the one time it is shown. */
+        post: operations["add_runner_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/owners/{owner}/runners/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Removes a token for runners: those that use it get no more jobs, and lose those they run. */
+        delete: operations["remove_runner_token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ready": {
         parameters: {
             query?: never;
@@ -350,6 +385,58 @@ export interface paths {
         get: operations["contents"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/deployments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The environments of a repository's work and the deployments asked for. */
+        get: operations["deployments"];
+        put?: never;
+        /** Asks for a deployment: a `deployment_request` signed by the caller's key, for those who may write. */
+        post: operations["request_deployment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/deployments/{request}/approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approves a deployment: an `approval` of it, signed by the caller's key – by someone whose approval counts. */
+        post: operations["approve_deployment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/deployments/{request}/withdrawals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Withdraws an approval of a deployment: an `approval_withdrawn` signed by the one who approved. */
+        post: operations["withdraw_approval"];
         delete?: never;
         options?: never;
         head?: never;
@@ -517,6 +604,132 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repos/{owner}/{name}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The runs of a repository's jobs, newest first, at most 50. */
+        get: operations["runs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/runs/{number}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A run. */
+        get: operations["run"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/runs/{number}/again": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts the jobs of a run that is over again, as a new run – for those who may write. A deployment needs its approval
+         *     anew.
+         */
+        post: operations["again"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/runs/{number}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops a run – for those who may write. */
+        post: operations["cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/runs/{number}/jobs/{job}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The log of a job, at most 2000 lines at once. */
+        get: operations["log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The names of the secrets of a repository's environments – for its admins. */
+        get: operations["secrets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/secrets/{environment}/{secret}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Sets a secret of an environment that the rules in force name – for the repository's admins. A job gets it only once
+         *     its deployment there is approved.
+         */
+        put: operations["set_secret"];
+        post?: never;
+        /** Forgets a secret – for the repository's admins. */
+        delete: operations["remove_secret"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repos/{owner}/{name}/work": {
         parameters: {
             query?: never;
@@ -663,6 +876,22 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description An approval of a deployment. */
+        ApprovalView: {
+            /**
+             * Format: int64
+             * @description When, in seconds since 1970, by the signer's clock.
+             */
+            created: number;
+            /** @description Until when it holds, RFC 3339, if it says. */
+            expires?: string | null;
+            /** @description Its event, `sha256:…`. */
+            id: string;
+            /** @description Who signed it. */
+            signer: string;
+            /** @description Whether it was withdrawn. */
+            withdrawn: boolean;
+        };
         /**
          * @description How a file changed.
          * @enum {string}
@@ -767,6 +996,41 @@ export interface components {
             /** @enum {string} */
             type: "file";
         };
+        /**
+         * @description Where a deployment stands.
+         * @enum {string}
+         */
+        DeploymentState: "waiting" | "approved" | "done" | "failed" | "unknown";
+        /** @description A deployment someone asked for. */
+        DeploymentView: {
+            /** @description Its approvals, oldest first – those that do not count, too. */
+            approvals: components["schemas"]["ApprovalView"][];
+            /** @description The commit. */
+            commit: string;
+            /**
+             * Format: int64
+             * @description When, in seconds since 1970, by the signer's clock.
+             */
+            created: number;
+            /** @description The environment's name. */
+            environment: string;
+            /** @description Its `deployment_request` event, `sha256:…` – what approvals name. */
+            id: string;
+            /** @description Why, in English. */
+            reasons: string[];
+            /** @description Who asked: a person's handle, or `work` for a run that names no one. */
+            requester: string;
+            run?: components["schemas"]["RunView"] | null;
+            /** @description Where it stands. */
+            state: components["schemas"]["DeploymentState"];
+        };
+        /** @description A work's environments and deployments. */
+        DeploymentsView: {
+            /** @description The deployments asked for, newest first, at most 100. */
+            deployments: components["schemas"]["DeploymentView"][];
+            /** @description The environments of the rules in force. */
+            environments: components["schemas"]["EnvironmentView"][];
+        };
         /** @description What changed. */
         DiffView: {
             /** @description Every file. */
@@ -792,6 +1056,26 @@ export interface components {
              * @description Its size in bytes, for files and links.
              */
             size?: number | null;
+        };
+        /** @description Where a work is deployed to, as the rules in force say. */
+        EnvironmentView: {
+            /** @description The persons in it. */
+            approvers: string[];
+            /** @description The refs whose commits go there: a glob such as `refs/tags/v*`. */
+            commits: string;
+            /** @description The group that approves. */
+            group: string;
+            /** @description Its name. */
+            name: string;
+            /** @description Whether the approval of the person who asked counts. */
+            requester_counts: boolean;
+            /**
+             * Format: int32
+             * @description How many of them must approve.
+             */
+            threshold: number;
+            /** @description How long an approval holds, an ISO 8601 duration such as `PT1H`; none if for good. */
+            valid_for?: string | null;
         };
         /** @description A file that changed. */
         FileDiffView: {
@@ -825,6 +1109,57 @@ export interface components {
              */
             id: number;
             /** @description What the item is called. */
+            title: string;
+        };
+        /** @description What a push started. */
+        JobRunView: {
+            /** @description Who pushed, or started it again. */
+            by?: string | null;
+            /** @description The commit. */
+            commit: string;
+            /**
+             * Format: int64
+             * @description When, in seconds since 1970.
+             */
+            created: number;
+            /** @description What is wrong with `.plektaro/ci.toml`, if something is: then it has no jobs. */
+            error?: string | null;
+            /** @description Its jobs, each after those it needs. */
+            jobs: components["schemas"]["JobView"][];
+            /**
+             * Format: int64
+             * @description Its number in the repository.
+             */
+            number: number;
+            /** @description The ref that was pushed. */
+            reference: string;
+        };
+        /**
+         * @description Where a job stands.
+         * @enum {string}
+         */
+        JobStateView: "blocked" | "waiting" | "ready" | "running" | "done" | "failed" | "cancelled" | "skipped";
+        /** @description A job of a run. */
+        JobView: {
+            /** @description The environment it deploys to. */
+            environment?: string | null;
+            /** @description Why it did not end well. */
+            error?: string | null;
+            /**
+             * Format: int64
+             * @description When it ended, in seconds since 1970.
+             */
+            finished?: number | null;
+            /** @description Its deployment, `sha256:…`: the request in the work's log that approvals name. */
+            request?: string | null;
+            /**
+             * Format: int64
+             * @description When a runner took it, in seconds since 1970.
+             */
+            started?: number | null;
+            /** @description Where it stands. */
+            state: components["schemas"]["JobStateView"];
+            /** @description Its name in `.plektaro/ci.toml`. */
             title: string;
         };
         /** @description An SSH key of an account. */
@@ -872,6 +1207,23 @@ export interface components {
              */
             old?: number | null;
             /** @description The line. */
+            text: string;
+        };
+        /** @description A line of a job's log. */
+        LogLineView: {
+            /**
+             * Format: int64
+             * @description When, in seconds since 1970.
+             */
+            at: number;
+            /**
+             * Format: int64
+             * @description Its number, from 1.
+             */
+            seq: number;
+            /** @description `stdout`, `stderr`, or `event` for what the runner says itself. */
+            stream: string;
+            /** @description The line, without the job's secrets. */
             text: string;
         };
         /** @description A member of an organisation. */
@@ -972,6 +1324,18 @@ export interface components {
             record?: string | null;
             /** @description The verdict. */
             verdict: components["schemas"]["VerdictView"];
+        };
+        /** @description A token for runners to make. */
+        NewRunnerToken: {
+            /** @description Give its runners only jobs that deploy to an environment, once approved. */
+            deployments?: boolean;
+            /** @description What to call it. */
+            title: string;
+        };
+        /** @description The value of a secret. */
+        NewSecret: {
+            /** @description The value: text of at most 48 KiB. No one can read it back. */
+            value: string;
         };
         /** @description A new access token. */
         NewToken: {
@@ -1120,6 +1484,57 @@ export interface components {
          * @enum {string}
          */
         RoleView: "member" | "owner";
+        /** @description The CI run that asked for a deployment. */
+        RunView: {
+            /** @description Its id in its CI system. */
+            id: string;
+            /** @description Where to see it, as the run said – shown as a link only if it is one of the web. */
+            url: string;
+        };
+        /** @description What lets runners in. */
+        RunnerTokenView: {
+            /**
+             * Format: int64
+             * @description When it was made, in seconds since 1970.
+             */
+            created: number;
+            /** @description Whether its runners get only jobs that deploy, once approved. */
+            deployments: boolean;
+            /** @description Its id. */
+            id: string;
+            /** @description The runners that use it. */
+            runners: components["schemas"]["RunnerView"][];
+            /** @description What it is called. */
+            title: string;
+            /** @description The token itself – only in the answer that made it. */
+            token?: string | null;
+        };
+        /** @description A runner. */
+        RunnerView: {
+            /** @description What it offers. */
+            capabilities: string[];
+            /** @description How it runs jobs: `process`, `container`. */
+            kinds: string[];
+            /**
+             * Format: int64
+             * @description When it last asked for a job, in seconds since 1970.
+             */
+            last_seen: number;
+            /** @description Its name. */
+            name: string;
+        };
+        /** @description A secret of an environment: its name only. */
+        SecretView: {
+            /** @description The environment. */
+            environment: string;
+            /** @description Its name, and that of the variable a job finds it in. */
+            name: string;
+            /**
+             * Format: int64
+             * @description When it was set, in seconds since 1970.
+             */
+            updated: number;
+        };
         /** @description What a server offers, for the web app. */
         ServerView: {
             /** @description Whether it has accounts; if not, everyone may do everything. */
@@ -1918,6 +2333,136 @@ export interface operations {
             };
         };
     };
+    runners: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerTokenView"][];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    add_runner_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewRunnerToken"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerTokenView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    remove_runner_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     ready: {
         parameters: {
             query?: never;
@@ -2413,6 +2958,220 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deployments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentsView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    request_deployment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewRecord"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    approve_deployment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                request: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewRecord"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    withdraw_approval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                request: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewRecord"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2948,6 +3707,357 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RefsView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    runs: {
+        parameters: {
+            query?: {
+                /** @description Only the runs of this commit. */
+                commit?: string;
+            };
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobRunView"][];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobRunView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    again: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobRunView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobRunView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    log: {
+        parameters: {
+            query?: {
+                /** @description Only the lines after this one. */
+                after?: number;
+            };
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                number: number;
+                job: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogLineView"][];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    secrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretView"][];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    set_secret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                environment: string;
+                secret: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewSecret"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    remove_secret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                environment: string;
+                secret: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
             404: {

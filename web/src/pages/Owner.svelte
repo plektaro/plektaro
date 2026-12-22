@@ -5,6 +5,7 @@
   import { href } from "../lib/router.svelte";
   import { session } from "../lib/session.svelte";
   import RepoList from "./RepoList.svelte";
+  import Runners from "./Runners.svelte";
 
   type Repo = components["schemas"]["RepoView"];
   type Org = components["schemas"]["OrgView"];
@@ -51,6 +52,10 @@
     error = problem?.error ?? "";
     await load();
   }
+
+  /** Whether the caller decides over the runners: the person themself, an owner of the organisation, or anyone on an
+   *  open server. */
+  const mine = $derived(!session.accounts || session.user?.handle === owner || org?.role === "owner");
 
   load();
 </script>
@@ -110,4 +115,5 @@
     {/each}
   </ul>
 {/if}
+{#if mine}<Runners {owner} />{/if}
 {#if error}<p class="error">{error}</p>{/if}

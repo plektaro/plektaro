@@ -1,0 +1,91 @@
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+# RFC 0002 – Jobs and secrets
+
+- **Status:** draft, 2026-12-22
+- **Builds on:** RFC 0001 (sections 7.6 and 9); kernoid's KPR 0018, section 4 (the runners' protocol)
+
+## 1. What it is for
+
+RFC 0001 says when a deployment is approved. An approval is a lock only if whoever holds the secrets asks for it.
+This RFC makes the server that holder: it runs the jobs a push starts, keeps the secrets of environments, and hands them
+to a job only when the verifier says that its deployment may go ahead.
+
+The runners' protocol is kernoid's (decided 2026-12-22, instead of Forgejo's): `kernoid-runner` and
+`plektaro runner`, which is the same code, both work. The queue is plektaro's own, as kernoid's needs PostgreSQL and a
+plektaro server may have SQLite only.
+
+## 2. The jobs of a commit
+
+`.plektaro/ci.toml` names them. The server reads it from the commit that was pushed, never from another one: an
+approval of a commit covers what its jobs do.
+
+```toml
+[job.test]
+run = "make test"
+
+[job.deploy]
+refs = ["refs/tags/v*"]           # globs as in RFC 0001; default: every branch
+environment = "production"        # one of the rules; waits for its approvals
+secrets = ["DEPLOY_KEY"]          # of that environment, as variables
+run = "./deploy.sh"
+```
+
+Further members: `needs` (jobs that must be done first), `env` (variables), `image` with `memory` and `cpus` (a
+container), `requires` (what the runner must offer), `timeout_minutes` (60 by default, a day at most). Unknown
+members are errors. A file that is wrong starts a run that says why. `secrets` without `environment` is an error.
+
+A job runs `run` with `sh -e` in a fresh checkout of the commit. It finds `PLEKTARO_REPOSITORY`,
+`PLEKTARO_REPOSITORY_URL`, `PLEKTARO_COMMIT`, `PLEKTARO_REF`, `PLEKTARO_RUN`, `PLEKTARO_JOB` and
+`PLEKTARO_ENVIRONMENT`, and reads its own repository, and only that, with a token that ends with the job.
+
+## 3. From the push to the end
+
+| State | Meaning |
+|---|---|
+| `blocked` | jobs it needs are not done |
+| `waiting` | it deploys, and its deployment is not approved |
+| `ready` | it waits for a runner |
+| `running` | a runner has it, and says so every few seconds |
+| `done`, `failed`, `cancelled` | it ended |
+| `skipped` | a job it needs did not end well |
+
+1. The push is checked and recorded as before (RFC 0001, 7.3 and 11). Then its runs start.
+2. For a job with an environment the server signs a `deployment_request` with its own key – `by` is the person who
+   pushed, `run` the run. If the rules do not know the environment or do not take the commit, or the work has not added
+   the server's key, the job fails.
+3. Once the request is approved, the job is `ready`.
+4. When a runner takes it, **the verifier is asked again, at that moment**, for that request, environment and commit.
+   If an approval was withdrawn or has expired, the job goes back to `waiting`; no secret has left the server.
+5. The server signs `deployed` with the result. A job that never ran `failed`.
+
+A job without an environment whose runner stops is given to another, three times at most. One that deploys is not: how far
+it got is unknown, so a person starts it again, as a new run that needs a new approval.
+
+## 4. Secrets
+
+- They belong to an environment of the rules in force. There are none for other jobs.
+- The server keeps them sealed (XChaCha20-Poly1305, bound to repository, environment and name) with a key in its
+  folder, not in its database. No interface gives them back.
+- They go to the runner in the answer that hands it the job, and are never in the stored job.
+- Their values are taken out of the log and of error messages, line by line; lines shorter than 4 bytes are not. A job
+  that encodes a secret before it prints it gives it away.
+
+## 5. Whom this trusts
+
+- **The runner's machine.** Whoever may push to a repository runs programs on the runners of its owner. A job without a
+  container can read and change what the runner's user can, and leave something behind for the next job. Therefore
+  a token can be limited to approved deployments: such a runner never runs what no one approved.
+- **The approvers.** The approval covers the commit with its jobs; they are the ones who look at `run`.
+- **The server** and its operator, who can read the secrets.
+
+Jobs of people who may not push do not exist, as there are no pull requests from other copies yet.
+
+## 6. Open
+
+- Jobs of untrusted code: isolation (KPR 0018 has it open as well).
+- Results (files) of jobs; caches; schedules; starting jobs by hand; a matrix.
+- Required checks: a rule in RFC 0001 that a merge needs a job to be `done`.
+- An annotated tag as the commit of a deployment: the log records the tag's own id, so only lightweight tags match.
+- How long runs and logs are kept.
+- Service accounts for runners (KPR 0018, 4.1) instead of tokens.
+- `by` in `deployment_request` is proposed in RFC 0001 and used here.

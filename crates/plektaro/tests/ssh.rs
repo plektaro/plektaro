@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Git over SSH, as sshd runs plektaro: `ssh keys` answers AuthorizedKeysCommand, the key may only run `ssh serve`.
-//! sshd itself is played by a script that does what it does with that answer – it needs root to run as a server.
+//! Once with a script that does what sshd does with that answer, and once with a real sshd, which runs without root
+//! as long as people log in as the user it runs as; without an sshd on the machine, that part is left out.
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -68,9 +69,60 @@ fn post(address: &str, path: &str, token: &str, body: &str) -> String {
     answer
 }
 
+/// Where systems keep sshd. It wants to be started by its absolute path.
+const SSHDS: [&str; 2] = ["/usr/sbin/sshd", "/run/current-system/sw/bin/sshd"];
+
+/// A real sshd on a free port of this machine, set up as docs/server.md says, and the client's configuration that finds
+/// it as `code.test`.
+fn real_sshd(root: &Path, data: &Path, sshd: &str, user: &str) -> (Server, PathBuf) {
+    let host_key = root.join("host");
+    ok(run(root, "ssh-keygen", &["-q", "-t", "ed25519", "-N", "", "-f", host_key.to_str().unwrap()], &[]));
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // `env` stands for the program installed as root's, which sshd insists on; PATH is where the server finds git.
+    let config = format!(
+        "Port {port}\nListenAddress 127.0.0.1\nHostKey {host}\nPidFile none\nPasswordAuthentication no\n\
+         KbdInteractiveAuthentication no\nAuthorizedKeysFile none\n\
+         AuthorizedKeysCommand /usr/bin/env {PLEKTARO} ssh --data {data} keys %t %k\n\
+         AuthorizedKeysCommandUser {user}\nAcceptEnv GIT_PROTOCOL\nSetEnv PATH={path}\nDisableForwarding yes\n\
+         PermitTTY no\n",
+        host = host_key.display(),
+        data = data.display(),
+        path = std::env::var("PATH").unwrap(),
+    );
+    let file = root.join("sshd_config");
+    std::fs::write(&file, config).unwrap();
+    let log = std::fs::File::create(root.join("sshd.log")).unwrap();
+    let child = Command::new(sshd).args(["-D", "-e", "-f"]).arg(&file).stderr(log).spawn().unwrap();
+    let server = Server(child, format!("127.0.0.1:{port}"));
+    let up = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        TcpStream::connect(&server.1).is_ok()
+    });
+    assert!(up, "sshd did not start: {}", std::fs::read_to_string(root.join("sshd.log")).unwrap());
+    let client = root.join("ssh_config");
+    let config = format!(
+        "Host code.test\n  HostName 127.0.0.1\n  Port {port}\n  StrictHostKeyChecking no\n  \
+         UserKnownHostsFile /dev/null\n  IdentitiesOnly yes\n  IdentityAgent none\n  BatchMode yes\n  LogLevel ERROR\n",
+    );
+    std::fs::write(&client, config).unwrap();
+    (server, client)
+}
+
 #[test]
-fn git_over_ssh_through_sshd() {
-    let root = std::env::temp_dir().join(format!("plektaro-ssh-{}", std::process::id()));
+fn git_over_ssh_as_sshd_runs_it() {
+    git_over_ssh("played", None);
+}
+
+#[test]
+fn git_over_ssh_through_a_real_sshd() {
+    match SSHDS.into_iter().find(|sshd| Path::new(sshd).exists()) {
+        Some(sshd) => git_over_ssh("real", Some(sshd)),
+        None => eprintln!("no sshd here: left out"),
+    }
+}
+
+fn git_over_ssh(name: &str, real: Option<&str>) {
+    let root = std::env::temp_dir().join(format!("plektaro-ssh-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let data = root.join("data");
@@ -134,9 +186,20 @@ fn git_over_ssh_through_sshd() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&sshd, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    let user = match real {
+        Some(_) => ok(run(&root, "id", &["-un"], &[])).trim().to_owned(),
+        None => "git".to_owned(),
+    };
+    let real = real.map(|sshd| real_sshd(&root, &data, sshd, &user));
+    let scp = |repo: &str| format!("{user}@code.test:{repo}");
+    let notes = format!("ssh://{user}@code.test/ada/notes.git");
     let as_ = |key: &Path| -> Vec<(&'static str, PathBuf)> {
+        let ssh = match &real {
+            Some((_, config)) => format!("ssh -F {} -i {}", config.display(), key.with_extension("").display()).into(),
+            None => sshd.clone(),
+        };
         vec![
-            ("GIT_SSH_COMMAND", sshd.clone()),
+            ("GIT_SSH_COMMAND", ssh),
             ("GIT_SSH_VARIANT", PathBuf::from("ssh")),
             ("PLEKTARO", PathBuf::from(PLEKTARO)),
             ("DATA", data.clone()),
@@ -154,19 +217,16 @@ fn git_over_ssh_through_sshd() {
     ok(git(&work, &ada_key, &["init", "-q", "--object-format=sha256", "-b", "main"]));
     ok(git(&work, &ada_key, &["commit", "-q", "--allow-empty", "-m", "First"]));
     // Ada pushes over SSH (URL and scp-like form), Lin may not, Eve's key is unknown.
-    ok(git(&work, &ada_key, &["push", "-q", "ssh://git@code.test/ada/notes.git", "main"]));
-    refused(
-        git(&work, &lin_key, &["push", "ssh://git@code.test/ada/notes.git", "main:other"]),
-        "this needs the permission write on ada/notes",
-    );
+    ok(git(&work, &ada_key, &["push", "-q", &notes, "main"]));
+    refused(git(&work, &lin_key, &["push", &notes, "main:other"]), "this needs the permission write on ada/notes");
     // A private repository is not there for Lin.
-    refused(git(&root, &lin_key, &["clone", "-q", "git@code.test:ada/diary", "diary"]), "no repository ada/diary");
-    ok(git(&root, &ada_key, &["clone", "-q", "git@code.test:ada/diary", "diary"]));
-    refused(git(&work, &eve_key, &["push", "git@code.test:ada/notes.git", "main:other"]), "Permission denied");
+    refused(git(&root, &lin_key, &["clone", "-q", &scp("ada/diary"), "diary"]), "no repository ada/diary");
+    ok(git(&root, &ada_key, &["clone", "-q", &scp("ada/diary"), "diary"]));
+    refused(git(&work, &eve_key, &["push", &scp("ada/notes.git"), "main:other"]), "Permission denied");
     // Everyone with an account reads, with protocol v2 (GIT_PROTOCOL, as with AcceptEnv) and v0.
     for (version, dir) in [("2", "clone-v2"), ("0", "clone-v0")] {
         let protocol = format!("protocol.version={version}");
-        ok(git(&root, &lin_key, &["-c", &protocol, "clone", "-q", "git@code.test:ada/notes", dir]));
+        ok(git(&root, &lin_key, &["-c", &protocol, "clone", "-q", &scp("ada/notes"), dir]));
         assert_eq!(
             ok(git(&root.join(dir), &lin_key, &["rev-parse", "HEAD"])),
             ok(git(&work, &ada_key, &["rev-parse", "HEAD"]))
@@ -179,4 +239,14 @@ fn git_over_ssh_through_sshd() {
         .output()
         .unwrap();
     refused(shell, "only git upload-pack and git receive-pack");
+    if let Some((_, config)) = &real {
+        let ssh = |more: &[&str]| {
+            let (config, key) = (config.to_str().unwrap(), root.join("ada"));
+            let host = format!("{user}@code.test");
+            let base = ["-F", config, "-i", key.to_str().unwrap(), "-o", "ExitOnForwardFailure=yes"];
+            run(&root, "ssh", &[&base[..], &more[..more.len() - 1], &[&host], &more[more.len() - 1..]].concat(), &[])
+        };
+        refused(ssh(&["id"]), "only git upload-pack and git receive-pack");
+        refused(ssh(&["-R", "0:127.0.0.1:1", "id"]), "forward");
+    }
 }

@@ -7,17 +7,21 @@ use std::{
     io::{BufRead, Read},
     net::IpAddr,
     path::PathBuf,
+    time::Duration,
 };
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 
+use kernoid_runner::{Client, Config, Credentials};
 use plektaro_http::{LoginSettings, Mode};
 use plektaro_service::{
-    Accounts, Answer, Device, LocalWork, Outcome, Payload, RefChange, RuleSet, ServerPush, Workspace, authorized_key,
-    default_key_file, load_device, merge_remote_log, new_device, post_receive, pre_receive, server_key_file,
-    ssh_command,
+    Accounts, Answer, DeployOutcome, DeployRequest, Device, Jobs, LocalWork, Outcome, Payload, RefChange, RuleSet, Run,
+    ServerPush, Workspace, authorized_key, default_key_file, load_device, merge_remote_log, new_device, post_receive,
+    pre_receive, report_deployment, request_deployment, server_key_file, ssh_command, start_jobs, wait_for_approval,
 };
+
+use tokio_util::sync::CancellationToken;
 
 /// Where every work comes together: branches, merges and signed approvals for any kind of work.
 #[derive(Debug, Parser)]
@@ -171,6 +175,46 @@ enum Command {
         #[command(subcommand)]
         what: LogCommand,
     },
+    /// Deployments from a CI job, with any Git server: asks for one, waits until it is approved, reports the result.
+    Deploy {
+        /// The repository.
+        #[arg(long, default_value = ".", global = true)]
+        repo: PathBuf,
+        /// The remote whose log has the approvals.
+        #[arg(long, default_value = "origin", global = true)]
+        remote: String,
+        #[command(subcommand)]
+        what: Deploy,
+    },
+    /// Runs the jobs of a server's repositories on this machine (RFC 0002). They run whatever the repositories' writers
+    /// push: as this user, unless in a container. The token comes from $PLEKTARO_RUNNER_TOKEN or a file, never from an
+    /// argument.
+    Runner {
+        /// The server, e.g. https://code.example.org – plain HTTP only on this machine.
+        #[arg(long)]
+        server: String,
+        /// A file with the runner's token (made on the owner's page, or with POST /api/v1/owners/<owner>/runners).
+        #[arg(long)]
+        token_file: Option<PathBuf>,
+        /// The runner's name, to show.
+        #[arg(long, default_value = "runner")]
+        name: String,
+        /// What this machine offers, for jobs that require it (repeat, or separate by commas).
+        #[arg(long = "capability", value_delimiter = ',')]
+        capabilities: Vec<String>,
+        /// Run jobs with an image, with this tool: podman or docker.
+        #[arg(long)]
+        container_tool: Option<String>,
+        /// Run only jobs with an image.
+        #[arg(long, requires = "container_tool")]
+        containers_only: bool,
+        /// Where each job gets a folder of its own while it runs.
+        #[arg(long)]
+        work_dir: Option<PathBuf>,
+        /// Jobs at the same time.
+        #[arg(long, default_value_t = 1)]
+        concurrency: usize,
+    },
     /// The server's key: what a work adds as a key of its own, so that the server signs a ref_update for every push
     /// (`plektaro sign '{"kind":"key_added","handle":"work","device":"<server>","public":"<public>"}'`).
     ServerKey {
@@ -243,6 +287,63 @@ enum SshCommand {
         #[arg(long)]
         account: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum Deploy {
+    /// Asks for a deployment with this device's key and prints the request's id, sha256:….
+    Request {
+        /// The key's file.
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// The environment's name in the rules, e.g. production.
+        #[arg(long)]
+        environment: String,
+        /// The commit: a branch, a tag or an id.
+        #[arg(long, default_value = "HEAD")]
+        commit: String,
+        /// The person behind the run: needed with a key of the work, as a runner's is.
+        #[arg(long)]
+        by: Option<String>,
+        /// The CI run's id.
+        #[arg(long, requires = "run_url")]
+        run_id: Option<String>,
+        /// Where to see the CI run.
+        #[arg(long, requires = "run_id")]
+        run_url: Option<String>,
+    },
+    /// Waits until the deployment may go ahead. Exit code 0 if it may; otherwise, once the time is over, as verify.
+    Wait {
+        /// The request's id.
+        #[arg(long)]
+        request: String,
+        /// How long to wait at most, in seconds; 0 looks once.
+        #[arg(long, default_value_t = 3600)]
+        timeout: u64,
+        /// How often to look, in seconds.
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..))]
+        every: u64,
+    },
+    /// Reports what came of the deployment, with a key of the work.
+    Report {
+        /// The key's file.
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// The request's id.
+        #[arg(long)]
+        request: String,
+        /// What came of it.
+        #[arg(long)]
+        result: DeployResult,
+    },
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum DeployResult {
+    /// It is deployed.
+    Done,
+    /// It is not.
+    Failed,
 }
 
 #[derive(Debug, Subcommand)]
@@ -335,6 +436,8 @@ fn main() -> anyhow::Result<()> {
                 true => Workspace::open(&data)?,
                 false => Workspace::open_enforcing(&data, std::env::current_exe()?)?,
             };
+            let database_url = plektaro_service::database_url(&data, database.url.clone())?;
+            let workspace = workspace.with_jobs(database_url.as_deref())?;
             let accounts = runtime.block_on(database.accounts(&data))?;
             // Repositories from before the server kept them in its database are public ones.
             let adopted = runtime.block_on(accounts.adopt(&workspace.git()?.repos()?))?;
@@ -346,6 +449,14 @@ fn main() -> anyhow::Result<()> {
                 .with_links(!no_blob_links);
             let lfs = plektaro_service::Lfs::new(blobs, accounts.database().clone());
             let pulls = plektaro_service::Pulls::new(accounts.database().clone());
+            // Pushes start jobs through the hooks; without them there are none.
+            let jobs = match no_rules {
+                true => None,
+                false => Some(Jobs::open(workspace.git()?, accounts.database().clone(), &data)?),
+            };
+            if let (Some(jobs), Some(url)) = (&jobs, &public_url) {
+                jobs.set_url(url);
+            }
             let mode = match (open, oidc_issuer) {
                 (true, Some(_)) => anyhow::bail!("an open server has no login"),
                 (true, None) => Mode::Open,
@@ -379,7 +490,7 @@ fn main() -> anyhow::Result<()> {
                 eprintln!("plektaro: plain HTTP – put a proxy with TLS in front of it");
             }
             let ready = |address: std::net::SocketAddr| println!("plektaro at http://{address} – Ctrl-C ends");
-            runtime.block_on(plektaro_http::serve(workspace, mode, Some(lfs), Some(pulls), host, port, ready))?;
+            runtime.block_on(plektaro_http::serve(workspace, mode, Some(lfs), Some(pulls), jobs, host, port, ready))?;
         }
         Command::Account { data, database, what } => {
             let runtime = tokio::runtime::Runtime::new()?;
@@ -427,8 +538,14 @@ fn main() -> anyhow::Result<()> {
                 SshCommand::Serve { account } => {
                     let request = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
                     let protocol = std::env::var("GIT_PROTOCOL").ok();
-                    let command =
-                        runtime.block_on(ssh_command(&data, &accounts, &account, &request, protocol.as_deref()));
+                    let command = runtime.block_on(ssh_command(
+                        &data,
+                        &accounts,
+                        &account,
+                        &request,
+                        protocol.as_deref(),
+                        database.url.as_deref(),
+                    ));
                     match command {
                         Ok(mut command) => std::process::exit(command.status()?.code().unwrap_or(1)),
                         Err(error) => {
@@ -477,6 +594,67 @@ fn main() -> anyhow::Result<()> {
         Command::Log { repo, what } => match what {
             LogCommand::Pull { remote } => println!("{}", merge_remote_log(&repo, &remote)?),
         },
+        Command::Deploy { repo, remote, what } => match what {
+            Deploy::Request { key, environment, commit, by, run_id, run_url } => {
+                let run = run_id.zip(run_url).map(|(id, url)| Run { id, url });
+                let request = DeployRequest { environment, commit, run, by };
+                println!("{}", request_deployment(&repo, &remote, &mut device(key)?, &request)?);
+            }
+            Deploy::Wait { request, timeout, every } => {
+                let (timeout, every) = (Duration::from_secs(timeout), Duration::from_secs(every));
+                let answer = wait_for_approval(&repo, &remote, &request, timeout, every)?;
+                std::process::exit(report(&LocalWork::open(&repo)?, answer));
+            }
+            Deploy::Report { key, request, result } => {
+                let result = match result {
+                    DeployResult::Done => DeployOutcome::Done,
+                    DeployResult::Failed => DeployOutcome::Failed,
+                };
+                println!("{}", report_deployment(&repo, &remote, &mut device(key)?, &request, result)?);
+            }
+        },
+        Command::Runner {
+            server,
+            token_file,
+            name,
+            mut capabilities,
+            container_tool,
+            containers_only,
+            work_dir,
+            concurrency,
+        } => {
+            let token = match token_file {
+                Some(file) => std::fs::read_to_string(&file).with_context(|| file.display().to_string())?,
+                None => std::env::var("PLEKTARO_RUNNER_TOKEN")
+                    .context("no token: give --token-file or set PLEKTARO_RUNNER_TOKEN")?,
+            };
+            let url = format!("{}/api/v1/queue", server.trim_end_matches('/'));
+            let client = Client::new(&url, Credentials::Token(token.trim().to_owned()))
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            capabilities.push(format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH));
+            let mut kinds: Vec<String> = Vec::new();
+            kinds.extend((!containers_only).then(|| "process".into()));
+            kinds.extend(container_tool.as_ref().map(|_| "container".into()));
+            let config = Config {
+                name,
+                capabilities,
+                kinds,
+                work_dir: work_dir.unwrap_or_else(kernoid_runner::exec::default_work_dir),
+                container_tool,
+                concurrency,
+                max_log: 16 << 20,
+            };
+            let stop = CancellationToken::new();
+            tokio::runtime::Runtime::new()?.block_on(async {
+                let stopping = stop.clone();
+                tokio::spawn(async move {
+                    plektaro_http::stopped().await;
+                    stopping.cancel();
+                });
+                println!("plektaro runner for {server} – Ctrl-C ends");
+                kernoid_runner::run(client, config, stop).await.map_err(|error| anyhow::anyhow!("{error}"))
+            })?;
+        }
         Command::ServerKey { data } => {
             let device = load_device(&server_key_file(&data))?;
             println!("key {}", device.key_id());
@@ -497,11 +675,19 @@ fn main() -> anyhow::Result<()> {
                     }
                     std::process::exit(1);
                 }
-            } else if let Some(server) = server.as_mut() {
+            } else {
                 // The push has happened; what goes wrong here is told, not refused.
-                match post_receive(&repo, &changes, server) {
+                if let Some(server) = server.as_mut() {
+                    match post_receive(&repo, &changes, server) {
+                        Ok(done) => done.iter().for_each(|line| eprintln!("plektaro: {line}")),
+                        Err(error) => eprintln!("plektaro: the push is not recorded in the log: {error}"),
+                    }
+                }
+                // After that: a deployment takes only a commit that the log says was pushed.
+                let pusher = std::env::var("PLEKTARO_PUSHER").ok().filter(|p| !p.is_empty());
+                match tokio::runtime::Runtime::new()?.block_on(start_jobs(&repo, &changes, pusher.as_deref())) {
                     Ok(done) => done.iter().for_each(|line| eprintln!("plektaro: {line}")),
-                    Err(error) => eprintln!("plektaro: the push is not recorded in the log: {error}"),
+                    Err(error) => eprintln!("plektaro: no jobs started: {error}"),
                 }
             }
         }

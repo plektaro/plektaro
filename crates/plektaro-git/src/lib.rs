@@ -101,6 +101,8 @@ pub struct Repositories {
     /// The server's key – a key of the works it hosts, if they added it – given to the hooks as
     /// `PLEKTARO_SERVER_KEY`.
     server_key: Option<PathBuf>,
+    /// What else the hooks are told.
+    hook_env: Vec<(&'static str, String)>,
 }
 
 impl Repositories {
@@ -116,7 +118,7 @@ impl Repositories {
         }
         let root = root.into();
         std::fs::create_dir_all(&root)?;
-        Ok(Repositories { root, hook: None, server_key: None })
+        Ok(Repositories { root, hook: None, server_key: None, hook_env: Vec::new() })
     }
 
     /// Lets `program` check every push – `<program> hook pre-receive`, run by git in the repository with the pushed
@@ -133,6 +135,12 @@ impl Repositories {
     /// Gives the hooks the server's key (a file with its seed).
     pub fn with_server_key(mut self, file: impl Into<PathBuf>) -> Self {
         self.server_key = Some(file.into());
+        self
+    }
+
+    /// Gives the hooks further variables.
+    pub fn with_hook_env(mut self, env: Vec<(&'static str, String)>) -> Self {
+        self.hook_env = env;
         self
     }
 
@@ -322,7 +330,7 @@ impl Repositories {
             Some(pusher) => Some(name(pusher).map_err(|_| GitError::Invalid("not a handle"))?),
             None => None,
         };
-        Ok(HookEnv { server_key: self.server_key.clone(), pusher })
+        Ok(HookEnv { server_key: self.server_key.clone(), pusher, more: self.hook_env.clone() })
     }
 }
 
@@ -346,6 +354,7 @@ fn std_git() -> std::process::Command {
 struct HookEnv {
     server_key: Option<PathBuf>,
     pusher: Option<String>,
+    more: Vec<(&'static str, String)>,
 }
 
 /// A service on a repository; pushes are checked (`receive.fsckObjects`). `hooks`: what the hooks are told.
@@ -373,6 +382,7 @@ fn std_service_command(
         if let Some(pusher) = &hooks.pusher {
             command.env("PLEKTARO_PUSHER", pusher);
         }
+        command.envs(hooks.more.iter().map(|(name, value)| (*name, value)));
     }
     command.args(["-c", "receive.fsckObjects=true", service.command()]).arg(path);
     if let Some(protocol) = protocol {

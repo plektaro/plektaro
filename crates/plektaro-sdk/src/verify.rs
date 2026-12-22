@@ -9,13 +9,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kernoid_base::Sha256Hash;
+use kernoid_base::log::{ChainProblem, DeviceId, EventHash, checkpoint::Checkpoint};
 use kernoid_crypt::pq::HybridVerifyingKey;
-use kernoid_log::{ChainProblem, DeviceId, EventHash, checkpoint::Checkpoint};
 
 use crate::{
-    events::{Payload, Revocation, Verdict, valid_git_id, valid_handle},
+    events::{self, Payload, Revocation, Run, Verdict, valid_git_id, valid_handle},
     log::{PLEKTARO, WorkLog, verifying_key},
-    rules::{RuleSet, glob},
+    rules::{Approvals, Environment, RuleSet, glob},
     time::{duration_ms, rfc3339_ms},
 };
 
@@ -144,11 +144,51 @@ pub struct RefMove {
     pub allowed: Result<(), String>,
 }
 
+/// A deployment someone asked for (RFC 0001, 7.6), as the log has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deployment {
+    /// The `deployment_request` event – what approvals name.
+    pub request: EventHash,
+    /// The environment's name.
+    pub environment: String,
+    /// The commit, `git:…`.
+    pub commit: String,
+    /// The CI run that asked, if one did.
+    pub run: Option<Run>,
+    /// Who asked: a person's handle, or `work` for a run that names no one.
+    pub requester: String,
+    /// When, by the signer's clock.
+    pub wall_ms: u64,
+    /// The approvals that name it, in the log's order – whether they count is [`Verifier::deploy`]'s to say.
+    pub approvals: Vec<GivenApproval>,
+    /// What came of it, once a device of the work reported it: the last report.
+    pub result: Option<events::Outcome>,
+}
+
+/// An approval of a deployment, as the log has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GivenApproval {
+    /// The `approval` event.
+    pub event: EventHash,
+    /// Who signed it.
+    pub handle: String,
+    /// When, by the signer's clock.
+    pub wall_ms: u64,
+    /// Until when it holds, RFC 3339, if it says.
+    pub expires: Option<String>,
+    /// Whether it was withdrawn.
+    pub withdrawn: bool,
+}
+
 #[derive(Debug, Clone)]
 struct Request {
     environment: String,
     commit: String,
     requester: String,
+    run: Option<Run>,
+    wall_ms: u64,
+    order: usize,
+    result: Option<events::Outcome>,
 }
 
 #[derive(Debug, Clone)]
@@ -157,6 +197,7 @@ struct Approval {
     handle: String,
     key: Sha256Hash,
     wall_ms: u64,
+    order: usize,
     expires: Option<String>,
     withdrawn: bool,
 }
@@ -186,7 +227,7 @@ pub struct Verifier {
     heads: Vec<SignedHead>,
 }
 
-/// A head of the log (KPR 0013, 4): what a device – a server, with every push – had of it.
+/// A head of the log (KPR 0013, 3): what a device – a server, with every push – had of it.
 #[derive(Debug, Clone)]
 pub struct SignedHead {
     /// The `kernoid_head` event.
@@ -504,7 +545,7 @@ impl Verifier {
                     return self.problem(Some(id), "closes no proposal the log knows");
                 }
             }
-            Payload::DeploymentRequest { environment, commit, by, .. } => {
+            Payload::DeploymentRequest { environment, commit, by, run } => {
                 if !valid_git_id(&commit) {
                     return self.problem(Some(id), "commit is not a Git object id in SHA-256");
                 }
@@ -512,15 +553,17 @@ impl Verifier {
                     (WORK, Some(by)) => by,
                     _ => signer,
                 };
-                self.requests.insert(id, Request { environment, commit, requester });
+                let order = self.counted.len();
+                let request = Request { environment, commit, requester, run, wall_ms, order, result: None };
+                self.requests.insert(id, request);
             }
             Payload::Approval { request, expires } => {
                 let Ok(request) = request.parse::<EventHash>() else {
                     return self.problem(Some(id), "request: not an event id");
                 };
-                let key = *record.key();
-                self.approvals
-                    .insert(id, Approval { request, handle: signer, key, wall_ms, expires, withdrawn: false });
+                let (key, order) = (*record.key(), self.counted.len());
+                let approval = Approval { request, handle: signer, key, wall_ms, order, expires, withdrawn: false };
+                self.approvals.insert(id, approval);
             }
             Payload::ApprovalWithdrawn { approval } => {
                 match approval.parse().ok().and_then(|a: EventHash| self.approvals.get_mut(&a)) {
@@ -528,9 +571,13 @@ impl Verifier {
                     _ => return self.problem(Some(id), "withdraws no approval of the signer"),
                 }
             }
-            Payload::Deployed { .. } => {
+            Payload::Deployed { request, result } => {
                 if signer != WORK {
                     return self.problem(Some(id), "a deployment is reported by a device of the work only");
+                }
+                match request.parse().ok().and_then(|r: EventHash| self.requests.get_mut(&r)) {
+                    Some(found) => found.result = Some(result),
+                    None => return self.problem(Some(id), "reports no deployment the log knows"),
                 }
             }
             Payload::Head { .. } => match Checkpoint::from_event(record.event()) {
@@ -734,6 +781,71 @@ impl Verifier {
         Answer::new(outcome, reasons)
     }
 
+    /// Whether an allowed move put `commit` on a ref the environment takes commits from.
+    fn placed(&self, environment: &Environment, commit: &str) -> bool {
+        self.moves
+            .iter()
+            .any(|m| m.allowed.is_ok() && m.to.as_deref() == Some(commit) && glob(&environment.commits, &m.reference))
+    }
+
+    /// The deployments asked for, in the log's order.
+    pub fn deployments(&self) -> Vec<Deployment> {
+        let mut requests: Vec<_> = self.requests.iter().collect();
+        requests.sort_by_key(|(_, request)| request.order);
+        requests.into_iter().map(|(id, request)| self.view(id, request)).collect()
+    }
+
+    /// The deployment a `deployment_request` asked for.
+    pub fn deployment(&self, request: &EventHash) -> Option<Deployment> {
+        self.requests.get(request).map(|found| self.view(request, found))
+    }
+
+    fn view(&self, id: &EventHash, request: &Request) -> Deployment {
+        let mut approvals: Vec<_> = self.approvals.iter().filter(|(_, a)| a.request == *id).collect();
+        approvals.sort_by_key(|(_, approval)| approval.order);
+        let given = |(event, a): (&EventHash, &Approval)| GivenApproval {
+            event: *event,
+            handle: a.handle.clone(),
+            wall_ms: a.wall_ms,
+            expires: a.expires.clone(),
+            withdrawn: a.withdrawn,
+        };
+        Deployment {
+            request: *id,
+            environment: request.environment.clone(),
+            commit: request.commit.clone(),
+            run: request.run.clone(),
+            requester: request.requester.clone(),
+            wall_ms: request.wall_ms,
+            approvals: approvals.into_iter().map(given).collect(),
+            result: request.result,
+        }
+    }
+
+    /// Whether a deployment of `commit` to `environment` could be approved at all: the rules in force have the
+    /// environment, and an allowed move put the commit on a ref it takes. Why not, if not.
+    pub fn deployable(&self, environment: &str, commit: &str) -> Result<(), String> {
+        let Some((_, rules)) = self.rules() else { return Err("no rules".into()) };
+        let Some(found) = rules.environment(environment) else {
+            return Err(format!("no environment {environment:?} in the rules in force"));
+        };
+        match self.placed(found, commit) {
+            true => Ok(()),
+            false => Err(format!("{commit} was not put on a ref matching {} by an allowed move", found.commits)),
+        }
+    }
+
+    /// Whether an approval by `handle` counts for the deployment `request`, as far as that depends on the person.
+    /// Why not, if not.
+    pub fn may_approve(&self, request: &EventHash, handle: &str) -> Result<(), String> {
+        let Some(found) = self.requests.get(request) else { return Err("the log knows no such deployment".into()) };
+        let Some((_, rules)) = self.rules() else { return Err("no rules".into()) };
+        match rules.environment(&found.environment) {
+            Some(environment) => may_approve(rules, &environment.approvals, &found.requester, handle),
+            None => Err(format!("no environment {:?} in the rules in force", found.environment)),
+        }
+    }
+
     /// `plk verify deploy --request <id>` (RFC 0001, 9): at `now_ms`, the verifier's clock.
     pub fn deploy(&self, request: &EventHash, now_ms: u64) -> Answer {
         let undecidable = |why: String| Answer::new(Outcome::Undecidable, vec![why]);
@@ -748,11 +860,7 @@ impl Verifier {
         let Some(environment) = rules.environment(&found.environment) else {
             return invalid(format!("no environment {:?} in the rules in force", found.environment));
         };
-        let placed = self.moves.iter().any(|m| {
-            m.allowed.is_ok()
-                && m.to.as_deref() == Some(found.commit.as_str())
-                && glob(&environment.commits, &m.reference)
-        });
+        let placed = self.placed(environment, &found.commit);
         let mut reasons = Vec::new();
         if !placed {
             reasons.push(format!(
@@ -773,12 +881,13 @@ impl Verifier {
                 reasons.push(skip("withdrawn"));
             } else if self.compromised(&approval.key) {
                 reasons.push(skip("its key is revoked as compromised"));
-            } else if !rules.in_group(&rule.group, &approval.handle) {
-                reasons.push(skip(&format!("not in {}", rule.group)));
-            } else if !rule.requester_counts && approval.handle == found.requester {
-                reasons.push(skip("the requester does not count"));
+            } else if let Err(why) = may_approve(rules, rule, &found.requester, &approval.handle) {
+                reasons.push(skip(&why));
             } else if approval.expires.as_deref().is_some_and(|e| rfc3339_ms(e).is_none_or(|e| e <= now_ms)) {
                 reasons.push(skip("expired"));
+            } else if valid_for.is_some() && approval.wall_ms > now_ms.saturating_add(CLOCK_SKEW_MS) {
+                // Otherwise a clock set ahead would make it hold for longer than `valid_for`.
+                reasons.push(skip("signed in the future"));
             } else if valid_for.is_some_and(|ms| approval.wall_ms.saturating_add(ms) < now_ms) {
                 reasons.push(skip("older than valid_for"));
             } else {
@@ -801,6 +910,19 @@ impl Verifier {
         }
     }
 }
+
+fn may_approve(rules: &RuleSet, rule: &Approvals, requester: &str, handle: &str) -> Result<(), String> {
+    if !rules.in_group(&rule.group, handle) {
+        return Err(format!("not in {}", rule.group));
+    }
+    if !rule.requester_counts && handle == requester {
+        return Err("the requester does not count".into());
+    }
+    Ok(())
+}
+
+/// How far a signer's clock may be ahead of the verifier's, where the age of an event matters: five minutes.
+const CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 
 /// The kinds of RFC 0001; others are of a later version and skipped.
 const KINDS: [&str; 19] = [
