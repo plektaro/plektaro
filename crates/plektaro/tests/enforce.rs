@@ -282,6 +282,30 @@ fn a_server_signs_the_moves_it_lets_through() {
     assert!(!rolled.status.success() && text(&rolled).contains("withheld or rolled back"), "{}", text(&rolled));
 }
 
+/// The server's folder given as a relative path, as `--data`'s default is: the hooks, which run in the repository's
+/// folder, find the server's key all the same.
+#[test]
+fn a_server_may_be_given_a_relative_folder() {
+    let root = scratch("relative");
+    let mut child = Command::new(PLEKTARO)
+        .args(["serve", "--port", "0", "--open", "--data", "data"])
+        .current_dir(&root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let server = Server(child, line.split("http://").nth(1).unwrap().split(' ').next().unwrap().to_owned());
+    let made = post(&server.1, "/api/v1/repos", None, r#"{"owner":"ada","name":"notes"}"#);
+    assert!(made.starts_with("HTTP/1.1 201"), "{made}");
+    let work = root.join("work");
+    std::fs::create_dir(&work).unwrap();
+    ok(git(&work, &["init", "-q", "--object-format=sha256"]));
+    ok(git(&work, &["commit", "-q", "--allow-empty", "-m", "First"]));
+    ok(git(&work, &["push", "-q", &format!("http://{}/ada/notes.git", server.1), "main"]));
+}
+
 /// Signs `payload` as the web app does in a browser: with the device of `seed` (64 hexadecimal digits), on top of the
 /// work's log as the server gives it.
 fn sign_as_browser(address: &str, token: &str, seed: &str, payload: serde_json::Value) -> String {

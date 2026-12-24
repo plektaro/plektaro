@@ -142,7 +142,9 @@ impl Repositories {
 
     /// Gives the hooks the server's key (a file with its seed).
     pub fn with_server_key(mut self, file: impl Into<PathBuf>) -> Self {
-        self.server_key = Some(file.into());
+        // Absolute, as git runs the hooks in the repository's folder.
+        let file = file.into();
+        self.server_key = Some(std::path::absolute(&file).unwrap_or(file));
         self
     }
 
