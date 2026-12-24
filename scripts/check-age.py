@@ -27,7 +27,7 @@ SECURITY_FIXES: dict = {
 # … and versions the maintainer allowed, with the date; remove them once they are old enough.
 ALLOWED: dict = {
     (f"kernoid-{name}", "0.10.0"): "allowed 2026-12-23, old enough from 2027-01-07"
-    for name in ("auth", "base", "blob", "codec", "config", "crypt", "db", "http", "runner")
+    for name in ("auth", "base", "blob", "codec", "config", "crypt", "db", "http", "jobs", "platform", "runner")
 }
 HEADERS = {"User-Agent": "plektaro check-age (https://github.com/plektaro/plektaro)"}
 

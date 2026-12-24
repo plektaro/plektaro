@@ -8,6 +8,7 @@ use std::{
     str::FromStr,
 };
 
+use kernoid_platform::jobs::kernoid_db;
 use sqlx::{
     PgPool, SqlitePool,
     migrate::Migrator,
@@ -69,7 +70,7 @@ impl Database {
             Some(url) if url.starts_with("postgres://") || url.starts_with("postgresql://") => {
                 let pool = PgPool::connect(url).await?;
                 POSTGRES.run(&pool).await?;
-                Ok(Database::Postgres(pool))
+                Database::Postgres(pool).with_queue().await
             }
             Some(_) => {
                 Err(DatabaseError::Other("only postgres:// URLs – without one, SQLite in the server's folder".into()))
@@ -103,14 +104,27 @@ impl Database {
                     let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
                 }
                 SQLITE.run(&pool).await?;
+                let database = Database::Sqlite(pool).with_queue().await;
                 drop(held);
-                Ok(Database::Sqlite(pool))
+                database
             }
         }
     }
 }
 
 impl Database {
+    /// The database as kernoid's parts take it.
+    pub fn db(&self) -> kernoid_db::Db {
+        with_pool!(self, pool => pool.clone().into())
+    }
+
+    /// Makes the tables of kernoid's queue, or brings them up to date.
+    async fn with_queue(self) -> Result<Self, DatabaseError> {
+        let made = kernoid_platform::jobs::migrate(&self.db()).await;
+        made.map_err(|e| DatabaseError::Other(format!("the queue's tables: {e}")))?;
+        Ok(self)
+    }
+
     /// Whether the database answers – for a server's readiness.
     pub async fn ping(&self) -> Result<(), DatabaseError> {
         with_pool!(self, pool => sqlx::query("SELECT 1").execute(pool).await.map(|_| ()))?;

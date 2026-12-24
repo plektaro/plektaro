@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use kernoid_auth::sessions::{DbSessions, Sessions, kernoid_db::Db, migrate};
+use kernoid_auth::sessions::{DbSessions, Sessions, migrate};
 use plektaro_service::Database;
 
 /// The sessions of a server, in its accounts' database: makes their table, or takes over the one that is there.
@@ -13,10 +13,7 @@ pub async fn open(database: &Database) -> Result<Arc<dyn Sessions>, String> {
 }
 
 async fn kept(database: &Database) -> Result<DbSessions, String> {
-    let db = match database {
-        Database::Postgres(pool) => Db::from(pool.clone()),
-        Database::Sqlite(pool) => Db::from(pool.clone()),
-    };
+    let db = database.db();
     migrate(&db).await.map_err(|e| format!("the sessions' table: {e}"))?;
     Ok(DbSessions::new(db))
 }

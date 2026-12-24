@@ -64,9 +64,6 @@ server checks the approval once more; if it was withdrawn or has expired, the jo
 
 ## Known limits
 
-- Stopping a job, or its time limit, ends its shell. What the shell started may go on (seen with `kernoid-runner` 0.9.0);
-  the server counts the job as stopped after half a minute, but the runner may stay busy until it ends.
-- In a container, variables – and so secrets – are given to podman or docker as arguments: other users of the
-  runner's machine may see them while it starts.
+- Stopping a job, or its time limit, ends what it started – unless that left the job's process group (`setsid`).
 - Containers are not tested yet.
 - **OPEN:** files as results, caches, schedules, jobs that a merge requires, how long logs are kept, untrusted code.

@@ -3,21 +3,30 @@
 //! secrets of environments, which no one reads back; the tokens that let runners in – and below `/api/v1/queue` the
 //! routes runners use, kernoid's protocol (KPR 0018, 4), which `plektaro runner` and `kernoid-runner` speak.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
-    Json,
-    extract::{Path, Query, State},
-    http::{HeaderMap, Method, StatusCode},
-    response::{IntoResponse, Response},
+    Extension, Json, Router,
+    body::{Body, Bytes},
+    extract::{Path, Query, Request, State},
+    http::{HeaderMap, Method, StatusCode, header, request::Parts},
+    response::Response,
+};
+use kernoid_platform::jobs::{
+    Claimed,
+    runner::{
+        Finish, Handed, Handover, Logs, Recipient, Registered, Registration, Results, RunnerOptions, Runners,
+        Unavailable, router_with_handover,
+    },
+    worker::BoxFuture,
 };
 use serde::{Deserialize, Serialize};
+use tower::ServiceExt;
 use utoipa::{IntoParams, ToSchema};
+use uuid::Uuid;
 
 use plektaro_core::Repo;
-use plektaro_service::{
-    AppError, Finish, JobLine, JobRun, JobState, Jobs, NewLine, Permission, Registration, Role, RunnerToken,
-};
+use plektaro_service::{AppError, JobLine, JobRun, JobState, Jobs, LEASE, Permission, Role, RunnerToken};
 
 use crate::{ApiError, Caller, Problem, Shared, browse::readable};
 
@@ -126,7 +135,7 @@ impl From<JobRun> for JobRunView {
 /// A line of a job's log.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct LogLineView {
-    /// Its number, from 1.
+    /// Its place in the log: it grows, but not by one where the job was tried again.
     pub seq: i64,
     /// When, in seconds since 1970.
     pub at: i64,
@@ -459,71 +468,135 @@ pub(crate) async fn remove_runner_token(
     Ok(StatusCode::NO_CONTENT)
 }
 
-// What runners ask (KPR 0018, 4.2). Not in the API's description: it is kernoid's to describe.
+// What runners ask (KPR 0018, 4.2). Not in the API's description: it is kernoid's to describe – and its routes answer,
+// behind these, which know what the queue does not: a runner's token, and what must not show in a log.
 
-/// The jobs and the id of the runner's token a request carries.
-async fn runner<'a>(shared: &'a Shared, headers: &HeaderMap) -> Result<(&'a Jobs, String), ApiError> {
-    let jobs = jobs_of(shared)?;
-    let token = match crate::token(headers) {
+/// How plektaro's jobs stand behind kernoid's routes.
+struct Door(Jobs);
+
+/// The id of the runner's token a request carries, and its account.
+async fn runner(jobs: &Jobs, headers: &HeaderMap) -> Result<(String, String), ApiError> {
+    let found = match crate::token(headers) {
         Some(token) => jobs.runner_token(&token).await?,
         None => None,
     };
-    Ok((jobs, token.ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "no token of a runner".into()))?))
+    found.ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "no token of a runner".into()))
+}
+
+impl Runners for Door {
+    fn account<'a>(&'a self, headers: &'a HeaderMap) -> BoxFuture<'a, Result<Option<String>, Unavailable>> {
+        Box::pin(async move {
+            match runner(&self.0, headers).await {
+                Ok((_, account)) => Ok(Some(account)),
+                Err(ApiError(StatusCode::UNAUTHORIZED, _)) => Ok(None),
+                Err(_) => Err(Unavailable),
+            }
+        })
+    }
+}
+
+impl Handover for Door {
+    fn hand_over<'a>(&'a self, job: &'a Claimed, _: &'a Recipient) -> BoxFuture<'a, Handed> {
+        Box::pin(self.0.hand_over(job))
+    }
+}
+
+/// OPEN: results of jobs. No route leads here.
+impl Results for Door {
+    fn put<'a>(&'a self, _: Uuid, _: &'a str, _: Bytes) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Err("this server keeps no results".into()) })
+    }
+}
+
+/// Kernoid's routes for runners, over the queue of `jobs`.
+pub(crate) fn queue_routes(jobs: &Jobs) -> Router {
+    let door = Arc::new(Door(jobs.clone()));
+    let options = RunnerOptions { lease: LEASE, long_poll: POLL, ..RunnerOptions::default() };
+    Router::new()
+        .nest("/queue", router_with_handover(jobs.queue().clone(), door.clone(), door.clone(), door, options))
+        .layer(Extension(jobs.stopping()))
+}
+
+/// Has kernoid's routes answer a request, with `body`.
+async fn pass_on(shared: &Shared, from: Parts, body: Body) -> Result<Response, ApiError> {
+    let routes =
+        shared.queue.clone().ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "this server runs no jobs".into()))?;
+    // A request of its own: what the routes here noted of theirs, the parameters of its path, is not the others'.
+    let mut request = Request::new(body);
+    *request.method_mut() = from.method;
+    *request.uri_mut() = from.uri;
+    *request.headers_mut() = from.headers;
+    request.headers_mut().remove(header::CONTENT_LENGTH);
+    match routes.oneshot(request).await {
+        Ok(answer) => Ok(answer),
+        Err(never) => match never {},
+    }
+}
+
+fn json_body(value: &impl Serialize) -> Result<Body, ApiError> {
+    let text = serde_json::to_vec(value).map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Body::from(text))
 }
 
 pub(crate) async fn register(
     State(shared): State<Shared>,
     headers: HeaderMap,
     Json(new): Json<Registration>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let (jobs, token) = runner(&shared, &headers).await?;
-    Ok(Json(serde_json::json!({"id": jobs.register(&token, &new).await?})))
+) -> Result<Json<Registered>, ApiError> {
+    let jobs = jobs_of(&shared)?;
+    let (token, account) = runner(jobs, &headers).await?;
+    Ok(Json(Registered { id: jobs.register(&token, &account, &new).await? }))
 }
 
-pub(crate) async fn claim(
+/// A claim or a sign of life.
+pub(crate) async fn ask(State(shared): State<Shared>, request: Request) -> Result<Response, ApiError> {
+    let (from, body) = request.into_parts();
+    pass_on(&shared, from, body).await
+}
+
+/// Lines of a job's output, kept without its secrets.
+pub(crate) async fn append(
     State(shared): State<Shared>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
+    Path(job): Path<Uuid>,
+    from: Parts,
+    Json(mut logs): Json<Logs>,
 ) -> Result<Response, ApiError> {
-    let (jobs, token) = runner(&shared, &headers).await?;
-    Ok(match jobs.claim(&token, &id, POLL).await? {
-        Some(job) => ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(job)).into_response(),
-        None => StatusCode::NO_CONTENT.into_response(),
-    })
-}
-
-pub(crate) async fn heartbeat(
-    State(shared): State<Shared>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let (jobs, token) = runner(&shared, &headers).await?;
-    Ok(Json(serde_json::json!({"cancel": jobs.heartbeat(&token, &id).await?})))
+    let jobs = jobs_of(&shared)?;
+    runner(jobs, &from.headers).await?;
+    let texts = logs.lines.iter_mut().map(|line| std::mem::take(&mut line.text)).collect();
+    for (line, text) in logs.lines.iter_mut().zip(jobs.masked(job, texts).await?) {
+        line.text = text;
+    }
+    pass_on(&shared, from, json_body(&logs)?).await
 }
 
 #[derive(Debug, Deserialize)]
-pub(crate) struct Lines {
-    lines: Vec<NewLine>,
+pub(crate) struct OfAttempt {
+    attempt: Option<u32>,
 }
 
-pub(crate) async fn append(
-    State(shared): State<Shared>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(new): Json<Lines>,
-) -> Result<StatusCode, ApiError> {
-    let (jobs, token) = runner(&shared, &headers).await?;
-    jobs.append(&token, &id, &new.lines).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
+/// How a job ended, without its secrets too.
 pub(crate) async fn finish(
     State(shared): State<Shared>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(end): Json<Finish>,
-) -> Result<StatusCode, ApiError> {
-    let (jobs, token) = runner(&shared, &headers).await?;
-    jobs.finish(&token, &id, &end).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Path(job): Path<Uuid>,
+    Query(of): Query<OfAttempt>,
+    from: Parts,
+    Json(mut end): Json<Finish>,
+) -> Result<Response, ApiError> {
+    let jobs = jobs_of(&shared)?;
+    let (_, account) = runner(jobs, &from.headers).await?;
+    match &mut end {
+        Finish::Done => jobs.said_done(job, &account, of.attempt).await?,
+        Finish::Retry { reason: why, .. } | Finish::Failed { error: why } => {
+            *why = jobs.masked(job, vec![std::mem::take(why)]).await?.pop().unwrap_or_default();
+        }
+    }
+    let answer = pass_on(&shared, from, json_body(&end)?).await?;
+    if answer.status().is_success() {
+        // It is ended, whatever happens here: the server's rounds look, too.
+        if let Err(error) = jobs.ended(job).await {
+            eprintln!("plektaro: jobs: {error}");
+        }
+    }
+    Ok(answer)
 }

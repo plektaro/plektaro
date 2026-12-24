@@ -1397,7 +1397,7 @@ export interface components {
             at: number;
             /**
              * Format: int64
-             * @description Its number, from 1.
+             * @description Its place in the log: it grows, but not by one where the job was tried again.
              */
             seq: number;
             /** @description `stdout`, `stderr`, or `event` for what the runner says itself. */

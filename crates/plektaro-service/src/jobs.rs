@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Jobs: what a push starts (`.plektaro/ci.toml`, [`crate::ci`]), the queue runners take them from, and the secrets of
-//! environments (RFC 0002).
+//! Jobs: what a push starts (`.plektaro/ci.toml`, [`crate::ci`]), which of them may run, and the secrets of environments
+//! (RFC 0002).
 //!
-//! A runner is `plektaro runner` or `kernoid-runner`: the queue speaks its protocol (kernoid's KPR 0018, 4), but is
-//! plektaro's own, as kernoid's needs PostgreSQL and a server here may have SQLite only.
+//! What may run goes to kernoid's queue (KPR 0018), which hands it to runners – `plektaro runner` or `kernoid-runner` –,
+//! keeps their leases and logs, and tries again. Here is what it does not know: what a job needs, its approval, its
+//! secrets. A job that is `ready` in this table has one in the queue ([`JobRow::seen`] says how it stands).
 //!
 //! A job that deploys waits: the server signs a `deployment_request` for it into the work's log, and hands it – with
 //! the environment's secrets – to a runner only if the verifier says at that moment that the deployment may go ahead
@@ -14,10 +15,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -26,14 +24,20 @@ use kernoid_crypt::{
     seal::{self, Key},
     secret,
 };
+use kernoid_platform::jobs::{
+    Claimed, JobView, Queue, QueueError,
+    kernoid_jobs::{Backoff, NewJob, State},
+    runner::{Handed, Registration},
+};
 use plektaro_core::Repo;
 use plektaro_git::{browse::Content, log::log_head};
 use plektaro_sdk::{
     events::{Outcome as DeployOutcome, Payload, Run as CiRun},
     verify::Outcome,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::{
     AppError, Git,
@@ -49,13 +53,10 @@ use crate::{
 pub const RUNNER_TOKEN: &str = "plr_";
 /// What the token of a running job starts with, with which it reads its repository.
 pub const JOB_TOKEN: &str = "plj_";
-/// How long a job is a runner's without a sign of life, in seconds.
-const LEASE: i64 = 30;
+/// How long a job is a runner's without a sign of life.
+pub const LEASE: Duration = Duration::from_secs(30);
 /// How often a job without an environment is handed out at most, if its runners stop.
-const ATTEMPTS: i64 = 3;
-/// The longest line of a job's log and the most of one log kept, in bytes.
-const LINE_MAX: usize = 16 << 10;
-const LOG_MAX: i64 = 32 << 20;
+const ATTEMPTS: u32 = 3;
 /// The largest secret, in bytes.
 const SECRET_MAX: usize = 48 << 10;
 /// How long a job waits for its approval, in milliseconds: 30 days.
@@ -70,19 +71,28 @@ pub enum JobError {
     /// What was given is not valid.
     #[error("{0}")]
     Invalid(String),
-    /// The job is not this runner's, or not any more.
-    #[error("the job is not this runner's")]
-    NotHolder,
     /// The key that seals the secrets.
     #[error("the server's key for secrets: {0}")]
     Key(String),
     /// The database.
     #[error("the database: {0}")]
     Database(#[from] sqlx::Error),
+    /// The queue's tables.
+    #[error("the queue: {0}")]
+    Queue(QueueError),
 }
 
 fn failed(error: sqlx::Error) -> AppError {
     JobError::from(error).into()
+}
+
+fn queue_failed(error: QueueError) -> AppError {
+    match error {
+        QueueError::Invalid(why) => JobError::Invalid(why),
+        QueueError::NotFound => JobError::NotFound("such runner".into()),
+        error => JobError::Queue(error),
+    }
+    .into()
 }
 
 /// Where a job stands.
@@ -176,7 +186,7 @@ pub struct JobRun {
 /// A line of a job's log.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct JobLine {
-    /// Its number, from 1.
+    /// Its place: it grows, over the attempts of the job too.
     pub seq: i64,
     /// When the server got it, in milliseconds since 1970.
     pub at: i64,
@@ -214,51 +224,6 @@ pub struct RunnerInfo {
     pub last_seen: i64,
 }
 
-/// What a runner says when it registers (KPR 0018, 4.2).
-#[derive(Debug, Clone, Deserialize)]
-pub struct Registration {
-    pub name: String,
-    #[serde(default)]
-    pub capabilities: Vec<String>,
-    pub kinds: Vec<String>,
-    #[serde(default)]
-    pub version: String,
-}
-
-/// A job as a runner gets it (KPR 0018, 4.2). Its payload may hold secrets.
-#[derive(Clone, Serialize)]
-pub struct RunnerJob {
-    pub id: String,
-    pub kind: &'static str,
-    pub payload: serde_json::Value,
-    pub attempt: i64,
-    pub max_attempts: i64,
-    pub lease_seconds: i64,
-}
-
-impl std::fmt::Debug for RunnerJob {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RunnerJob").field("id", &self.id).field("kind", &self.kind).finish_non_exhaustive()
-    }
-}
-
-/// A line of output as a runner sends it.
-#[derive(Debug, Clone, Deserialize)]
-pub struct NewLine {
-    pub seq: i64,
-    pub stream: String,
-    pub text: String,
-}
-
-/// How a runner says a job ended.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "end")]
-pub enum Finish {
-    Done,
-    Retry { reason: String },
-    Failed { error: String },
-}
-
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct JobRow {
     id: String,
@@ -272,9 +237,8 @@ struct JobRow {
     request: Option<String>,
     error: Option<String>,
     attempts: i64,
-    lease_until: Option<i64>,
-    cancelling: bool,
-    log_size: i64,
+    queue_job: Option<String>,
+    said_done: i64,
     created: i64,
     started: Option<i64>,
     finished: Option<i64>,
@@ -291,6 +255,37 @@ impl JobRow {
 
     fn spec(&self) -> Result<JobSpec, AppError> {
         serde_json::from_str(&self.spec).map_err(|e| JobError::Invalid(format!("the job {}: {e}", self.id)).into())
+    }
+
+    /// Its job in the queue, if it is there.
+    fn queued(&self) -> Option<Uuid> {
+        self.queue_job.as_ref().and_then(|id| id.parse().ok())
+    }
+
+    /// The row as its job in the queue stands.
+    fn seen(mut self, job: Option<&JobView>) -> Self {
+        let Some(job) = job else {
+            return JobRow { state: "failed".into(), error: Some("the queue no longer has it".into()), ..self };
+        };
+        // Counted from 1: 0 is none.
+        let attempt = |number: i64| number > 0 && number == i64::from(job.attempts);
+        let state = match job.state {
+            // Claimed, but not handed out yet: it may still go back to waiting.
+            State::Running if attempt(self.attempts) => JobState::Running,
+            State::Ready | State::Running => JobState::Ready,
+            State::Done => JobState::Done,
+            State::Failed => JobState::Failed,
+            // Someone stopped it as it ended well: that it did counts.
+            State::Cancelled if attempt(self.said_done) => JobState::Done,
+            State::Cancelled => JobState::Cancelled,
+        };
+        if state == JobState::Ready {
+            self.started = None;
+        }
+        self.error = job.last_error.clone().filter(|_| state == JobState::Failed);
+        self.finished = job.finished_at.map(|at| at.as_millisecond());
+        self.state = state.as_str().into();
+        self
     }
 
     fn job(self) -> Result<Job, AppError> {
@@ -321,8 +316,8 @@ struct RunRow {
 macro_rules! select_jobs {
     ($rest:literal) => {
         concat!(
-            "SELECT id, owner, name, run, title, spec, environment, state, request, error, attempts, lease_until, ",
-            "cancelling, log_size, created, started, finished FROM plektaro_jobs ",
+            "SELECT id, owner, name, run, title, spec, environment, state, request, error, attempts, queue_job, ",
+            "said_done, created, started, finished FROM plektaro_jobs ",
             $rest
         )
     };
@@ -366,14 +361,15 @@ fn sealing_key(data: &Path) -> Result<Key, AppError> {
 pub struct Jobs {
     git: Git,
     database: Database,
+    queue: Queue,
     sealing: Arc<Key>,
     /// Where runners and people reach the server.
     url: Arc<OnceLock<String>>,
     /// The log's head when a repository's waiting jobs were last checked: an approval moves it.
     checked: Arc<Mutex<HashMap<Repo, Option<String>>>>,
-    /// Told when a job may be ready.
+    /// Told when there is something to look after.
     news: Arc<tokio::sync::Notify>,
-    stopping: Arc<AtomicBool>,
+    stopping: CancellationToken,
 }
 
 impl std::fmt::Debug for Jobs {
@@ -385,14 +381,17 @@ impl std::fmt::Debug for Jobs {
 impl Jobs {
     /// The jobs of the repositories of `git`, a server with the folder `data`, in `database`.
     pub fn open(git: Git, database: Database, data: &Path) -> Result<Self, AppError> {
+        // A job its runner gave back is another's soon.
+        let backoff = Backoff { base: Duration::from_secs(1), ..Backoff::default() };
         Ok(Jobs {
             git,
+            queue: Queue::new(database.db()).with_backoff(backoff),
             database,
             sealing: Arc::new(sealing_key(data)?),
             url: Arc::default(),
             checked: Arc::default(),
             news: Arc::default(),
-            stopping: Arc::default(),
+            stopping: CancellationToken::new(),
         })
     }
 
@@ -405,10 +404,19 @@ impl Jobs {
         self.url.get().map_or("", String::as_str)
     }
 
+    /// The queue the runners' routes serve ([`Self::hand_over`] completes its jobs).
+    pub fn queue(&self) -> &Queue {
+        &self.queue
+    }
+
     /// The server stops: runners that wait for a job are sent away.
     pub fn stop(&self) {
-        self.stopping.store(true, Ordering::Relaxed);
-        self.news.notify_waiters();
+        self.stopping.cancel();
+    }
+
+    /// Cancelled when the server stops.
+    pub fn stopping(&self) -> CancellationToken {
+        self.stopping.clone()
     }
 
     /// Starts the jobs of a commit that `reference` was moved to by `by`. The run's number, if the commit has a file
@@ -477,8 +485,46 @@ impl Jobs {
             }.await
         });
         let number = made.map_err(failed)?;
-        self.news.notify_waiters();
+        self.queue_up(self.jobs_of(repo, number).await?).await?;
         Ok(Some(number))
+    }
+
+    /// Adds those of the jobs to the queue that are ready and not there yet.
+    async fn queue_up(&self, jobs: Vec<JobRow>) -> Result<(), AppError> {
+        for job in jobs {
+            if job.state()? != JobState::Ready || job.queue_job.is_some() {
+                continue;
+            }
+            let spec = job.spec()?;
+            let mut accounts = vec![account(&job.owner, false)];
+            if job.environment.is_some() {
+                accounts.push(account(&job.owner, true));
+            }
+            // What it runs is said as it is handed out. How far a deployment got no one knows: it has one attempt.
+            let new = NewJob::new(spec.kind(), json!({"job": &job.id}))
+                .requires(&spec.requires)
+                .accounts(accounts)
+                .max_attempts(if job.environment.is_some() { 1 } else { ATTEMPTS });
+            let added: Result<(), QueueError> = with_pool!(&self.database, pool => {
+                async {
+                    let mut tx = pool.begin().await?;
+                    let added = self.queue.add(&mut tx, new).await?;
+                    // Of several instances that see it ready, one adds it.
+                    let mine = sqlx::query(
+                        "UPDATE plektaro_jobs SET queue_job = $2, attempts = 0, said_done = 0
+                         WHERE id = $1 AND state = 'ready' AND queue_job IS NULL",
+                    )
+                    .bind(&job.id).bind(added.id.to_string()).execute(&mut *tx).await?;
+                    match mine.rows_affected() {
+                        0 => tx.rollback().await?,
+                        _ => tx.commit().await?,
+                    }
+                    Ok(())
+                }.await
+            });
+            added.map_err(queue_failed)?;
+        }
+        Ok(())
     }
 
     /// The runs of a repository, newest first, at most 50; only those of `commit`, if given.
@@ -511,7 +557,10 @@ impl Jobs {
     }
 
     async fn with_jobs(&self, repo: &Repo, row: RunRow) -> Result<JobRun, AppError> {
-        let jobs = self.jobs_of(repo, row.number).await?;
+        let mut jobs = Vec::new();
+        for job in self.jobs_of(repo, row.number).await? {
+            jobs.push(self.look(job).await?);
+        }
         Ok(JobRun {
             number: row.number,
             reference: row.reference,
@@ -523,6 +572,17 @@ impl Jobs {
         })
     }
 
+    /// A job as it stands, in the queue too.
+    async fn look(&self, job: JobRow) -> Result<JobRow, AppError> {
+        match job.queued() {
+            Some(id) if job.state()? == JobState::Ready => {
+                let found = self.queue.job(id).await.map_err(queue_failed)?;
+                Ok(job.seen(found.as_ref()))
+            }
+            _ => Ok(job),
+        }
+    }
+
     async fn jobs_of(&self, repo: &Repo, run: i64) -> Result<Vec<JobRow>, AppError> {
         with_pool!(&self.database, pool => {
             sqlx::query_as(select_jobs!("WHERE owner = $1 AND name = $2 AND run = $3 ORDER BY position"))
@@ -532,6 +592,23 @@ impl Jobs {
 
     /// The lines of a job's log after the line `after`, at most 2000.
     pub async fn log(&self, repo: &Repo, run: i64, title: &str, after: i64) -> Result<Vec<JobLine>, AppError> {
+        let of: Option<Option<String>> = with_pool!(&self.database, pool => {
+            sqlx::query_scalar(
+                "SELECT queue_job FROM plektaro_jobs WHERE owner = $1 AND name = $2 AND run = $3 AND title = $4",
+            )
+            .bind(&repo.owner).bind(&repo.name).bind(run).bind(title).fetch_optional(pool).await.map_err(failed)?
+        });
+        if let Some(id) = of.flatten().and_then(|id| id.parse().ok()) {
+            let lines = self.queue.logs(id, after, 2000).await.map_err(queue_failed)?;
+            let line = |line: kernoid_platform::jobs::runner::LogView| JobLine {
+                seq: line.seq,
+                at: line.at.as_millisecond(),
+                stream: line.stream,
+                line: line.text,
+            };
+            return Ok(lines.into_iter().map(line).collect());
+        }
+        // One from before the queue was kernoid's.
         with_pool!(&self.database, pool => {
             sqlx::query_as(
                 "SELECT l.seq, l.at, l.stream, l.line FROM plektaro_job_logs l JOIN plektaro_jobs j ON j.id = l.job
@@ -557,22 +634,20 @@ impl Jobs {
         self.run(repo, number).await?;
         change!(
             &self.database,
-            "UPDATE plektaro_jobs SET state = 'cancelled', finished = $4
-             WHERE owner = $1 AND name = $2 AND run = $3 AND state IN ('blocked', 'waiting', 'ready')",
+            "UPDATE plektaro_jobs SET state = 'cancelled', finished = $4 WHERE owner = $1 AND name = $2 AND run = $3
+             AND (state IN ('blocked', 'waiting') OR (state = 'ready' AND queue_job IS NULL))",
             &repo.owner,
             &repo.name,
             number,
             now()
         )?;
-        change!(
-            &self.database,
-            "UPDATE plektaro_jobs SET cancelling = $4 WHERE owner = $1 AND name = $2 AND run = $3 AND state = 'running'",
-            &repo.owner,
-            &repo.name,
-            number,
-            true
-        )?;
-        self.news.notify_waiters();
+        for job in self.jobs_of(repo, number).await? {
+            if let (JobState::Ready, Some(id)) = (job.state()?, job.queued()) {
+                self.queue.cancel(id).await.map_err(queue_failed)?;
+                self.settle(job).await?;
+            }
+        }
+        self.news.notify_one();
         self.run(repo, number).await
     }
 
@@ -664,17 +739,17 @@ impl Jobs {
         Ok(open)
     }
 
-    /// The secrets a running job was given, to take them out of what it prints – as they were then: one may have been
-    /// changed since.
-    async fn masks(&self, job: &JobRow) -> Result<Vec<String>, AppError> {
-        let sealed: Option<Vec<u8>> = with_pool!(&self.database, pool => {
-            sqlx::query_scalar("SELECT masks FROM plektaro_jobs WHERE id = $1")
-                .bind(&job.id).fetch_one(pool).await.map_err(failed)?
+    /// `text` of a job in the queue without the secrets it was given – as they were then: one may have been changed since.
+    pub async fn masked(&self, job: Uuid, text: Vec<String>) -> Result<Vec<String>, AppError> {
+        let found: Option<(String, Option<Vec<u8>>)> = with_pool!(&self.database, pool => {
+            sqlx::query_as("SELECT id, masks FROM plektaro_jobs WHERE queue_job = $1")
+                .bind(job.to_string()).fetch_optional(pool).await.map_err(failed)?
         });
-        let Some(sealed) = sealed else { return Ok(Vec::new()) };
-        let open = seal::open(&self.sealing, masks_of(&job.id).as_bytes(), &sealed)
+        let Some((id, Some(sealed))) = found else { return Ok(text) };
+        let open = seal::open(&self.sealing, masks_of(&id).as_bytes(), &sealed)
             .map_err(|_| JobError::Key("it does not open a job's secrets".into()))?;
-        Ok(serde_json::from_slice(&open).map_err(|e| JobError::Key(e.to_string()))?)
+        let secrets: Vec<String> = serde_json::from_slice(&open).map_err(|e| JobError::Key(e.to_string()))?;
+        Ok(text.iter().map(|text| masked(text, &secrets)).collect())
     }
 
     // The runners.
@@ -715,22 +790,23 @@ impl Jobs {
             )
             .bind(owner).fetch_all(pool).await.map_err(failed)?
         });
-        let runners: Vec<(String, String, String, String, i64)> = with_pool!(&self.database, pool => {
+        let theirs: Vec<(String, String)> = with_pool!(&self.database, pool => {
             sqlx::query_as(
-                "SELECT r.token, r.name, r.capabilities, r.kinds, r.last_seen
-                 FROM plektaro_runners r JOIN plektaro_runner_tokens t ON t.id = r.token
-                 WHERE t.owner = $1 ORDER BY r.last_seen DESC",
+                "SELECT r.id, r.token FROM plektaro_runners r JOIN plektaro_runner_tokens t ON t.id = r.token
+                 WHERE t.owner = $1",
             )
             .bind(owner).fetch_all(pool).await.map_err(failed)?
         });
-        let list = |text: &str| serde_json::from_str(text).unwrap_or_default();
+        let theirs: HashMap<String, String> = theirs.into_iter().collect();
+        // Seen last first.
+        let runners = self.queue.runners().await.map_err(queue_failed)?;
         let of = |token: &str| {
-            let own = runners.iter().filter(|(of, ..)| of == token);
-            own.map(|(_, name, capabilities, kinds, last_seen)| RunnerInfo {
-                name: name.clone(),
-                capabilities: list(capabilities),
-                kinds: list(kinds),
-                last_seen: *last_seen,
+            let own = runners.iter().filter(|runner| theirs.get(&runner.id.to_string()).is_some_and(|of| of == token));
+            own.map(|runner| RunnerInfo {
+                name: runner.name.clone(),
+                capabilities: runner.capabilities.clone(),
+                kinds: runner.kinds.clone(),
+                last_seen: runner.last_seen.as_millisecond(),
             })
             .collect()
         };
@@ -742,141 +818,102 @@ impl Jobs {
 
     /// Removes a token of `owner`'s and its runners; what they run is lost to them.
     pub async fn remove_runner_token(&self, owner: &str, id: &str) -> Result<(), AppError> {
+        let runners = self.runners_of(id).await?;
         let sql = "DELETE FROM plektaro_runner_tokens WHERE owner = $1 AND id = $2";
-        match change!(&self.database, sql, owner, id)? {
-            0 => Err(JobError::NotFound(format!("runner token {id}")).into()),
-            _ => Ok(()),
+        if change!(&self.database, sql, owner, id)? == 0 {
+            return Err(JobError::NotFound(format!("runner token {id}")).into());
         }
+        for runner in runners {
+            self.queue.remove_runner(runner).await.map_err(queue_failed)?;
+        }
+        Ok(())
     }
 
-    /// The id of a runner's token, if it is one.
-    pub async fn runner_token(&self, token: &str) -> Result<Option<String>, AppError> {
+    /// The runners that registered with a token.
+    async fn runners_of(&self, token: &str) -> Result<Vec<Uuid>, AppError> {
+        let ids: Vec<String> = with_pool!(&self.database, pool => {
+            sqlx::query_scalar("SELECT id FROM plektaro_runners WHERE token = $1")
+                .bind(token).fetch_all(pool).await.map_err(failed)?
+        });
+        Ok(ids.iter().filter_map(|id| id.parse().ok()).collect())
+    }
+
+    /// The id of a runner's token, if it is one, and the account it stands for in the queue: jobs are bound to it.
+    pub async fn runner_token(&self, token: &str) -> Result<Option<(String, String)>, AppError> {
         if !token.starts_with(RUNNER_TOKEN) {
             return Ok(None);
         }
-        with_pool!(&self.database, pool => {
-            sqlx::query_scalar("SELECT id FROM plektaro_runner_tokens WHERE hash = $1")
-                .bind(hash(token)).fetch_optional(pool).await.map_err(failed)
-        })
+        let found: Option<(String, String, bool)> = with_pool!(&self.database, pool => {
+            sqlx::query_as("SELECT id, owner, deployments FROM plektaro_runner_tokens WHERE hash = $1")
+                .bind(hash(token)).fetch_optional(pool).await.map_err(failed)?
+        });
+        Ok(found.map(|(id, owner, deployments)| (id, account(&owner, deployments))))
     }
 
-    /// A runner registers with a token: its id. One of the same name takes the place of the one before.
-    pub async fn register(&self, token: &str, runner: &Registration) -> Result<String, AppError> {
+    /// A runner registers with the token `token` of `account`: its id.
+    pub async fn register(&self, token: &str, account: &str, runner: &Registration) -> Result<Uuid, AppError> {
         let words = |list: &[String]| list.len() <= 50 && list.iter().all(|w| (1..=100).contains(&w.len()));
         let named = (1..=100).contains(&runner.name.chars().count()) && !runner.name.chars().any(char::is_control);
         if !named || runner.version.len() > 100 || !words(&runner.capabilities) || !words(&runner.kinds) {
             return Err(JobError::Invalid("a runner has a name and short capabilities and kinds".into()).into());
         }
-        // Runners started again would pile up; one that still runs under this name keeps its own entry.
-        change!(
-            &self.database,
-            "DELETE FROM plektaro_runners WHERE token = $1 AND last_seen < $2",
-            token,
-            now() - 24 * 3600 * 1000
-        )?;
-        let id = uuid::Uuid::now_v7().to_string();
-        change!(
-            &self.database,
-            "INSERT INTO plektaro_runners (id, token, name, capabilities, kinds, version, last_seen)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-            &id,
-            token,
-            &runner.name,
-            json!(runner.capabilities).to_string(),
-            json!(runner.kinds).to_string(),
-            &runner.version,
-            now()
-        )?;
+        // Runners started again would pile up.
+        let (own, old) = (self.runners_of(token).await?, now() - 24 * 3600 * 1000);
+        for before in self.queue.runners().await.map_err(queue_failed)? {
+            if own.contains(&before.id) && before.last_seen.as_millisecond() < old {
+                self.queue.remove_runner(before.id).await.map_err(queue_failed)?;
+                change!(&self.database, "DELETE FROM plektaro_runners WHERE id = $1", before.id.to_string())?;
+            }
+        }
+        let id = self.queue.register_runner(account, runner).await.map_err(queue_failed)?;
+        change!(&self.database, "INSERT INTO plektaro_runners (id, token) VALUES ($1, $2)", id.to_string(), token)?;
         Ok(id)
     }
 
-    /// A job for a runner of the token `token`, waiting for one up to `wait`.
-    pub async fn claim(&self, token: &str, runner: &str, wait: Duration) -> Result<Option<RunnerJob>, AppError> {
-        let until = tokio::time::Instant::now() + wait;
-        loop {
-            if let Some(job) = self.claim_now(token, runner).await? {
-                return Ok(Some(job));
-            }
-            if self.stopping.load(Ordering::Relaxed) || tokio::time::Instant::now() >= until {
-                return Ok(None);
-            }
-            // Another instance's news are not heard here, so it looks again every second.
-            let _ = tokio::time::timeout(Duration::from_secs(1), self.news.notified()).await;
+    /// Completes a job of the queue as a runner takes it: with what it runs, and the secrets of its environment. If it
+    /// deploys, and the verifier does not let the deployment through now, it waits for another approval instead.
+    pub async fn hand_over(&self, claimed: &Claimed) -> Handed {
+        match self.complete(claimed).await {
+            Ok(handed) => handed,
+            Err(error) => Handed::Refuse { reason: public(&error) },
         }
     }
 
-    async fn claim_now(&self, token: &str, runner: &str) -> Result<Option<RunnerJob>, AppError> {
-        let found: Option<(String, bool, String, String)> = with_pool!(&self.database, pool => {
-            sqlx::query_as(
-                "SELECT t.owner, t.deployments, r.capabilities, r.kinds
-                 FROM plektaro_runners r JOIN plektaro_runner_tokens t ON t.id = r.token WHERE r.id = $1 AND t.id = $2",
-            )
-            .bind(runner).bind(token).fetch_optional(pool).await.map_err(failed)?
+    async fn complete(&self, claimed: &Claimed) -> Result<Handed, AppError> {
+        let queue_job = claimed.id.to_string();
+        let job: Option<JobRow> = with_pool!(&self.database, pool => {
+            sqlx::query_as(select_jobs!("WHERE queue_job = $1 AND state = 'ready'"))
+                .bind(&queue_job).fetch_optional(pool).await.map_err(failed)?
         });
-        let Some((owner, deployments, capabilities, kinds)) = found else {
-            return Err(JobError::NotFound("such runner".into()).into());
-        };
-        change!(&self.database, "UPDATE plektaro_runners SET last_seen = $2 WHERE id = $1", runner, now())?;
-        let list = |text: &str| -> Vec<String> { serde_json::from_str(text).unwrap_or_default() };
-        let (capabilities, kinds) = (list(&capabilities), list(&kinds));
-        let ready: Vec<JobRow> = with_pool!(&self.database, pool => {
-            sqlx::query_as(select_jobs!("WHERE owner = $1 AND state = 'ready' ORDER BY created, run, position LIMIT 500"))
-                .bind(&owner).fetch_all(pool).await.map_err(failed)?
-        });
-        for job in ready {
-            let spec = job.spec()?;
-            if (deployments && job.environment.is_none())
-                || !kinds.iter().any(|kind| kind == spec.kind())
-                || !spec.requires.iter().all(|needed| capabilities.contains(needed))
-            {
-                continue;
-            }
-            // Of two that see it ready, one changes the row.
-            let job_token = new_token(JOB_TOKEN)?;
-            let taken = change!(
+        let refuse = |reason: &str| Ok(Handed::Refuse { reason: reason.into() });
+        let Some(job) = job else { return refuse("no job of a run has it") };
+        let token = new_token(JOB_TOKEN)?;
+        let Some((payload, masks)) = self.hand_out(&job, &job.spec()?, &token).await? else {
+            // The approval no longer holds. This job of the queue ends here; the next approval adds another.
+            change!(
                 &self.database,
-                "UPDATE plektaro_jobs SET state = 'running', runner = $2, token_hash = $3, lease_until = $4,
-                 attempts = attempts + 1, started = $5, error = NULL WHERE id = $1 AND state = 'ready'",
-                &job.id,
-                runner,
-                hash(&job_token),
-                now() + LEASE * 1000,
-                now()
+                "UPDATE plektaro_jobs SET state = 'waiting', queue_job = NULL WHERE queue_job = $1 AND state = 'ready'",
+                &queue_job
             )?;
-            if taken == 0 {
-                continue;
-            }
-            match self.hand_out(&job, &spec, &job_token).await {
-                Ok(Some(payload)) => {
-                    return Ok(Some(RunnerJob {
-                        kind: spec.kind(),
-                        payload,
-                        attempt: job.attempts + 1,
-                        max_attempts: if job.environment.is_some() { 1 } else { ATTEMPTS },
-                        lease_seconds: LEASE,
-                        id: job.id,
-                    }));
-                }
-                // The approval no longer holds: it waits for another.
-                Ok(None) => {
-                    change!(
-                        &self.database,
-                        "UPDATE plektaro_jobs SET state = 'waiting', runner = NULL, token_hash = NULL, masks = NULL,
-                         lease_until = NULL, started = NULL, attempts = attempts - 1
-                         WHERE id = $1 AND state = 'running' AND runner = $2",
-                        &job.id,
-                        runner
-                    )?;
-                }
-                Err(error) => self.end(&job, JobState::Failed, Some(&public(&error))).await?,
-            }
+            return refuse("its deployment is no longer approved");
+        };
+        // Before the runner has them: nothing it says is kept without looking for them.
+        let sql = "UPDATE plektaro_jobs SET token_hash = $2, masks = $3, attempts = $4, started = $5
+                   WHERE queue_job = $1 AND state = 'ready'";
+        match change!(&self.database, sql, &queue_job, hash(&token), masks, i64::from(claimed.attempt), now())? {
+            0 => refuse("it is over"),
+            _ => Ok(Handed::With(payload)),
         }
-        Ok(None)
     }
 
-    /// What a runner is told to run – with the secrets, if the job has some. None if it deploys and the verifier does
-    /// not let the deployment through, now.
-    async fn hand_out(&self, job: &JobRow, spec: &JobSpec, token: &str) -> Result<Option<serde_json::Value>, AppError> {
+    /// What a runner is told to run – with the secrets, if the job has some, which it also gives sealed, for
+    /// [`Self::masked`]. None if it deploys and the verifier does not let the deployment through, now.
+    async fn hand_out(
+        &self,
+        job: &JobRow,
+        spec: &JobSpec,
+        token: &str,
+    ) -> Result<Option<(serde_json::Value, Option<Vec<u8>>)>, AppError> {
         let repo = job.repo()?;
         let run = self.run(&repo, job.run).await?;
         if let Some(environment) = &job.environment {
@@ -896,11 +933,12 @@ impl Jobs {
         }
         let mut env = spec.env.clone();
         let secrets = self.open_secrets(job, spec).await?;
+        let mut masks = None;
         if !secrets.is_empty() {
             let values = json!(secrets.values().collect::<Vec<_>>()).to_string();
             let sealed = seal::seal(&self.sealing, masks_of(&job.id).as_bytes(), values.as_bytes())
                 .map_err(|_| JobError::Key("the secrets could not be sealed".into()))?;
-            change!(&self.database, "UPDATE plektaro_jobs SET masks = $2 WHERE id = $1", &job.id, sealed)?;
+            masks = Some(sealed);
         }
         env.extend(secrets);
         let url = self.url();
@@ -940,102 +978,59 @@ impl Jobs {
             payload["memory"] = json!(spec.memory);
             payload["cpus"] = json!(spec.cpus);
         }
-        Ok(Some(payload))
+        Ok(Some((payload, masks)))
     }
 
-    /// The running job `id`, if a runner of the token `token` holds it.
-    async fn held(&self, token: &str, id: &str) -> Result<JobRow, AppError> {
+    /// A runner of `account` says that `attempt` of a job of the queue ended well – kept, as the queue calls one
+    /// cancelled that someone stopped meanwhile.
+    pub async fn said_done(&self, job: Uuid, account: &str, attempt: Option<u32>) -> Result<(), AppError> {
+        if self.queue.runner_holding(job, account).await.map_err(queue_failed)?.is_none() {
+            return Ok(());
+        }
+        // Only for the attempt that was handed out last.
+        change!(
+            &self.database,
+            "UPDATE plektaro_jobs SET said_done = attempts WHERE queue_job = $1 AND state = 'ready'
+             AND ($2 IS NULL OR attempts = $2)",
+            job.to_string(),
+            attempt.map(i64::from)
+        )?;
+        Ok(())
+    }
+
+    /// Looks how a job of the queue ended, once a runner said it did.
+    pub async fn ended(&self, job: Uuid) -> Result<(), AppError> {
         let row: Option<JobRow> = with_pool!(&self.database, pool => {
-            sqlx::query_as(select_jobs!(
-                "WHERE id = $1 AND state = 'running' AND runner IN (SELECT r.id FROM plektaro_runners r WHERE r.token = $2)"
-            ))
-            .bind(id).bind(token).fetch_optional(pool).await.map_err(failed)?
+            sqlx::query_as(select_jobs!("WHERE queue_job = $1 AND state = 'ready'"))
+                .bind(job.to_string()).fetch_optional(pool).await.map_err(failed)?
         });
-        row.ok_or_else(|| JobError::NotHolder.into())
+        match row {
+            Some(row) => self.settle(row).await,
+            None => Ok(()),
+        }
     }
 
-    /// A runner still runs a job: whether it is to stop.
-    pub async fn heartbeat(&self, token: &str, id: &str) -> Result<bool, AppError> {
-        let job = self.held(token, id).await?;
-        change!(
+    /// Ends a job that is over in the queue, and moves on those that need it.
+    async fn settle(&self, job: JobRow) -> Result<(), AppError> {
+        let job = self.look(job).await?;
+        if !job.state()?.over() {
+            return Ok(());
+        }
+        // Unless it went back to waiting since, or another instance was first.
+        let ended = change!(
             &self.database,
-            "UPDATE plektaro_jobs SET lease_until = $2 WHERE id = $1 AND state = 'running'",
-            id,
-            now() + LEASE * 1000
-        )?;
-        Ok(job.cancelling)
-    }
-
-    /// Keeps lines of a job's output, without its secrets.
-    pub async fn append(&self, token: &str, id: &str, lines: &[NewLine]) -> Result<(), AppError> {
-        let job = self.held(token, id).await?;
-        let secrets = self.masks(&job).await?;
-        let (mut size, at) = (job.log_size, now());
-        let mut kept = Vec::new();
-        for line in lines {
-            let text = cut(&masked(&line.text, &secrets), LINE_MAX);
-            size += text.len() as i64 + 1;
-            if size > LOG_MAX {
-                break;
-            }
-            let stream = match line.stream.as_str() {
-                "stdout" | "stderr" => line.stream.as_str(),
-                _ => "event",
-            };
-            kept.push((line.seq, stream, text));
-        }
-        let done: Result<(), sqlx::Error> = with_pool!(&self.database, pool => {
-            async {
-                let mut tx = pool.begin().await?;
-                // Sent again, a line is there already.
-                for (seq, stream, text) in &kept {
-                    sqlx::query(
-                        "INSERT INTO plektaro_job_logs (job, seq, at, stream, line) VALUES ($1, $2, $3, $4, $5)
-                         ON CONFLICT (job, seq) DO NOTHING",
-                    )
-                    .bind(id).bind(*seq).bind(at).bind(*stream).bind(text).execute(&mut *tx).await?;
-                }
-                sqlx::query("UPDATE plektaro_jobs SET log_size = $2 WHERE id = $1").bind(id).bind(size)
-                    .execute(&mut *tx).await?;
-                tx.commit().await
-            }.await
-        });
-        done.map_err(failed)
-    }
-
-    /// A runner says how a job ended.
-    pub async fn finish(&self, token: &str, id: &str, finish: &Finish) -> Result<(), AppError> {
-        let job = self.held(token, id).await?;
-        let (state, error) = match finish {
-            _ if job.cancelling && !matches!(finish, Finish::Done) => (JobState::Cancelled, None),
-            Finish::Done => (JobState::Done, None),
-            Finish::Failed { error } => (JobState::Failed, Some(error.clone())),
-            Finish::Retry { reason } => return self.give_back(&job, reason).await,
-        };
-        let error = match error {
-            Some(error) => Some(cut(&masked(&error, &self.masks(&job).await?), 4096)),
-            None => None,
-        };
-        self.end(&job, state, error.as_deref()).await
-    }
-
-    /// A job whose runner stopped goes to another one – unless it deploys: how far that got no one knows, so a person
-    /// starts it again.
-    async fn give_back(&self, job: &JobRow, reason: &str) -> Result<(), AppError> {
-        if job.cancelling {
-            return self.end(job, JobState::Cancelled, None).await;
-        }
-        if job.environment.is_some() || job.attempts >= ATTEMPTS {
-            return self.end(job, JobState::Failed, Some(&cut(&masked(reason, &[]), 4096))).await;
-        }
-        change!(
-            &self.database,
-            "UPDATE plektaro_jobs SET state = 'ready', runner = NULL, token_hash = NULL, masks = NULL, lease_until = NULL
-             WHERE id = $1 AND state = 'running' AND attempts = $2",
+            "UPDATE plektaro_jobs SET state = $3, error = $4, finished = $5, token_hash = NULL, masks = NULL
+             WHERE id = $1 AND queue_job = $2 AND state = 'ready'",
             &job.id,
-            job.attempts
+            &job.queue_job,
+            &job.state,
+            &job.error,
+            job.finished.unwrap_or_else(now)
         )?;
-        self.news.notify_waiters();
+        if ended > 0 {
+            self.advance(&job.repo()?, job.run).await?;
+            self.news.notify_one();
+        }
         Ok(())
     }
 
@@ -1043,7 +1038,7 @@ impl Jobs {
     async fn end(&self, job: &JobRow, state: JobState, error: Option<&str>) -> Result<(), AppError> {
         change!(
             &self.database,
-            "UPDATE plektaro_jobs SET state = $2, error = $3, finished = $4, token_hash = NULL, masks = NULL, lease_until = NULL
+            "UPDATE plektaro_jobs SET state = $2, error = $3, finished = $4, token_hash = NULL, masks = NULL
              WHERE id = $1 AND state NOT IN ('done', 'failed', 'cancelled', 'skipped')",
             &job.id,
             state.as_str(),
@@ -1051,7 +1046,7 @@ impl Jobs {
             now()
         )?;
         self.advance(&job.repo()?, job.run).await?;
-        self.news.notify_waiters();
+        self.news.notify_one();
         Ok(())
     }
 
@@ -1085,7 +1080,7 @@ impl Jobs {
             }
             states.insert(job.title, state);
         }
-        Ok(())
+        self.queue_up(self.jobs_of(repo, run).await?).await
     }
 
     /// The running job a token is of: the repository it may read.
@@ -1093,22 +1088,28 @@ impl Jobs {
         if !token.starts_with(JOB_TOKEN) {
             return Ok(None);
         }
-        let found: Option<(String, String)> = with_pool!(&self.database, pool => {
-            sqlx::query_as("SELECT owner, name FROM plektaro_jobs WHERE token_hash = $1 AND state = 'running'")
+        let job: Option<JobRow> = with_pool!(&self.database, pool => {
+            sqlx::query_as(select_jobs!("WHERE token_hash = $1 AND state = 'ready'"))
                 .bind(hash(token)).fetch_optional(pool).await.map_err(failed)?
         });
-        Ok(found.map(|(owner, name)| Repo::new(&owner, &name)).transpose()?)
+        let Some(job) = job else { return Ok(None) };
+        let job = self.look(job).await?;
+        Ok(if job.state()? == JobState::Running { Some(job.repo()?) } else { None })
     }
 
     // What the server does by itself.
 
     /// Looks after the jobs until the server stops: every other second, and when there are news.
     pub async fn look_after(self) {
-        while !self.stopping.load(Ordering::Relaxed) {
+        while !self.stopping.is_cancelled() {
             if let Err(error) = self.round().await {
                 eprintln!("plektaro: jobs: {error}");
             }
-            let _ = tokio::time::timeout(Duration::from_secs(2), self.news.notified()).await;
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_secs(2)) => {}
+                () = self.news.notified() => {}
+                () = self.stopping.cancelled() => {}
+            }
         }
     }
 
@@ -1123,22 +1124,19 @@ impl Jobs {
     /// deployments, looks for their approvals and reports how they ended. Several instances of a server may do it at
     /// once.
     pub async fn round(&self) -> Result<(), AppError> {
-        for job in self.in_state(JobState::Running).await? {
-            if job.lease_until.is_some_and(|until| until >= now()) {
-                continue;
+        // What goes wrong with one job keeps no other waiting.
+        let said = |result: Result<(), AppError>| {
+            if let Err(error) = result {
+                eprintln!("plektaro: jobs: {error}");
             }
-            // Unless a sign of life came in between.
-            let silent = change!(
-                &self.database,
-                "UPDATE plektaro_jobs SET lease_until = NULL WHERE id = $1 AND state = 'running' AND attempts = $2
-                 AND (lease_until IS NULL OR lease_until < $3)",
-                &job.id,
-                job.attempts,
-                now()
-            )?;
-            if silent > 0 {
-                self.give_back(&job, "its runner went silent").await?;
-            }
+        };
+        self.queue.reclaim().await.map_err(queue_failed)?;
+        // Usually done as a runner says so; this is for those that went silent.
+        for job in self.in_state(JobState::Ready).await? {
+            said(match job.queue_job {
+                Some(_) => self.settle(job).await,
+                None => self.queue_up(vec![job]).await,
+            });
         }
         // Usually done when a job ends; this is for a server that stopped in between.
         let mut blocked: Vec<_> = Vec::new();
@@ -1149,20 +1147,20 @@ impl Jobs {
             }
         }
         for (repo, run) in blocked {
-            self.advance(&repo, run).await?;
+            said(self.advance(&repo, run).await);
         }
         let mut waiting: HashMap<Repo, Vec<JobRow>> = HashMap::new();
         for job in self.in_state(JobState::Waiting).await? {
             match &job.request {
                 _ if job.created + WAIT_MAX < now() => {
-                    self.end(&job, JobState::Failed, Some("no approval within 30 days")).await?;
+                    said(self.end(&job, JobState::Failed, Some("no approval within 30 days")).await);
                 }
-                None => self.ask(&job).await?,
+                None => said(self.ask(&job).await),
                 Some(_) => waiting.entry(job.repo()?).or_default().push(job),
             }
         }
         for (repo, jobs) in waiting {
-            self.look_for_approvals(&repo, jobs).await?;
+            said(self.look_for_approvals(&repo, jobs).await);
         }
         let ended: Vec<JobRow> = with_pool!(&self.database, pool => {
             sqlx::query_as(select_jobs!(
@@ -1171,7 +1169,7 @@ impl Jobs {
             .bind(false).fetch_all(pool).await.map_err(failed)?
         });
         for job in ended {
-            self.report(&job).await?;
+            said(self.report(&job).await);
         }
         Ok(())
     }
@@ -1195,10 +1193,10 @@ impl Jobs {
         // Of several instances, one asks; if it stops over it, another does after a while.
         let mine = change!(
             &self.database,
-            "UPDATE plektaro_jobs SET lease_until = $2 WHERE id = $1 AND state = 'waiting' AND request IS NULL
-             AND (lease_until IS NULL OR lease_until < $3)",
+            "UPDATE plektaro_jobs SET asking_until = $2 WHERE id = $1 AND state = 'waiting' AND request IS NULL
+             AND (asking_until IS NULL OR asking_until < $3)",
             &job.id,
-            now() + LEASE * 1000,
+            now() + LEASE.as_millis() as i64,
             now()
         )?;
         if mine == 0 {
@@ -1218,7 +1216,7 @@ impl Jobs {
             Ok(id) => {
                 change!(
                     &self.database,
-                    "UPDATE plektaro_jobs SET request = $2, lease_until = NULL WHERE id = $1",
+                    "UPDATE plektaro_jobs SET request = $2, asking_until = NULL WHERE id = $1",
                     &job.id,
                     id
                 )?;
@@ -1254,7 +1252,7 @@ impl Jobs {
                     "UPDATE plektaro_jobs SET state = 'ready' WHERE id = $1 AND state = 'waiting'",
                     &job.id
                 )?;
-                self.news.notify_waiters();
+                self.queue_up(self.jobs_of(repo, job.run).await?).await?;
             }
         }
         self.checked.lock().expect("the heads").insert(repo.clone(), head);
@@ -1290,12 +1288,18 @@ impl Jobs {
 /// What a job's page says of an error: what the database says stays in the server's log.
 fn public(error: &AppError) -> String {
     match error {
-        AppError::Jobs(JobError::Database(_)) => {
+        AppError::Jobs(JobError::Database(_) | JobError::Queue(_)) => {
             eprintln!("plektaro: {error}");
             "the server's database failed".into()
         }
         other => other.to_string(),
     }
+}
+
+/// The account runners of `owner`'s repositories have in the queue – those of tokens for `deployments` only another one,
+/// which no other job is bound to. No name of an owner has a `#`.
+fn account(owner: &str, deployments: bool) -> String {
+    format!("{owner}{}", if deployments { "#deployments" } else { "" })
 }
 
 /// What the secrets a job was given are sealed for.
@@ -1308,29 +1312,23 @@ fn masks_of(job: &str) -> String {
 fn masked(text: &str, secrets: &[String]) -> String {
     let mut lines: Vec<&str> = secrets.iter().flat_map(|s| s.lines()).map(str::trim).filter(|l| l.len() >= 4).collect();
     lines.sort_by_key(|line| std::cmp::Reverse(line.len()));
-    // PostgreSQL keeps no NUL.
-    let text = text.replace('\0', "\u{fffd}");
-    lines.iter().fold(text, |text, secret| text.replace(secret, "***"))
-}
-
-fn cut(text: &str, max: usize) -> String {
-    let mut end = text.len().min(max);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
+    lines.iter().fold(text.to_owned(), |text, secret| text.replace(secret, "***"))
 }
 
 #[cfg(test)]
 mod tests {
+    use kernoid_platform::jobs::{
+        End,
+        runner::{LogLine, Stream},
+    };
+
     use super::*;
 
     #[test]
     fn a_log_hides_secrets() {
         let secrets = ["abc".to_owned(), "hunter22".to_owned(), "hunter22-long\n  second line\n".to_owned()];
-        let hidden = masked("x hunter22-long y hunter22 z second line abc\0", &secrets);
-        assert_eq!(hidden, "x *** y *** z *** abc\u{fffd}");
-        assert_eq!(cut("aé", 2), "a");
+        let hidden = masked("x hunter22-long y hunter22 z second line abc", &secrets);
+        assert_eq!(hidden, "x *** y *** z *** abc");
     }
 
     const FILE: &str =
@@ -1368,9 +1366,8 @@ mod tests {
         };
 
         let (made, token) = jobs.add_runner_token(&owner, "here", false).await.unwrap();
-        assert_eq!(jobs.runner_token(&token).await.unwrap(), Some(made.id.clone()));
+        assert_eq!(jobs.runner_token(&token).await.unwrap(), Some((made.id.clone(), owner.clone())));
         assert_eq!(jobs.runner_token("plr_other").await.unwrap(), None);
-        let token = made.id;
         let runner = async |capabilities: &[&str], kinds: &[&str]| {
             let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect();
             let new = Registration {
@@ -1379,52 +1376,92 @@ mod tests {
                 kinds: words(kinds),
                 version: String::new(),
             };
-            jobs.register(&token, &new).await.unwrap()
+            jobs.register(&made.id, &owner, &new).await.unwrap()
+        };
+        let queue = jobs.queue();
+        // As kernoid's routes do it, for a lease of `lease`.
+        let claim_for = async |runner: Uuid, lease: Duration| {
+            let claimed = queue.claim_for_runner(runner, &owner, lease).await.unwrap()?;
+            let Handed::With(payload) = jobs.hand_over(&claimed).await else { panic!("not handed over") };
+            Some((claimed, payload))
+        };
+        let claim = async |runner: Uuid| claim_for(runner, LEASE).await;
+        let finish = async |runner: Uuid, job: Uuid, end: End| {
+            assert!(queue.finish(job, &format!("runner:{runner}"), &end).await.unwrap());
+            jobs.ended(job).await.unwrap();
         };
         let plain = runner(&[], &["process"]).await;
-        let claim = async |runner: &str| jobs.claim(&token, runner, Duration::ZERO).await.unwrap();
-        assert!(matches!(
-            jobs.claim("another", &plain, Duration::ZERO).await,
-            Err(AppError::Jobs(JobError::NotFound(_)))
-        ));
+        assert_eq!(jobs.runner_tokens(&owner).await.unwrap()[0].runners.len(), 1);
+        // Another owner's runner gets nothing here, and no one asks in the name of another's.
+        assert!(queue.claim_for_runner(plain, "another", LEASE).await.is_err());
+        let foreign =
+            Registration { name: "f".into(), capabilities: vec![], kinds: vec!["process".into()], version: "".into() };
+        let foreign = queue.register_runner("another", &foreign).await.unwrap();
+        assert!(queue.claim_for_runner(foreign, "another", LEASE).await.unwrap().is_none());
 
         // One runner gets it, once. It stops, and gives the job back; the next goes silent; the third is the last.
-        let job = claim(&plain).await.unwrap();
-        assert!(claim(&plain).await.is_none());
-        assert_eq!(job.payload["env"]["PLEKTARO_REPOSITORY_URL"], format!("https://code.example.org/{owner}/r.git"));
-        let lines = [NewLine { seq: 1, stream: "stdout".into(), text: "hello\0".into() }];
+        let (job, payload) = claim(plain).await.unwrap();
+        assert!(claim(plain).await.is_none());
+        assert_eq!(state("a").await, JobState::Running);
+        assert_eq!(payload["env"]["PLEKTARO_REPOSITORY_URL"], format!("https://code.example.org/{owner}/r.git"));
+        // Its token reads the repository, as long as it runs.
+        let header = payload["env"]["GIT_CONFIG_VALUE_0"].as_str().unwrap().rsplit_once(' ').unwrap().1;
+        let read = String::from_utf8(STANDARD.decode(header).unwrap()).unwrap();
+        let read = read.strip_prefix("job:").unwrap();
+        assert_eq!(jobs.job_token(read).await.unwrap(), Some(repo.clone()));
+        let line = LogLine { seq: 1, stream: Stream::Stdout, text: "hello\0".into() };
         for _ in 0..2 {
-            jobs.append(&token, &job.id, &lines).await.unwrap();
+            queue.append_logs(job.id, std::slice::from_ref(&line)).await.unwrap();
         }
         assert_eq!(jobs.log(&repo, 1, "a", 0).await.unwrap().len(), 1);
-        jobs.finish(&token, &job.id, &Finish::Retry { reason: "stopped".into() }).await.unwrap();
-        assert!(matches!(jobs.heartbeat(&token, &job.id).await, Err(AppError::Jobs(JobError::NotHolder))));
+        finish(plain, job.id, End::Retry { after: Duration::ZERO, error: "stopped".into() }).await;
+        assert_eq!(jobs.job_token(read).await.unwrap(), None);
         for attempt in 2..=3 {
-            assert_eq!(claim(&plain).await.unwrap().attempt, attempt);
-            assert!(!jobs.heartbeat(&token, &job.id).await.unwrap());
+            assert_eq!(claim_for(plain, Duration::from_millis(1500)).await.unwrap().0.attempt, attempt);
+            queue.append_logs(job.id, std::slice::from_ref(&line)).await.unwrap();
             jobs.round().await.unwrap();
             assert_eq!(state("a").await, JobState::Running);
-            let sql = "UPDATE plektaro_jobs SET lease_until = 1 WHERE id = $1";
-            change!(&jobs.database, sql, &job.id).unwrap();
+            tokio::time::sleep(Duration::from_millis(1600)).await;
             jobs.round().await.unwrap();
             assert_eq!(state("a").await, if attempt == 2 { JobState::Ready } else { JobState::Failed });
         }
+        // Every attempt's lines are there, one after the other.
+        let lines = jobs.log(&repo, 1, "a", 0).await.unwrap();
+        assert!(lines.len() == 3 && lines.is_sorted_by_key(|line| line.seq));
+        assert_eq!(jobs.log(&repo, 1, "a", lines[1].seq).await.unwrap().len(), 1);
         assert_eq!(state("b").await, JobState::Skipped);
 
         // Again: only a runner with containers and a GPU gets the second job, which needs the first.
         assert_eq!(jobs.again(&repo, 1, None).await.unwrap(), 2);
-        assert!(claim(&runner(&["gpu"], &["container"]).await).await.is_none());
-        let job = claim(&plain).await.unwrap();
-        jobs.finish(&token, &job.id, &Finish::Done).await.unwrap();
+        assert!(claim(runner(&["gpu"], &["container"]).await).await.is_none());
+        let (job, _) = claim(plain).await.unwrap();
+        finish(plain, job.id, End::Done).await;
         for (capabilities, kinds) in [(&["gpu"][..], &["process"][..]), (&[], &["container"])] {
-            assert!(claim(&runner(capabilities, kinds).await).await.is_none());
+            assert!(claim(runner(capabilities, kinds).await).await.is_none());
         }
-        let job = claim(&runner(&["gpu", "more"], &["process", "container"]).await).await.unwrap();
-        assert_eq!((job.kind, job.payload["image"].as_str()), ("container", Some("alpine")));
+        let able = runner(&["gpu", "more"], &["process", "container"]).await;
+        let (job, payload) = claim(able).await.unwrap();
+        assert_eq!((job.kind.as_str(), payload["image"].as_str()), ("container", Some("alpine")));
 
-        // Without its token, a runner loses what it runs.
-        jobs.remove_runner_token(&owner, &token).await.unwrap();
-        assert!(matches!(jobs.heartbeat(&token, &job.id).await, Err(AppError::Jobs(JobError::NotHolder))));
+        // Someone stops the run as the job ends well: that it did counts – if its runner said so.
+        jobs.cancel(&repo, 2).await.unwrap();
+        jobs.said_done(job.id, "another", None).await.unwrap();
+        jobs.said_done(job.id, &owner, Some(2)).await.unwrap();
+        let said = async || jobs.jobs_of(&repo, 2).await.unwrap()[1].said_done;
+        assert_eq!(said().await, 0);
+        jobs.said_done(job.id, &owner, Some(1)).await.unwrap();
+        finish(able, job.id, End::Done).await;
+        assert_eq!(jobs.run(&repo, 2).await.unwrap().jobs[1].state, JobState::Done);
+
+        // One that waits is stopped at once. Without its token, a runner loses what it runs.
+        jobs.again(&repo, 2, None).await.unwrap();
+        let run = jobs.cancel(&repo, 3).await.unwrap();
+        assert!(run.jobs.iter().all(|job| job.state == JobState::Cancelled));
+        jobs.again(&repo, 3, None).await.unwrap();
+        let (job, _) = claim(plain).await.unwrap();
+        jobs.remove_runner_token(&owner, &made.id).await.unwrap();
+        assert_eq!(queue.runner_holding(job.id, &owner).await.unwrap(), None);
+        assert!(queue.claim_for_runner(plain, &owner, LEASE).await.is_err());
     }
 
     fn folder(name: &str) -> std::path::PathBuf {

@@ -227,7 +227,6 @@ impl From<AppError> for ApiError {
             AppError::Issue(IssueError::Invalid(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             AppError::Jobs(JobError::NotFound(_)) => StatusCode::NOT_FOUND,
             AppError::Jobs(JobError::Invalid(_)) => StatusCode::UNPROCESSABLE_ENTITY,
-            AppError::Jobs(JobError::NotHolder) => StatusCode::CONFLICT,
             AppError::Jobs(JobError::Key(_)) => StatusCode::INTERNAL_SERVER_ERROR,
             AppError::NoRepositories => StatusCode::SERVICE_UNAVAILABLE,
             AppError::Account(
@@ -258,7 +257,7 @@ impl From<AppError> for ApiError {
             AppError::Account(AccountError::Database(_) | AccountError::Open(_))
             | AppError::Pull(PullError::Database(_))
             | AppError::Issue(IssueError::Database(_))
-            | AppError::Jobs(JobError::Database(_)) => {
+            | AppError::Jobs(JobError::Database(_) | JobError::Queue(_)) => {
                 eprintln!("plektaro: {error}");
                 return ApiError(StatusCode::INTERNAL_SERVER_ERROR, "the server's database failed".into());
             }
@@ -310,6 +309,8 @@ struct Shared {
     pulls: Option<Pulls>,
     /// The jobs, if the server runs any.
     jobs: Option<Jobs>,
+    /// Kernoid's routes for the runners of `jobs`.
+    queue: Option<Router>,
 }
 
 /// Who sent a request.
@@ -1047,9 +1048,9 @@ pub fn router_full(
         .route("/owners/{owner}/runners/{id}", delete(jobs::remove_runner_token))
         // The routes of runners (KPR 0018, 4.2). OPEN: results of jobs.
         .route("/queue/runners/register", post(jobs::register))
-        .route("/queue/runners/{id}/claim", post(jobs::claim))
-        .route("/queue/jobs/{id}/heartbeat", post(jobs::heartbeat))
-        .route("/queue/jobs/{id}/logs", post(jobs::append).layer(axum::extract::DefaultBodyLimit::max(64 << 20)))
+        .route("/queue/runners/{id}/claim", post(jobs::ask))
+        .route("/queue/jobs/{id}/heartbeat", post(jobs::ask))
+        .route("/queue/jobs/{id}/logs", post(jobs::append))
         .route("/queue/jobs/{id}/finish", post(jobs::finish))
         .route("/user/orgs", get(access::user_orgs))
         .route("/orgs", post(access::create_org))
@@ -1080,7 +1081,9 @@ pub fn router_full(
         Mode::Open => (None, None),
         Mode::Accounts { accounts, login } => (Some(accounts), login),
     };
+    let queue = jobs.as_ref().map(jobs::queue_routes);
     let shared = Shared {
+        queue,
         git: workspace.git().ok(),
         accounts,
         login,

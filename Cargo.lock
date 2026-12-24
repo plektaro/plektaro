@@ -815,7 +815,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1420,6 +1420,7 @@ checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
@@ -1435,6 +1436,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79"
 dependencies = [
  "log",
+]
+
+[[package]]
+name = "jiff-sqlx"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4996ad290ff7f7081becdda47e28556fbebb81618c599eac5d09182b5a60e38"
+dependencies = [
+ "jiff",
+ "serde",
+ "sqlx",
 ]
 
 [[package]]
@@ -1705,6 +1717,41 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "url",
+]
+
+[[package]]
+name = "kernoid-jobs"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3cb4870604f900d0af1ab4d6130817c4bb76fceaea701965392202d0853450c5"
+dependencies = [
+ "jiff",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kernoid-platform"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd419716e93bfe98dd27737861de3b602e6e2bfa17015601012f60f784c8d18f"
+dependencies = [
+ "axum",
+ "jiff",
+ "jiff-sqlx",
+ "kernoid-crypt",
+ "kernoid-db",
+ "kernoid-jobs",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -2307,6 +2354,7 @@ dependencies = [
  "http-body-util",
  "jiff",
  "kernoid-auth",
+ "kernoid-platform",
  "plektaro-core",
  "plektaro-service",
  "rust-embed",
@@ -2318,6 +2366,7 @@ dependencies = [
  "tower",
  "url",
  "utoipa",
+ "uuid",
 ]
 
 [[package]]
@@ -2344,6 +2393,7 @@ dependencies = [
  "kernoid-blob",
  "kernoid-crypt",
  "kernoid-http",
+ "kernoid-platform",
  "plektaro-core",
  "plektaro-git",
  "plektaro-sdk",
@@ -2354,6 +2404,7 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "toml 1.2.3+spec-1.1.0",
  "uuid",
 ]
@@ -2706,7 +2757,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2762,7 +2813,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4145,7 +4196,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

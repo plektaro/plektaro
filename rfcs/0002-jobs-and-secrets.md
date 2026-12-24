@@ -2,7 +2,8 @@
 # RFC 0002 – Jobs and secrets
 
 - **Status:** draft, 2026-12-22
-- **Builds on:** RFC 0001 (sections 7.6 and 9); kernoid's KPR 0018, section 4 (the runners' protocol)
+- **Builds on:** RFC 0001 (sections 7.6 and 9); kernoid's KPR 0018, sections 3 (the queue) and 4 (the runners'
+  protocol)
 
 ## 1. What it is for
 
@@ -11,8 +12,9 @@ This RFC makes the server that holder: it runs the jobs a push starts, keeps the
 to a job only when the verifier says that its deployment may go ahead.
 
 The runners' protocol is kernoid's (decided 2026-12-22, instead of Forgejo's): `kernoid-runner` and
-`plektaro runner`, which is the same code, both work. The queue is plektaro's own, as kernoid's needs PostgreSQL and a
-plektaro server may have SQLite only.
+`plektaro runner`, which is the same code, both work. Since 2026-12-24 the queue is kernoid's, too, in the server's
+database, SQLite or PostgreSQL: it hands jobs out, keeps their leases and logs, and tries again. What a job needs, its
+approval and its secrets are plektaro's: a job enters the queue only when nothing keeps it from running any more.
 
 ## 2. The jobs of a commit
 
@@ -55,11 +57,16 @@ A job runs `run` with `sh -e` in a fresh checkout of the commit. It finds `PLEKT
    the server's key, the job fails.
 3. Once the request is approved, the job is `ready`.
 4. When a runner takes it, **the verifier is asked again, at that moment**, for that request, environment and commit.
-   If an approval was withdrawn or has expired, the job goes back to `waiting`; no secret has left the server.
+   If an approval was withdrawn or has expired, the job goes back to `waiting`; no secret has left the server. This is
+   the queue's hand-over (KPR 0018, 4.4), and what the runner gets there is stored nowhere.
 5. The server signs `deployed` with the result. A job that never ran `failed`.
 
 A job without an environment whose runner stops is given to another, three times at most. One that deploys is not: how far
-it got is unknown, so a person starts it again, as a new run that needs a new approval.
+it got is unknown, so a person starts it again, as a new run that needs a new approval. A job that ended well while someone
+stopped it is `done`: what it did, it did.
+
+In the queue a job is bound to its repository's owner (KPR 0018, `accounts`), so that only runners with one of the owner's
+tokens get it; a token limited to deployments is another account, which only jobs with an environment are bound to.
 
 ## 4. Secrets
 
@@ -67,7 +74,7 @@ it got is unknown, so a person starts it again, as a new run that needs a new ap
 - The server keeps them sealed (XChaCha20-Poly1305, bound to repository, environment and name) with a key in its
   folder, not in its database. No interface gives them back.
 - They go to the runner in the answer that hands it the job, and are never in the stored job.
-- Their values are taken out of the log and of error messages, line by line; lines shorter than 4 bytes are not. A job
+- Their values are taken out of the log and of error messages before the queue gets them, line by line; lines shorter than 4 bytes are not. A job
   that encodes a secret before it prints it gives it away.
 
 ## 5. Whom this trusts

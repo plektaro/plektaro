@@ -42,6 +42,8 @@ kernoid-base = { version = "=0.10.0", features = ["log"] }
 kernoid-blob = { version = "=0.10.0", features = ["s3"] }
 kernoid-crypt = "=0.10.0"
 kernoid-http = "=0.10.0"
+# The queue of jobs and the runners' protocol (KPR 0018, 3 and 4), in either database.
+kernoid-platform = { version = "=0.10.0", default-features = false, features = ["jobs", "sqlite"] }
 # Runs the jobs of a work on another machine (KPR 0018, 4) – `plektaro runner`.
 kernoid-runner = "=0.10.0"
 ratatui = "=0.30.2"

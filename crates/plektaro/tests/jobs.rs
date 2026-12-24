@@ -378,23 +378,25 @@ fn jobs_fail_skip_and_stop() {
 
     // One that fails keeps those that need it from running; one that is stopped ends early; one no runner is made for
     // waits. An environment the rules do not have fails its job at once.
-    world.push(
-        r#"
+    let pid = world.path("pid");
+    let jobs = r#"
+[job.by-hand]
+run = "true"
 [job.fails]
 run = "echo no; exit 3"
 [job.after]
 needs = ["fails"]
 run = "true"
 [job.long]
-run = "exec sleep 600"
+run = "sleep 600 & echo $! > 'PID'; wait"
 [job.elsewhere]
 requires = ["a-machine-there-is-not"]
 run = "true"
 [job.nowhere]
 environment = "staging"
 run = "true"
-"#,
-    );
+"#;
+    world.push(&jobs.replace("PID", pid.to_str().unwrap()));
     // A runner for deployments only takes none of them.
     let token = world.runner_token(true);
     let only = world.runner(&token);
@@ -403,6 +405,29 @@ run = "true"
     std::thread::sleep(Duration::from_secs(3));
     world.until(2, "fails", "ready");
     drop(only);
+
+    // The routes of runners: without a token, with another's, and for what is not there. No results are taken.
+    let nothing = "00000000-0000-7000-8000-000000000000";
+    let logs = json!({"lines": [{"seq": 1, "stream": "stdout", "text": "x"}]});
+    let plain = Person { handle: String::new(), token: world.runner_token(false), seed: String::new() };
+    for (path, body) in [("logs", logs), ("heartbeat", json!({})), ("finish", json!({"end": "done"}))] {
+        let path = format!("/queue/jobs/{nothing}/{path}?attempt=1");
+        world.expect(401, "POST", &path, None, body.clone());
+        world.expect(401, "POST", &path, Some(ada), body.clone());
+        world.expect(409, "POST", &path, Some(&plain), body);
+    }
+    world.expect(404, "PUT", &format!("/queue/jobs/{nothing}/results/x"), Some(&plain), json!({}));
+    world.expect(404, "POST", &format!("/queue/runners/{nothing}/claim"), Some(&plain), json!({}));
+    let new = json!({"name": "by hand", "capabilities": [], "kinds": ["process"]});
+    let id = world.expect(200, "POST", "/queue/runners/register", Some(&plain), new)["id"].as_str().unwrap().to_owned();
+    // What comes late, of another attempt than the running one, is refused.
+    let job = world.expect(200, "POST", &format!("/queue/runners/{id}/claim"), Some(&plain), json!({}));
+    let of = |what: &str, attempt: i64| format!("/queue/jobs/{}/{what}?attempt={attempt}", job["id"].as_str().unwrap());
+    assert_eq!((job["attempt"].as_i64(), job["payload"]["env"]["PLEKTARO_JOB"].as_str()), (Some(1), Some("by-hand")));
+    world.expect(409, "POST", &of("heartbeat", 2), Some(&plain), json!({}));
+    world.expect(200, "POST", &of("heartbeat", 1), Some(&plain), json!({}));
+    world.expect(204, "POST", &of("finish", 1), Some(&plain), json!({"end": "retry", "reason": "by hand"}));
+    world.expect(409, "POST", &of("finish", 1), Some(&plain), json!({"end": "done"}));
 
     let _runner = world.runner(&world.runner_token(false));
     let fails = world.until(2, "fails", "failed");
@@ -413,4 +438,11 @@ run = "true"
     world.expect(200, "POST", &world.repo("/runs/2/cancel"), Some(ada), Value::Null);
     world.until(2, "elsewhere", "cancelled");
     world.until(2, "long", "cancelled");
+    // What it started ended with it.
+    let pid = std::fs::read_to_string(pid).unwrap();
+    let started = Instant::now();
+    while Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success() {
+        assert!(started.elapsed() < Duration::from_secs(20), "what the job started goes on");
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }

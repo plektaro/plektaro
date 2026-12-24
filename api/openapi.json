@@ -5816,7 +5816,7 @@
           "seq": {
             "type": "integer",
             "format": "int64",
-            "description": "Its number, from 1."
+            "description": "Its place in the log: it grows, but not by one where the job was tried again."
           },
           "stream": {
             "type": "string",

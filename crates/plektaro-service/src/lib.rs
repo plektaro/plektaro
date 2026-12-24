@@ -13,10 +13,7 @@ pub use import::{GITHUB_API, Import, ImportError, Imported, import};
 pub use issues::{
     ISSUES_PAGE, Issue, IssueChange, IssueComment, IssueError, IssueFilter, IssueState, Issues, Label, closed_by_text,
 };
-pub use jobs::{
-    Finish, JOB_TOKEN, Job, JobError, JobLine, JobRun, JobState, Jobs, NewLine, Registration, RunnerInfo, RunnerJob,
-    RunnerToken,
-};
+pub use jobs::{JOB_TOKEN, Job, JobError, JobLine, JobRun, JobState, Jobs, LEASE, RunnerInfo, RunnerToken};
 pub use lfs::{Lfs, LfsError};
 pub use plektaro_core::Repo;
 use plektaro_core::{DomainError, Item, NameError, title};
