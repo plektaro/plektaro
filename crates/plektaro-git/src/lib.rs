@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The Git repositories of plektaro: bare repositories in the SHA-256 object format under one folder, `<owner>/<name>.git`,
+//! The Git repositories of plektaro: bare repositories under one folder, in the SHA-256 object format (imported
+//! ones in the one they had), `<owner>/<name>.git`,
 //! and the two services of Git's protocol – `upload-pack` (clone, fetch) and `receive-pack` (push).
 //!
 //! The protocol is spoken by the `git` program itself (`--stateless-rpc`), as Gitea and Forgejo do: it is the reference,
@@ -10,6 +11,7 @@
 //! Nothing here checks who asks: that is the job of the caller.
 
 pub mod browse;
+pub mod import;
 pub mod log;
 pub mod merge;
 
@@ -130,6 +132,12 @@ impl Repositories {
             self.install_hook(&self.path(&repo))?;
         }
         Ok(self)
+    }
+
+    /// As [`Repositories::with_hook`], for repositories made from now on only.
+    pub fn with_hook_for_new(mut self, program: impl Into<PathBuf>) -> Self {
+        self.hook = Some(program.into());
+        self
     }
 
     /// Gives the hooks the server's key (a file with its seed).
@@ -272,6 +280,10 @@ impl Repositories {
         gzip: bool,
     ) -> Result<ChildStdout, GitError> {
         let path = self.find(repo)?;
+        // The operator may have brought the repository in while the server runs (`plektaro import`), without hooks.
+        if service == Service::ReceivePack {
+            self.install_hook(&path)?;
+        }
         let request: Box<dyn AsyncRead + Send + Unpin> = match gzip {
             false => Box::new(request),
             true => {

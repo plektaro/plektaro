@@ -9,18 +9,12 @@
 //! may also fetch and send objects directly, with links the server signs ([`Blobs::download_url`],
 //! [`Blobs::upload_url`]) – S3 then checks what is sent against its SHA-256.
 
-use std::{
-    io::{self, Read},
-    path::Path,
-    pin::Pin,
-    time::Duration,
-};
+use std::{path::Path, pin::Pin, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use kernoid_base::Sha256Hash;
-use kernoid_blob::{Blobs as _, FolderBlobs, ObjectBlobs, S3Config};
-use sha2::{Digest, Sha256};
+use kernoid_blob::{Blobs as _, FolderBlobs, ObjectBlobs, S3Config, put_stream_verified};
 use tokio::sync::mpsc;
 
 /// Why an object could not be kept or read.
@@ -45,7 +39,12 @@ pub enum BlobError {
 
 impl From<kernoid_blob::BlobError> for BlobError {
     fn from(error: kernoid_blob::BlobError) -> Self {
-        BlobError::Store(error.to_string())
+        use kernoid_blob::BlobError as Kept;
+        match error {
+            Kept::Mismatch { .. } | Kept::TooLarge(_) => BlobError::Mismatch(error.to_string()),
+            Kept::NotFound => BlobError::NotFound,
+            error => BlobError::Store(error.to_string()),
+        }
     }
 }
 
@@ -100,10 +99,6 @@ fn hash(oid: &str) -> Result<Sha256Hash, BlobError> {
     Ok(Sha256Hash(bytes))
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// An environment variable, if it is set and not empty.
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
@@ -117,60 +112,13 @@ fn s3_config(url: &str) -> Result<(S3Config, String), BlobError> {
         return Err(BlobError::Store(format!("no bucket in {url}")));
     }
     let need = |name: &str| env(name).ok_or_else(|| BlobError::Store(format!("{name} is not set")));
-    let config = S3Config {
-        bucket: bucket.to_owned(),
-        region: env("AWS_REGION").or_else(|| env("AWS_DEFAULT_REGION")).unwrap_or_else(|| "us-east-1".into()),
-        endpoint: env("AWS_ENDPOINT_URL").or_else(|| env("AWS_ENDPOINT")),
-        access_key_id: need("AWS_ACCESS_KEY_ID")?,
-        secret_access_key: need("AWS_SECRET_ACCESS_KEY")?,
-        allow_http: env("AWS_ALLOW_HTTP").is_some_and(|value| value == "true" || value == "1"),
-    };
+    let region = env("AWS_REGION").or_else(|| env("AWS_DEFAULT_REGION")).unwrap_or_else(|| "us-east-1".into());
+    let mut config = S3Config::new(bucket, region, need("AWS_ACCESS_KEY_ID")?, need("AWS_SECRET_ACCESS_KEY")?);
+    config.endpoint = env("AWS_ENDPOINT_URL").or_else(|| env("AWS_ENDPOINT"));
+    config.allow_http = env("AWS_ALLOW_HTTP").is_some_and(|value| value == "true" || value == "1");
     let prefix = prefix.trim_matches('/');
     let prefix = if prefix.is_empty() { PREFIX.to_owned() } else { format!("{prefix}/{PREFIX}") };
     Ok((config, prefix))
-}
-
-/// What a client sends, read on a blocking thread: counted and hashed as it is read, it fails instead of ending if
-/// it is not the object announced – so the store keeps nothing of it.
-struct Announced {
-    parts: mpsc::Receiver<Result<Bytes, String>>,
-    current: Bytes,
-    hasher: Sha256,
-    read: u64,
-    size: u64,
-    oid: String,
-}
-
-fn mismatch(reason: String) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, BlobError::Mismatch(reason))
-}
-
-impl Read for Announced {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        while self.current.is_empty() {
-            match self.parts.blocking_recv() {
-                Some(Ok(part)) => self.current = part,
-                Some(Err(error)) => return Err(io::Error::other(format!("receiving the object: {error}"))),
-                None => {
-                    let hex = hex(&std::mem::take(&mut self.hasher).finalize());
-                    return match (self.read == self.size, hex == self.oid) {
-                        (false, _) => Err(mismatch(format!("{} bytes, not the {} announced", self.read, self.size))),
-                        (_, false) => Err(mismatch(format!("its SHA-256 is {hex}"))),
-                        _ => Ok(0),
-                    };
-                }
-            }
-        }
-        let n = buffer.len().min(self.current.len());
-        self.read += n as u64;
-        if self.read > self.size {
-            return Err(mismatch(format!("more than the {} bytes announced", self.size)));
-        }
-        let part = self.current.split_to(n);
-        self.hasher.update(&part);
-        buffer[..n].copy_from_slice(&part);
-        Ok(n)
-    }
 }
 
 impl Blobs {
@@ -186,7 +134,7 @@ impl Blobs {
                     .map_err(|error| BlobError::Store(error.to_string()))?;
                 let handle = tokio::runtime::Handle::try_current()
                     .map_err(|_| BlobError::Store("S3 needs the program's runtime".into()))?;
-                Store::Objects(ObjectBlobs::with_handle(std::sync::Arc::new(objects), &prefix, handle))
+                Store::Objects(ObjectBlobs::with_handle(Arc::new(objects), &prefix, handle))
             }
             Some(other) => return Err(BlobError::Store(format!("only s3:// URLs – without one, a folder: {other}"))),
             None => Store::Folder(FolderBlobs::open(&data.join(".plektaro").join("blobs").join(PREFIX))?),
@@ -245,46 +193,17 @@ impl Blobs {
         S: Stream<Item = Result<Bytes, E>> + Unpin,
         E: std::fmt::Display,
     {
-        hash(oid)?;
+        let hash = hash(oid)?;
         if let Some(max) = self.max_size
             && size > max
         {
             return Err(BlobError::TooLarge(max));
         }
-        let (sender, parts) = mpsc::channel(4);
-        let reader = Announced { parts, current: Bytes::new(), hasher: Sha256::new(), read: 0, size, oid: oid.into() };
-        let stored = self.blocking(move |store| {
-            let mut reader = reader;
-            let kept = match store {
-                Store::Folder(folder) => folder.put_reader(&mut reader),
-                Store::Objects(objects) => objects.put_reader(&mut reader),
-            };
-            kept.map_err(|error| match error {
-                kernoid_blob::BlobError::Io(io) if io.get_ref().is_some_and(|e| e.is::<BlobError>()) => {
-                    *io.into_inner().expect("checked").downcast::<BlobError>().expect("checked")
-                }
-                kernoid_blob::BlobError::Object(text) if text.contains("the object is not what it claims") => {
-                    BlobError::Mismatch(text)
-                }
-                error => error.into(),
-            })
-        });
-        let send = async move {
-            let mut body = body;
-            while let Some(part) = body.next().await {
-                let part = part.map_err(|error| error.to_string());
-                let failed = part.is_err();
-                // The store stopped reading: it failed, and says why.
-                if sender.send(part).await.is_err() || failed {
-                    break;
-                }
-            }
+        let store: Arc<dyn kernoid_blob::Blobs> = match &self.store {
+            Store::Folder(folder) => Arc::new(folder.clone()),
+            Store::Objects(objects) => Arc::new(objects.clone()),
         };
-        let (stored, ()) = tokio::join!(stored, send);
-        let kept = stored?;
-        // Defensive: the reader fails on anything else, so the store returns the hash announced.
-        debug_assert_eq!(kept.hex(), oid);
-        Ok(())
+        Ok(put_stream_verified(store, &hash, size, body).await?)
     }
 
     /// The object's content, as a stream checked against its hash at the end, and its size.
@@ -356,6 +275,7 @@ impl Blobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     fn oid_of(data: &[u8]) -> String {
         Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()

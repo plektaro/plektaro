@@ -466,3 +466,25 @@ a.button {
 .row input {
   width: auto;
 }
+
+.issue-open {
+  color: var(--success);
+  border-color: var(--success);
+}
+
+.issue-done {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+/* The colour is anyone's choice, so the text keeps its own. */
+.label {
+  color: var(--text);
+  border-color: var(--label);
+  background: color-mix(in srgb, var(--label) 25%, transparent);
+}
+
+fieldset {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+}

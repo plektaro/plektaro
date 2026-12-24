@@ -57,7 +57,7 @@ keeps issues and patches as events in a branch. plektaro takes ideas from both a
 
 ## 4. Encoding
 
-An event is an **event of kernoid's log** (KPR 0010, `kernoid_base::log`): a JSON object with the frame
+An event is an **event of kernoid's log** (KPR 0013, `kernoid_base::log`): a JSON object with the frame
 
 | Member | Content |
 |---|---|
@@ -95,7 +95,7 @@ it is stored.
 
 ### 5.2 Hybrid signatures
 
-The construction is `kernoid_crypt::pq` (KPR 0010, 3): **Ed25519 and ML-DSA-65** (FIPS 204, deterministic)
+The construction is `kernoid_crypt::pq` (KPR 0012, 13): **Ed25519 and ML-DSA-65** (FIPS 204, deterministic)
 over the same message, which is prefixed with `"plektaro/crypt hybrid signature v1\0"`; ML-DSA gets the domain label
 `plektaro/crypt` as context. The same key of a device signs its events and, in a space, its stream records and
 requests to the relay – one key per device. A signature holds only when **both** halves hold. Public key 1984 bytes (Ed25519 first,
@@ -104,7 +104,7 @@ recovery code gives back the key.
 
 Why both: Ed25519 is small, fast and reviewed for years; ML-DSA protects signatures that must hold for decades
 against quantum computers. A work's log is such a record. **OPEN:** a review of `kernoid_crypt::pq` by someone besides
-its author (KPR 0010, 3) – before a work depends on it.
+its author (KPR 0012, 13) – before a work depends on it.
 
 ### 5.3 Devices and persons
 
@@ -139,7 +139,7 @@ remote can carry it – which is what local-first needs.
 ### 6.2 In a kernoid space
 
 For the relay and for end-to-end encryption, the same records are events of a kernoid space of the domain `plektaro`
-(KPRs 0010 and 0012: streams, the roster, the relay sees nothing). A signed record is the payload of a
+(KPR 0012: streams, the roster, the relay sees nothing). A signed record is the payload of a
 stream's `event` record as it is (KPR 0013, 1); a device takes it only if its signer is the record's author.
 A device that has both writes what is missing in one into the other. **OPEN:** the streams of a work (one, or one
 per kind); how persons of the work map to persons of the space; which events a server that is a node of the space

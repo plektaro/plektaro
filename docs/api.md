@@ -30,7 +30,7 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/plekt
 | GET | `/api/v1/repos/{owner}/{name}/commits?ref=…&path=…&skip=…&limit=…` | the history, newest first |
 | GET | `/api/v1/repos/{owner}/{name}/commits/{id}` | a commit and what it changed |
 | GET | `/api/v1/repos/{owner}/{name}/compare?base=…&head=…` | what `head` has that `base` lacks, whether it merges, its diff |
-| GET, POST | `/api/v1/repos/{owner}/{name}/pulls` | pull requests (`?state=open\|closed\|merged\|all`); opens one: `{"title", "body", "base", "head"}` |
+| GET, POST | `/api/v1/repos/{owner}/{name}/pulls` | pull requests, newest first, at most 50 at once (`?state=open\|closed\|merged\|all`, `?before=<number>`); opens one: `{"title", "body", "base", "head"}` |
 | GET, PATCH | `/api/v1/repos/{owner}/{name}/pulls/{number}` | one with its commits, reviews and comments; changes title, text or `state` (`closed`, `open`) |
 | GET | `/api/v1/repos/{owner}/{name}/pulls/{number}/diff` | what it changes |
 | POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/comments` | a comment; on a line with `path`, `line`, `side` (`old`, `new`) and `commit` |
@@ -106,6 +106,26 @@ the web app, and closing a proposal without a merge.
 
 **OPEN:** pull requests from forks; rebasing, and updating the head from the base; requiring approvals or passing checks per
 branch; a pull request that was merged by a push marked as merged; notifications; editing and deleting comments.
+
+## Issues
+
+| Method | Path | |
+|---|---|---|
+| GET, POST | `/api/v1/repos/{owner}/{name}/issues` | issues, newest first, at most 50 at once (`?state=open\|closed\|all`, `label`, `q`, `?before=<number>`); opens one: `{"title", "body", "labels"}` |
+| GET, PATCH | `/api/v1/repos/{owner}/{name}/issues/{number}` | one with its comments; changes `title`, `body`, `labels` or `state` (`done`, `dropped`, `open`) |
+| POST | `/api/v1/repos/{owner}/{name}/issues/{number}/comments` | a comment: `{"body"}` |
+| GET | `/api/v1/repos/{owner}/{name}/labels` | the labels |
+| PUT, DELETE | `/api/v1/repos/{owner}/{name}/labels/{label}` | makes one or changes how it looks: `{"color": "d73a4a", "description"}`; removes it |
+
+Issues and pull requests of a repository share their numbers. An issue is `open`, or closed as `done` or `dropped`.
+Everyone who may read the repository sees its issues; people with an account open them and comment; the author and
+those who may write change and close them; labels need write.
+
+A pull request that is merged through the server into the default branch closes the issues its title or text names with
+`closes #12`, `fixes #12` or `resolves #12`. An author with an `@`, such as `octocat@github.com`, is someone elsewhere
+whose words were [imported](server.md#importing-from-github).
+
+**OPEN:** assignees, milestones, labels on pull requests, Markdown, editing and deleting comments, notifications.
 
 ## Deployments
 

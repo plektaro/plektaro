@@ -7,6 +7,7 @@
   import { mayChange, session } from "../lib/session.svelte";
   import { Signer } from "../lib/signer.svelte";
   import Diff from "./Diff.svelte";
+  import Text from "./Text.svelte";
   import SigningKey from "./SigningKey.svelte";
 
   type Detail = components["schemas"]["PullDetailView"];
@@ -222,13 +223,13 @@
       <p class="muted">Loading…</p>
     {/if}
   {:else}
-    {#if pull.body}<section class="panel"><pre class="message">{pull.body}</pre></section>{/if}
+    {#if pull.body}<section class="panel"><Text {owner} {name} text={pull.body} /></section>{/if}
 
     {#each timeline as entry (entry.key)}
       <div class="panel" class:outdated={entry.outdated}>
         <strong>{entry.who}</strong>
         <span class="muted">{entry.what}{entry.outdated ? " (an earlier commit)" : ""} · {ago(entry.at)}</span>
-        {#if entry.text}<p class="said">{entry.text}</p>{/if}
+        {#if entry.text}<Text {owner} {name} text={entry.text} />{/if}
       </div>
     {/each}
 

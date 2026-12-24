@@ -2207,12 +2207,626 @@
         }
       }
     },
+    "/api/v1/repos/{owner}/{name}/issues": {
+      "get": {
+        "tags": [
+          "issues"
+        ],
+        "summary": "The issues of a repository, newest first, at most 50 at once.",
+        "operationId": "issues",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "`open` (the default), `closed` or `all`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "label",
+            "in": "query",
+            "description": "Only those with this label.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Only those with this in their title or text.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Only those with a lower number: the last of the page before.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/IssueView"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "issues"
+        ],
+        "summary": "Opens an issue – for everyone with an account who may read.",
+        "operationId": "create_issue",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewIssue"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/issues/{number}": {
+      "get": {
+        "tags": [
+          "issues"
+        ],
+        "summary": "An issue and its comments.",
+        "operationId": "issue",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueDetailView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "issues"
+        ],
+        "summary": "Changes an issue, closes it or opens it again – for its author and those who may write.",
+        "operationId": "change_issue",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueChangeView"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/issues/{number}/comments": {
+      "post": {
+        "tags": [
+          "issues"
+        ],
+        "summary": "Comments on an issue.",
+        "operationId": "comment_issue",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewIssueComment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssueCommentView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/labels": {
+      "get": {
+        "tags": [
+          "issues"
+        ],
+        "summary": "The labels of a repository's issues.",
+        "operationId": "labels",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LabelView"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/labels/{label}": {
+      "put": {
+        "tags": [
+          "issues"
+        ],
+        "summary": "Makes a label or changes how it looks – for those who may write.",
+        "operationId": "set_label",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "label",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabelLook"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "issues"
+        ],
+        "summary": "Removes a label, from its issues too – for those who may write.",
+        "operationId": "remove_label",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "label",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/repos/{owner}/{name}/pulls": {
       "get": {
         "tags": [
           "pulls"
         ],
-        "summary": "The pull requests of a repository, newest first.",
+        "summary": "The pull requests of a repository, newest first, at most 50 at once.",
         "operationId": "pulls",
         "parameters": [
           {
@@ -2238,6 +2852,16 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Only those with a lower number: the last of the page before.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
             }
           }
         ],
@@ -4710,6 +5334,189 @@
           }
         }
       },
+      "IssueChangeView": {
+        "type": "object",
+        "description": "A change to an issue: what is given.",
+        "properties": {
+          "body": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new text."
+          },
+          "labels": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "All its labels from now on – only from those who may write."
+          },
+          "state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IssueStateView",
+                "description": "`done` or `dropped` closes it, `open` opens it again."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new title."
+          }
+        }
+      },
+      "IssueCommentView": {
+        "type": "object",
+        "description": "A comment on an issue.",
+        "required": [
+          "id",
+          "body",
+          "created"
+        ],
+        "properties": {
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who."
+          },
+          "body": {
+            "type": "string",
+            "description": "What they said."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When, in seconds since 1970."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its id."
+          }
+        }
+      },
+      "IssueDetailView": {
+        "type": "object",
+        "description": "An issue with its comments.",
+        "required": [
+          "issue",
+          "comments"
+        ],
+        "properties": {
+          "comments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IssueCommentView"
+            },
+            "description": "Its comments, oldest first."
+          },
+          "issue": {
+            "$ref": "#/components/schemas/IssueView",
+            "description": "The issue."
+          },
+          "permission": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PermissionView",
+                "description": "What the caller may do with the repository."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "IssueStateView": {
+        "type": "string",
+        "description": "Where an issue stands.",
+        "enum": [
+          "open",
+          "done",
+          "dropped"
+        ]
+      },
+      "IssueView": {
+        "type": "object",
+        "description": "An issue.",
+        "required": [
+          "number",
+          "title",
+          "body",
+          "state",
+          "created",
+          "updated",
+          "comments",
+          "labels"
+        ],
+        "properties": {
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who opened it: a handle, or `<name>@<host>` for someone elsewhere, if it was imported. None on an open server."
+          },
+          "body": {
+            "type": "string",
+            "description": "What it says."
+          },
+          "closed_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who closed it."
+          },
+          "comments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many comments it has."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was opened, in seconds since 1970."
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Its labels, by name."
+          },
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its number in the repository, which no pull request has."
+          },
+          "state": {
+            "$ref": "#/components/schemas/IssueStateView",
+            "description": "Where it stands."
+          },
+          "title": {
+            "type": "string",
+            "description": "What it is about."
+          },
+          "updated": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it last changed, in seconds since 1970."
+          }
+        }
+      },
       "ItemView": {
         "type": "object",
         "description": "An item as the API shows it.",
@@ -4883,6 +5690,46 @@
           },
           "title": {
             "type": "string"
+          }
+        }
+      },
+      "LabelLook": {
+        "type": "object",
+        "description": "How a label looks.",
+        "required": [
+          "color"
+        ],
+        "properties": {
+          "color": {
+            "type": "string",
+            "description": "Its colour: six hexadecimal digits."
+          },
+          "description": {
+            "type": "string",
+            "description": "What it is for."
+          }
+        }
+      },
+      "LabelView": {
+        "type": "object",
+        "description": "A label.",
+        "required": [
+          "name",
+          "color",
+          "description"
+        ],
+        "properties": {
+          "color": {
+            "type": "string",
+            "description": "Its colour: six hexadecimal digits."
+          },
+          "description": {
+            "type": "string",
+            "description": "What it is for."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
           }
         }
       },
@@ -5098,6 +5945,43 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "NewIssue": {
+        "type": "object",
+        "description": "A new issue.",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "body": {
+            "type": "string",
+            "description": "What it says."
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Its labels – only from those who may write."
+          },
+          "title": {
+            "type": "string",
+            "description": "What it is about: one line."
+          }
+        }
+      },
+      "NewIssueComment": {
+        "type": "object",
+        "description": "A new comment.",
+        "required": [
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "string",
+            "description": "What it says."
           }
         }
       },

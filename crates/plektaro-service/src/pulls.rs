@@ -294,6 +294,11 @@ impl Pulls {
         Pulls { database }
     }
 
+    /// The issues of the same server, which share the numbers.
+    pub fn issues(&self) -> crate::Issues {
+        crate::Issues::new(self.database.clone())
+    }
+
     /// Opens a pull request to bring the branch `head` into `base` – both checked to be branches by the caller.
     pub async fn create(
         &self,
@@ -346,12 +351,18 @@ impl Pulls {
         self.get(repo, number).await
     }
 
-    /// The pull requests of a repository, newest first; only those in `state`, if given.
-    pub async fn list(&self, repo: &Repo, state: Option<PullState>) -> Result<Vec<Pull>, PullError> {
+    /// The pull requests of a repository, newest first; only those in `state` and with a number below `before`, if
+    /// given. At most 50.
+    pub async fn list(
+        &self,
+        repo: &Repo,
+        state: Option<PullState>,
+        before: Option<i64>,
+    ) -> Result<Vec<Pull>, PullError> {
         let state = state.map(PullState::as_str);
         let rows: Vec<PullRow> = with_pool!(&self.database, pool => {
             sqlx::query_as(LIST)
-            .bind(&repo.owner).bind(&repo.name).bind(state).fetch_all(pool).await?
+            .bind(&repo.owner).bind(&repo.name).bind(state).bind(before).fetch_all(pool).await?
         });
         rows.into_iter().map(pull).collect()
     }
@@ -576,7 +587,8 @@ impl Pulls {
 
 const LIST: &str =
     "SELECT number, title, body, author, base, head, state, head_commit, merge_commit, closed_by, created, updated,
-    proposal FROM plektaro_pulls WHERE owner = $1 AND name = $2 AND ($3 IS NULL OR state = $3) ORDER BY number DESC";
+    proposal FROM plektaro_pulls WHERE owner = $1 AND name = $2 AND ($3 IS NULL OR state = $3)
+    AND (CAST($4 AS bigint) IS NULL OR number < $4) ORDER BY number DESC LIMIT 50";
 
 const ONE: &str =
     "SELECT number, title, body, author, base, head, state, head_commit, merge_commit, closed_by, created, updated,
@@ -607,7 +619,7 @@ mod tests {
         let two = pulls.create(&notes, None, "Fix c", "", "main", "fix").await.unwrap();
         assert_eq!(two.number, 2);
         assert_eq!(pulls.create(&other, None, "Elsewhere", "", "main", "x").await.unwrap().number, 1);
-        let all: Vec<i64> = pulls.list(&notes, None).await.unwrap().iter().map(|p| p.number).collect();
+        let all: Vec<i64> = pulls.list(&notes, None, None).await.unwrap().iter().map(|p| p.number).collect();
         assert_eq!(all, [2, 1]);
 
         let edited = pulls.edit(&notes, 1, None, Some("Now with tests.")).await.unwrap();
@@ -649,7 +661,7 @@ mod tests {
             Err(PullError::State(1, "merged"))
         ));
         let open: Vec<i64> =
-            pulls.list(&notes, Some(PullState::Open)).await.unwrap().iter().map(|p| p.number).collect();
+            pulls.list(&notes, Some(PullState::Open), None).await.unwrap().iter().map(|p| p.number).collect();
         assert_eq!(open, [2]);
         // A branch merged once may be asked for again.
         assert_eq!(pulls.create(&notes, None, "More b", "", "main", "feature").await.unwrap().number, 3);

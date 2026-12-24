@@ -25,6 +25,8 @@ sqlx.workspace = true
 kernoid-base.workspace = true
 kernoid-blob.workspace = true
 kernoid-crypt = { workspace = true, features = ["seal", "secret"] }
+jiff = { workspace = true, features = ["serde"] }
+kernoid-http.workspace = true
 toml.workspace = true
 uuid.workspace = true
 bytes.workspace = true

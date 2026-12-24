@@ -9,12 +9,17 @@ pub use accounts::{Account, AccountError, Accounts, Login, SshKey, TOKEN_PREFIX,
 pub use blobs::{BlobError, Blobs, MAX_DIRECT_UPLOAD, UploadLink, valid_oid};
 pub use database::{Database, DatabaseError, database_file, database_url, database_url_file};
 pub use deploy::{DeployRequest, report_deployment, request_deployment, wait_for_approval};
+pub use import::{GITHUB_API, Import, ImportError, Imported, import};
+pub use issues::{
+    ISSUES_PAGE, Issue, IssueChange, IssueComment, IssueError, IssueFilter, IssueState, Issues, Label, closed_by_text,
+};
 pub use jobs::{
     Finish, JOB_TOKEN, Job, JobError, JobLine, JobRun, JobState, Jobs, NewLine, Registration, RunnerInfo, RunnerJob,
     RunnerToken,
 };
 pub use lfs::{Lfs, LfsError};
-use plektaro_core::{DomainError, Item, NameError, Repo, title};
+pub use plektaro_core::Repo;
+use plektaro_core::{DomainError, Item, NameError, title};
 use plektaro_git::Repositories;
 pub use plektaro_git::{GitError, Service, browse, merge};
 #[cfg(test)]
@@ -38,6 +43,8 @@ mod blobs;
 mod ci;
 mod database;
 mod deploy;
+mod import;
+mod issues;
 mod jobs;
 mod lfs;
 mod pulls;
@@ -70,6 +77,9 @@ pub enum AppError {
     /// A pull request.
     #[error(transparent)]
     Pull(#[from] PullError),
+    /// An issue.
+    #[error(transparent)]
+    Issue(#[from] IssueError),
     /// Jobs, runners and secrets.
     #[error(transparent)]
     Jobs(#[from] JobError),
@@ -124,6 +134,17 @@ impl Workspace {
             return Err(error);
         }
         let repositories = Repositories::open(&folder)?.with_hook(program)?.with_server_key(key);
+        Ok(Workspace { store: Store::new(), git: Some(Git { repositories }), folder: Some(folder) })
+    }
+
+    /// A workspace for the operator's commands on a server's `folder`: what they make there is checked by `program` as
+    /// the server's own repositories are, if it checks them – it keeps a key then.
+    pub fn open_beside(folder: impl Into<PathBuf>, program: impl Into<PathBuf>) -> Result<Self, AppError> {
+        let folder = folder.into();
+        let mut repositories = Repositories::open(&folder)?;
+        if server_key_file(&folder).exists() {
+            repositories = repositories.with_hook_for_new(program);
+        }
         Ok(Workspace { store: Store::new(), git: Some(Git { repositories }), folder: Some(folder) })
     }
 

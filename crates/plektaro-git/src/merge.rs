@@ -171,6 +171,7 @@ impl Repositories {
         let new = text(&made.stdout)?.trim().to_owned();
         object(&new)?;
 
+        self.install_hook(&path)?;
         // The branch moves only by a push, so that the hooks see it. Not forced: if the branch moved meanwhile, it
         // is not a fast-forward and is refused.
         let target = format!("refs/heads/{branch}");

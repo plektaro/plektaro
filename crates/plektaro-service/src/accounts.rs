@@ -316,6 +316,15 @@ impl Accounts {
         self.find(handle).await?.ok_or_else(|| AccountError::NoAccount(handle.into()))
     }
 
+    /// Whether `handle` may own repositories: an account or an organisation; an error if there is neither.
+    pub async fn holds(&self, handle: &str) -> Result<(), AccountError> {
+        let found: Option<String> = with_pool!(&self.database, pool => {
+            sqlx::query_scalar("SELECT handle FROM plektaro_accounts WHERE handle = $1")
+                .bind(handle).fetch_optional(pool).await?
+        });
+        found.map(|_| ()).ok_or_else(|| AccountError::NoAccount(handle.into()))
+    }
+
     /// The account of a login at an OpenID provider, if it has one.
     pub async fn by_login(&self, issuer: &str, subject: &str) -> Result<Option<Account>, AccountError> {
         let handle: Option<String> = with_pool!(&self.database, pool => {

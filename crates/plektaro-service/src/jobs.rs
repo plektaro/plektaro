@@ -924,7 +924,9 @@ impl Jobs {
         ] {
             env.insert(name.into(), value);
         }
-        let checkout = "git init -q --object-format=sha256 . && git remote add origin \"$PLEKTARO_REPOSITORY_URL\" \
+        // An imported repository may be SHA-1: the commit's id tells.
+        let checkout = "format=sha256; if [ ${#PLEKTARO_COMMIT} = 40 ]; then format=sha1; fi; \
+                        git init -q --object-format=$format . && git remote add origin \"$PLEKTARO_REPOSITORY_URL\" \
                         && git fetch -q --depth 1 origin \"$PLEKTARO_COMMIT\" && git checkout -q --detach FETCH_HEAD";
         let mut payload = json!({
             "command": ["sh", "-ec", format!("{checkout}\n{}", spec.run)],

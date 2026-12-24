@@ -36,8 +36,8 @@ use tokio_util::io::ReaderStream;
 use utoipa::{OpenApi, ToSchema};
 
 use plektaro_service::{
-    Account, AccountError, Accounts, AppError, Git, JOB_TOKEN, JobError, Jobs, Permission, PullError, Pulls, RepoInfo,
-    Service, Workspace,
+    Account, AccountError, Accounts, AppError, Git, IssueError, JOB_TOKEN, JobError, Jobs, Permission, PullError,
+    Pulls, RepoInfo, Service, Workspace,
 };
 
 use access::PermissionView;
@@ -90,6 +90,14 @@ use access::PermissionView;
         pulls::review,
         pulls::propose,
         pulls::work,
+        issues::issues,
+        issues::create_issue,
+        issues::issue,
+        issues::change_issue,
+        issues::comment_issue,
+        issues::labels,
+        issues::set_label,
+        issues::remove_label,
         deployments::deployments,
         deployments::request_deployment,
         deployments::approve_deployment,
@@ -215,6 +223,8 @@ impl From<AppError> for ApiError {
             AppError::Pull(PullError::NotFound(_)) => StatusCode::NOT_FOUND,
             AppError::Pull(PullError::Exists(_) | PullError::State(..) | PullError::Linked(_)) => StatusCode::CONFLICT,
             AppError::Pull(PullError::Invalid(_)) => StatusCode::UNPROCESSABLE_ENTITY,
+            AppError::Issue(IssueError::NotFound(_) | IssueError::NoLabel(_)) => StatusCode::NOT_FOUND,
+            AppError::Issue(IssueError::Invalid(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             AppError::Jobs(JobError::NotFound(_)) => StatusCode::NOT_FOUND,
             AppError::Jobs(JobError::Invalid(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             AppError::Jobs(JobError::NotHolder) => StatusCode::CONFLICT,
@@ -247,6 +257,7 @@ impl From<AppError> for ApiError {
             // What the database says stays in the server's log.
             AppError::Account(AccountError::Database(_) | AccountError::Open(_))
             | AppError::Pull(PullError::Database(_))
+            | AppError::Issue(IssueError::Database(_))
             | AppError::Jobs(JobError::Database(_)) => {
                 eprintln!("plektaro: {error}");
                 return ApiError(StatusCode::INTERNAL_SERVER_ERROR, "the server's database failed".into());
@@ -1014,6 +1025,11 @@ pub fn router_full(
         .route("/repos/{owner}/{name}/pulls/{number}/reviews", post(pulls::review))
         .route("/repos/{owner}/{name}/pulls/{number}/proposal", post(pulls::propose))
         .route("/repos/{owner}/{name}/work", get(pulls::work))
+        .route("/repos/{owner}/{name}/issues", get(issues::issues).post(issues::create_issue))
+        .route("/repos/{owner}/{name}/issues/{number}", get(issues::issue).patch(issues::change_issue))
+        .route("/repos/{owner}/{name}/issues/{number}/comments", post(issues::comment_issue))
+        .route("/repos/{owner}/{name}/labels", get(issues::labels))
+        .route("/repos/{owner}/{name}/labels/{label}", put(issues::set_label).delete(issues::remove_label))
         .route("/repos/{owner}/{name}/deployments", get(deployments::deployments).post(deployments::request_deployment))
         .route("/repos/{owner}/{name}/deployments/{request}/approvals", post(deployments::approve_deployment))
         .route("/repos/{owner}/{name}/deployments/{request}/withdrawals", post(deployments::withdraw_approval))
@@ -1144,6 +1160,7 @@ pub async fn stopped() {
 mod access;
 mod browse;
 mod deployments;
+mod issues;
 mod jobs;
 mod lfs;
 mod pulls;

@@ -9,6 +9,10 @@
   import Commits from "./Commits.svelte";
   import Compare from "./Compare.svelte";
   import Deployments from "./Deployments.svelte";
+  import Issue from "./Issue.svelte";
+  import Issues from "./Issues.svelte";
+  import Labels from "./Labels.svelte";
+  import NewIssue from "./NewIssue.svelte";
   import Pull from "./Pull.svelte";
   import Pulls from "./Pulls.svelte";
   import Run from "./Run.svelte";
@@ -75,6 +79,7 @@
     <a href={href([owner, name, "pulls"])} class:active={tab === "pulls" || tab === "pull" || tab === "compare"}
       >Pull requests</a
     >
+    <a href={href([owner, name, "issues"])} class:active={tab === "issues"}>Issues</a>
     <a href={href([owner, name, "runs"])} class:active={tab === "runs"}>Jobs</a>
     <a href={href([owner, name, "deployments"])} class:active={tab === "deployments"}>Deployments</a>
     {#if repo.permission === "admin"}
@@ -98,7 +103,7 @@
     {/if}
   </nav>
 
-  {#if refs && refs.branches.length === 0 && tab !== "settings"}
+  {#if refs && refs.branches.length === 0 && tab !== "settings" && tab !== "issues"}
     <div class="panel">
       <p>This repository is empty. Push to it:</p>
       <pre>git remote add origin {clone}
@@ -110,6 +115,14 @@ git push -u origin main</pre>
     <Commits {owner} {name} {ref} {path} {linkRef} />
   {:else if tab === "commit" && rest[1]}
     {#key rest[1]}<Commit {owner} {name} id={rest[1]} />{/key}
+  {:else if tab === "issues" && rest[1] === "new"}
+    <NewIssue {owner} {name} mayLabel={mayOpen} />
+  {:else if tab === "issues" && rest[1] === "labels"}
+    <Labels {owner} {name} mayEdit={mayOpen} />
+  {:else if tab === "issues" && rest[1] && /^\d+$/.test(rest[1])}
+    {#key rest[1]}<Issue {owner} {name} number={Number(rest[1])} />{/key}
+  {:else if tab === "issues"}
+    <Issues {owner} {name} />
   {:else if tab === "pulls"}
     <Pulls {owner} {name} {mayOpen} />
   {:else if tab === "pull" && rest[1] && /^\d+$/.test(rest[1])}

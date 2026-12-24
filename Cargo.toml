@@ -34,15 +34,16 @@ getrandom = "=0.4.3"
 http = "=1.5.0"
 http-body-util = "=0.1.5"
 jiff = "=1.1.0"
-# kernoid 0.9.0 (2026-12-20): an exception to the 14 days, allowed by the maintainer on 2026-12-22 – it replaces a Git
-# revision (scripts/check-age.py). The login for other programs' servers: KPR 0009, 2; signed events, checkpoints and
+# kernoid 0.10.0 (2026-12-23): an exception to the 14 days, allowed by the maintainer on 2026-12-23
+# (scripts/check-age.py). The login for other programs' servers: KPR 0009, 2; signed events, checkpoints and
 # heads: KPR 0013.
-kernoid-auth = { version = "=0.9.0", default-features = false, features = ["axum", "postgres"] }
-kernoid-base = { version = "=0.9.0", features = ["log"] }
-kernoid-blob = { version = "=0.9.0", features = ["s3"] }
-kernoid-crypt = "=0.9.0"
+kernoid-auth = { version = "=0.10.0", default-features = false, features = ["axum", "postgres", "sqlite"] }
+kernoid-base = { version = "=0.10.0", features = ["log"] }
+kernoid-blob = { version = "=0.10.0", features = ["s3"] }
+kernoid-crypt = "=0.10.0"
+kernoid-http = "=0.10.0"
 # Runs the jobs of a work on another machine (KPR 0018, 4) – `plektaro runner`.
-kernoid-runner = "=0.9.0"
+kernoid-runner = "=0.10.0"
 ratatui = "=0.30.2"
 rust-embed = { version = "=8.13.0", features = ["mime-guess"] }
 serde = { version = "=1.0.230", features = ["derive"] }

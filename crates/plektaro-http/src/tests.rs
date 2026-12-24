@@ -531,6 +531,7 @@ async fn people_log_in_with_their_provider_and_choose_a_handle() {
         scopes: vec!["profile".into()],
         roles_claim: None,
         allow_private: true,
+        trust_proxy: false,
     };
     let accounts = Accounts::connect(&folder.join("data"), None).await.unwrap();
     let sessions = crate::sessions::open(accounts.database()).await.unwrap();
@@ -718,10 +719,23 @@ async fn pull_requests_are_opened_reviewed_and_merged() {
         StatusCode::CONFLICT
     );
 
+    // Two issues, with the next numbers; merging the second pull request into main closes the one it names.
+    for number in [4, 5] {
+        let issue = Some(r#"{"title":"Something"}"#);
+        let (status, body) = call(&router, "POST", "/api/v1/repos/ada/notes/issues", issue).await;
+        assert_eq!((status, json(&body)["number"].as_i64()), (StatusCode::CREATED, Some(number)), "{body}");
+    }
+    let names = r#"{"body":"Fixes #4, see #5."}"#;
+    assert_eq!(call(&router, "PATCH", "/api/v1/repos/ada/notes/pulls/2", Some(names)).await.0, StatusCode::OK);
+
     // Squashed: one commit on main. Then the other changes the same line: it no longer merges.
     let squash = r#"{"method":"squash"}"#;
     let (status, body) = call(&router, "POST", "/api/v1/repos/ada/notes/pulls/2/merge", Some(squash)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let open = json(&call(&router, "GET", "/api/v1/repos/ada/notes/issues", None).await.1);
+    assert_eq!((open.as_array().unwrap().len(), open[0]["number"].as_i64()), (1, Some(5)));
+    let fixed = json(&call(&router, "GET", "/api/v1/repos/ada/notes/issues/4", None).await.1);
+    assert_eq!(fixed["issue"]["state"], "done");
     let detail = json(&call(&router, "GET", "/api/v1/repos/ada/notes/pulls/3", None).await.1);
     assert_eq!(detail["compare"]["mergeable"]["clean"], false);
     assert_eq!(detail["compare"]["mergeable"]["conflicts"][0], "a.txt");
@@ -746,4 +760,67 @@ async fn pull_requests_are_opened_reviewed_and_merged() {
         StatusCode::CONFLICT
     );
     assert_eq!(call(&router, "GET", "/api/v1/repos/ada/notes/pulls/9", None).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn issues_are_for_readers_and_their_state_for_authors_and_writers() {
+    use serde_json::json;
+    let folder = std::env::temp_dir().join(format!("plektaro-http-issues-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let workspace = Workspace::open(folder.join("data")).unwrap();
+    let accounts = Accounts::connect(&folder.join("data"), None).await.unwrap();
+    let mut tokens = std::collections::HashMap::new();
+    for who in ["ada", "lin", "sam"] {
+        accounts.create(who, None, None).await.unwrap();
+        tokens.insert(who, format!("Bearer {}", accounts.add_token(who, "test").await.unwrap().1));
+    }
+    let pulls = Pulls::new(accounts.database().clone());
+    let router = router_full(workspace, Mode::Accounts { accounts, login: None }, None, Some(pulls), None);
+    let ask = |who: &str, method: &str, uri: &str, body: Option<&str>| {
+        let auth = tokens.get(who).map(|t| ("authorization", t.as_str()));
+        let request = json_request(method, &format!("/api/v1/repos{uri}"), auth, body);
+        async {
+            let (status, _, body) = send(&router, request).await;
+            (status, serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default())
+        }
+    };
+    for repo in [r#"{"owner":"ada","name":"notes"}"#, r#"{"owner":"ada","name":"secret","private":true}"#] {
+        assert_eq!(ask("ada", "POST", "", Some(repo)).await.0, StatusCode::CREATED);
+    }
+
+    // A private repository's issues are not there for others; a public one's everyone sees, and people open them.
+    let new = Some(r#"{"title":"It breaks","body":"Often."}"#);
+    assert_eq!(ask("lin", "POST", "/ada/secret/issues", new).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(ask("lin", "GET", "/ada/secret/issues", None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(ask("lin", "GET", "/ada/secret/labels", None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(ask("", "POST", "/ada/notes/issues", new).await.0, StatusCode::UNAUTHORIZED);
+    let (status, made) = ask("lin", "POST", "/ada/notes/issues", new).await;
+    assert_eq!((status, &made["number"], &made["author"]), (StatusCode::CREATED, &json!(1), &json!("lin")));
+    assert_eq!(ask("", "GET", "/ada/notes/issues/1", None).await.1["issue"]["title"], "It breaks");
+    let said = Some(r#"{"body":"Here too"}"#);
+    assert_eq!(ask("", "POST", "/ada/notes/issues/1/comments", said).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(ask("sam", "POST", "/ada/notes/issues/1/comments", said).await.0, StatusCode::CREATED);
+
+    // Labels are for those who may write.
+    let look = Some(r#"{"color":"d73a4a"}"#);
+    assert_eq!(ask("lin", "PUT", "/ada/notes/labels/bug", look).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(ask("ada", "PUT", "/ada/notes/labels/bug", look).await.0, StatusCode::OK);
+    let labels = Some(r#"{"labels":["bug"]}"#);
+    assert_eq!(ask("lin", "PATCH", "/ada/notes/issues/1", labels).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(ask("ada", "PATCH", "/ada/notes/issues/1", labels).await.0, StatusCode::OK);
+    assert_eq!(ask("lin", "DELETE", "/ada/notes/labels/bug", None).await.0, StatusCode::FORBIDDEN);
+
+    // The author and writers change and close it, others do not.
+    let done = Some(r#"{"state":"done"}"#);
+    assert_eq!(ask("", "PATCH", "/ada/notes/issues/1", done).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(ask("sam", "PATCH", "/ada/notes/issues/1", done).await.0, StatusCode::FORBIDDEN);
+    let (status, closed) = ask("lin", "PATCH", "/ada/notes/issues/1", done).await;
+    assert_eq!((status, &closed["state"], &closed["closed_by"]), (StatusCode::OK, &json!("done"), &json!("lin")));
+    let (status, open) = ask("ada", "PATCH", "/ada/notes/issues/1", Some(r#"{"state":"open"}"#)).await;
+    assert_eq!((status, &open["state"], &open["labels"]), (StatusCode::OK, &json!("open"), &json!(["bug"])));
+    assert_eq!(ask("", "GET", "/ada/notes/issues?state=what", None).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(ask("", "GET", "/ada/notes/issues?label=bug", None).await.1.as_array().unwrap().len(), 1);
+    assert_eq!(ask("", "GET", "/ada/notes/issues/9", None).await.0, StatusCode::NOT_FOUND);
+    let _ = std::fs::remove_dir_all(&folder);
 }

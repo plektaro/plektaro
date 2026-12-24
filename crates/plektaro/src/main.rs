@@ -16,9 +16,10 @@ use clap::{Parser, Subcommand};
 use kernoid_runner::{Client, Config, Credentials};
 use plektaro_http::{LoginSettings, Mode};
 use plektaro_service::{
-    Accounts, Answer, DeployOutcome, DeployRequest, Device, Jobs, LocalWork, Outcome, Payload, RefChange, RuleSet, Run,
-    ServerPush, Workspace, authorized_key, default_key_file, load_device, merge_remote_log, new_device, post_receive,
-    pre_receive, report_deployment, request_deployment, server_key_file, ssh_command, start_jobs, wait_for_approval,
+    Accounts, Answer, DeployOutcome, DeployRequest, Device, Import, Jobs, LocalWork, Outcome, Payload, RefChange,
+    RuleSet, Run, ServerPush, Workspace, authorized_key, default_key_file, import, load_device, merge_remote_log,
+    new_device, post_receive, pre_receive, report_deployment, request_deployment, server_key_file, ssh_command,
+    start_jobs, wait_for_approval,
 };
 
 use tokio_util::sync::CancellationToken;
@@ -68,6 +69,10 @@ enum Command {
         /// Let the provider be reached over plain HTTP and at private addresses – for development only.
         #[arg(long)]
         oidc_allow_private: bool,
+        /// Reach the provider through the proxy the environment names (HTTPS_PROXY), for servers that reach the internet
+        /// only so. The proxy then has to refuse names that lead to private addresses.
+        #[arg(long)]
+        oidc_trust_proxy: bool,
         #[command(flatten)]
         database: DatabaseArg,
         /// Where large files (Git LFS) are kept: s3://bucket/prefix, with AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
@@ -92,6 +97,37 @@ enum Command {
         database: DatabaseArg,
         #[command(subcommand)]
         what: AccountCommand,
+    },
+    /// Brings a repository over from GitHub: its branches and tags, issues, labels, pull requests, reviews and comments,
+    /// with their numbers. For a server's operator, who works on its folder directly; the server may run meanwhile.
+    /// A token that may read the repository comes from $GITHUB_TOKEN or a file: private ones need it, and without it
+    /// GitHub answers 60 requests an hour.
+    Import {
+        /// The repository there: <owner>/<name>.
+        source: String,
+        /// The repository here, which must not exist: <owner>/<name>.
+        #[arg(long)]
+        into: String,
+        /// The server's folder.
+        #[arg(long, default_value = "plektaro-data")]
+        data: PathBuf,
+        #[command(flatten)]
+        database: DatabaseArg,
+        /// Whose account here a login there is, <login>=<handle> (repeat). Others stay <login>@github.com.
+        #[arg(long = "person", value_name = "LOGIN=HANDLE")]
+        people: Vec<String>,
+        /// Only those with a permission see it; without --private or --public, as on GitHub.
+        #[arg(long, conflicts_with = "public")]
+        private: bool,
+        /// Everyone sees it.
+        #[arg(long)]
+        public: bool,
+        /// A file with the token.
+        #[arg(long)]
+        token_file: Option<PathBuf>,
+        /// The API of a GitHub Enterprise server: https://<host>/api/v3.
+        #[arg(long, default_value = plektaro_service::GITHUB_API)]
+        api: String,
     },
     /// Git over SSH: what OpenSSH's sshd runs (see docs/ssh.md).
     Ssh {
@@ -425,6 +461,7 @@ fn main() -> anyhow::Result<()> {
             oidc_client_id,
             oidc_client_secret_file,
             oidc_allow_private,
+            oidc_trust_proxy,
             database,
             blobs,
             max_blob_size,
@@ -480,6 +517,7 @@ fn main() -> anyhow::Result<()> {
                             scopes: vec!["profile".into(), "email".into()],
                             roles_claim: None,
                             allow_private: oidc_allow_private,
+                            trust_proxy: oidc_trust_proxy,
                         },
                         sessions,
                     )
@@ -521,6 +559,45 @@ fn main() -> anyhow::Result<()> {
                 AccountCommand::Token { handle, title } => {
                     println!("{}", runtime.block_on(accounts.add_token(&handle, &title))?.1)
                 }
+            }
+        }
+        Command::Import { source, into, data, database, people, private, public, token_file, api } => {
+            let token = match token_file {
+                Some(file) => Some(std::fs::read_to_string(&file).with_context(|| file.display().to_string())?),
+                None => std::env::var("GITHUB_TOKEN").ok(),
+            };
+            let token = token.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+            let (owner, name) = into.split_once('/').context("--into is <owner>/<name>")?;
+            let into = plektaro_service::Repo::new(owner, name)?;
+            let runtime = tokio::runtime::Runtime::new()?;
+            let accounts = runtime.block_on(database.accounts(&data))?;
+            let mut mapped = std::collections::BTreeMap::new();
+            for pair in &people {
+                let (login, handle) = pair.split_once('=').context("--person is <login>=<handle>")?;
+                runtime.block_on(accounts.get(handle)).with_context(|| format!("--person {pair}"))?;
+                mapped.insert(login.to_owned(), handle.to_owned());
+            }
+            // On a server with accounts a repository belongs to one of them; an open server has none.
+            if runtime.block_on(accounts.list())?.is_empty() {
+                eprintln!("this server has no accounts: on an open one everyone sees every repository");
+            } else {
+                runtime.block_on(accounts.holds(owner)).with_context(|| format!("--into {owner}/{name}"))?;
+            }
+            let private = (private || public).then_some(private);
+            let git = Workspace::open_beside(&data, std::env::current_exe()?)?.git()?;
+            let what = Import { api, source, token, into, private, people: mapped };
+            let done = runtime.block_on(import(&git, accounts.database(), &what, &|line| eprintln!("{line}")))?;
+            println!(
+                "{owner}/{name}: {} issues, {} pull requests, {} comments and reviews – {}",
+                done.issues,
+                done.pulls,
+                done.comments,
+                if done.private { "private" } else { "public" }
+            );
+            if done.lfs {
+                println!(
+                    "It has files in Git LFS, which are not imported: `git lfs fetch --all` there, `git lfs push --all` here."
+                );
             }
         }
         Command::Ssh { data, database, what } => {

@@ -25,7 +25,8 @@ use utoipa::{IntoParams, ToSchema};
 
 use plektaro_core::Repo;
 use plektaro_service::{
-    AppError, Comment, Git, Payload, Permission, Place, Pull, PullState, Pulls, Review, Side, Signature, Verdict, merge,
+    AppError, Comment, Git, Payload, Permission, Place, Pull, PullState, Pulls, Review, Side, Signature, Verdict,
+    closed_by_text, merge,
 };
 
 use crate::{
@@ -283,6 +284,8 @@ pub struct Compare {
 pub struct Which {
     /// `open` (the default), `closed`, `merged` or `all`.
     pub state: Option<String>,
+    /// Only those with a lower number: the last of the page before.
+    pub before: Option<i64>,
 }
 
 /// A new pull request.
@@ -530,7 +533,7 @@ pub(crate) async fn compare(
     Ok(Json(compared))
 }
 
-/// The pull requests of a repository, newest first.
+/// The pull requests of a repository, newest first, at most 50 at once.
 #[utoipa::path(get, path = "/api/v1/repos/{owner}/{name}/pulls",
     params(("owner" = String, Path), ("name" = String, Path), Which),
     responses((status = 200, body = Vec<PullView>), (status = 404, body = Problem), (status = 422, body = Problem)))]
@@ -549,7 +552,7 @@ pub(crate) async fn pulls(
         "all" => None,
         _ => return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "state is open, closed, merged or all".into())),
     };
-    let list = visitor.pulls.list(&visitor.repo, state).await.map_err(AppError::from)?;
+    let list = visitor.pulls.list(&visitor.repo, state, which.before).await.map_err(AppError::from)?;
     Ok(Json(list.into_iter().map(PullView::from).collect()))
 }
 
@@ -719,6 +722,14 @@ pub(crate) async fn merge_pull(
         }
     }
     let pull = pulls.merged(repo, number, who, &head, &merged).await.map_err(AppError::from)?;
+    // On the default branch, the issues it says it closes are done. The merge happened, whatever comes of this.
+    let closes = closed_by_text(&format!("{}\n{}", pull.title, pull.body));
+    if !closes.is_empty()
+        && git.references(repo).await?.default.as_deref() == Some(pull.base.as_str())
+        && let Err(error) = pulls.issues().done(repo, &closes, who).await
+    {
+        eprintln!("plektaro: {owner}/{name}#{number}: its issues are not closed: {error}");
+    }
     Ok(Json(pull.into()))
 }
 

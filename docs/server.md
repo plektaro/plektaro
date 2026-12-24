@@ -174,6 +174,9 @@ owner of their repositories.
 A session lasts 8 hours and outlives a restart: it is kept in the server's database. Only the SHA-256 of a session's id
 is stored – the id itself is only in the browser's cookie.
 
+The server reaches the provider directly, and only at public addresses. Where it reaches the internet only through a proxy
+(`HTTPS_PROXY`), add `--oidc-trust-proxy`; the proxy then has to refuse names that lead to private addresses.
+
 Without `--oidc-issuer`, only accounts that the operator makes log in, with tokens and SSH keys. The operator works
 on the folder directly:
 
@@ -192,6 +195,32 @@ A token (`plk_…`) logs in git over HTTP and programs on the API:
 - for programs, send `Authorization: Bearer plk_…`.
 
 People make their own tokens at `POST /api/v1/user/tokens`. A token is shown once and kept only as its SHA-256.
+
+## Importing from GitHub
+
+The operator brings a repository over with its branches, tags, issues, labels, pull requests, reviews and comments,
+under the same numbers and with the times they were written:
+
+```sh
+plektaro import octo/notes --into ada/notes --data /srv/plektaro --person octocat=ada
+```
+
+The server may run meanwhile. The owner – a person or an organisation – must exist, and the repository must not. An
+import that fails leaves nothing behind. Reviews take one request per pull request; GitHub answers 60 requests an hour
+without a token and more with one. A private repository needs a token that may read its contents, issues and pull
+requests: in `GITHUB_TOKEN` or with `--token-file`, never on the command line. A repository is private here if it is
+there; `--private` and `--public` decide otherwise. `--api https://<host>/api/v3` reads a GitHub Enterprise server.
+
+- **People** there are not accounts here. What they wrote stays theirs as `octocat@github.com`, unless `--person` says
+  whose account a login is: that account can then change it, as its author. Nothing imported is signed, and no imported
+  review counts for a work's [rules](rules.md).
+- **Commits keep their ids.** Repositories on GitHub are SHA-1, and stay so here; new ones are SHA-256.
+- **Open pull requests from forks** get their branch here, `github-pull-<number>`. The commits of closed and merged
+  ones are kept as `refs/pull/<number>/head`.
+- **Not imported:** files in Git LFS – the import says so if there are any –, wikis, releases, milestones, assignees,
+  labels of pull requests, projects, and who merged a pull request. Pictures and files in texts still lie on GitHub.
+
+**OPEN:** importing from the web app, bringing later changes over, other forges.
 
 ## Git over SSH
 

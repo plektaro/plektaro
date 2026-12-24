@@ -443,6 +443,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repos/{owner}/{name}/issues": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The issues of a repository, newest first, at most 50 at once. */
+        get: operations["issues"];
+        put?: never;
+        /** Opens an issue – for everyone with an account who may read. */
+        post: operations["create_issue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/issues/{number}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** An issue and its comments. */
+        get: operations["issue"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Changes an issue, closes it or opens it again – for its author and those who may write. */
+        patch: operations["change_issue"];
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/issues/{number}/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Comments on an issue. */
+        post: operations["comment_issue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The labels of a repository's issues. */
+        get: operations["labels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/labels/{label}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Makes a label or changes how it looks – for those who may write. */
+        put: operations["set_label"];
+        post?: never;
+        /** Removes a label, from its issues too – for those who may write. */
+        delete: operations["remove_label"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repos/{owner}/{name}/pulls": {
         parameters: {
             query?: never;
@@ -450,7 +538,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The pull requests of a repository, newest first. */
+        /** The pull requests of a repository, newest first, at most 50 at once. */
         get: operations["pulls"];
         put?: never;
         /** Opens a pull request to bring one branch into another – for those who may write. */
@@ -1101,6 +1189,81 @@ export interface components {
             /** @description Its lines. */
             lines: components["schemas"]["LineView"][];
         };
+        /** @description A change to an issue: what is given. */
+        IssueChangeView: {
+            /** @description A new text. */
+            body?: string | null;
+            /** @description All its labels from now on – only from those who may write. */
+            labels?: string[] | null;
+            state?: components["schemas"]["IssueStateView"] | null;
+            /** @description A new title. */
+            title?: string | null;
+        };
+        /** @description A comment on an issue. */
+        IssueCommentView: {
+            /** @description Who. */
+            author?: string | null;
+            /** @description What they said. */
+            body: string;
+            /**
+             * Format: int64
+             * @description When, in seconds since 1970.
+             */
+            created: number;
+            /**
+             * Format: int64
+             * @description Its id.
+             */
+            id: number;
+        };
+        /** @description An issue with its comments. */
+        IssueDetailView: {
+            /** @description Its comments, oldest first. */
+            comments: components["schemas"]["IssueCommentView"][];
+            /** @description The issue. */
+            issue: components["schemas"]["IssueView"];
+            permission?: components["schemas"]["PermissionView"] | null;
+        };
+        /**
+         * @description Where an issue stands.
+         * @enum {string}
+         */
+        IssueStateView: "open" | "done" | "dropped";
+        /** @description An issue. */
+        IssueView: {
+            /** @description Who opened it: a handle, or `<name>@<host>` for someone elsewhere, if it was imported. None on an open server. */
+            author?: string | null;
+            /** @description What it says. */
+            body: string;
+            /** @description Who closed it. */
+            closed_by?: string | null;
+            /**
+             * Format: int64
+             * @description How many comments it has.
+             */
+            comments: number;
+            /**
+             * Format: int64
+             * @description When it was opened, in seconds since 1970.
+             */
+            created: number;
+            /** @description Its labels, by name. */
+            labels: string[];
+            /**
+             * Format: int64
+             * @description Its number in the repository, which no pull request has.
+             */
+            number: number;
+            /** @description Where it stands. */
+            state: components["schemas"]["IssueStateView"];
+            /** @description What it is about. */
+            title: string;
+            /**
+             * Format: int64
+             * @description When it last changed, in seconds since 1970.
+             */
+            updated: number;
+        };
         /** @description An item as the API shows it. */
         ItemView: {
             /**
@@ -1176,6 +1339,22 @@ export interface components {
             /** @description `<type> <base64>`. */
             key: string;
             title: string;
+        };
+        /** @description How a label looks. */
+        LabelLook: {
+            /** @description Its colour: six hexadecimal digits. */
+            color: string;
+            /** @description What it is for. */
+            description?: string;
+        };
+        /** @description A label. */
+        LabelView: {
+            /** @description Its colour: six hexadecimal digits. */
+            color: string;
+            /** @description What it is for. */
+            description: string;
+            /** @description Its name. */
+            name: string;
         };
         /** @description A file kept with Git LFS: in the repository is only a pointer to it. */
         LfsPointer: {
@@ -1268,6 +1447,20 @@ export interface components {
             /** @description The file. */
             path?: string | null;
             side?: components["schemas"]["SideView"] | null;
+        };
+        /** @description A new issue. */
+        NewIssue: {
+            /** @description What it says. */
+            body?: string;
+            /** @description Its labels – only from those who may write. */
+            labels?: string[];
+            /** @description What it is about: one line. */
+            title: string;
+        };
+        /** @description A new comment. */
+        NewIssueComment: {
+            /** @description What it says. */
+            body: string;
         };
         /** @description A new item. */
         NewItem: {
@@ -3181,11 +3374,393 @@ export interface operations {
             };
         };
     };
+    issues: {
+        parameters: {
+            query?: {
+                /** @description `open` (the default), `closed` or `all`. */
+                state?: string;
+                /** @description Only those with this label. */
+                label?: string;
+                /** @description Only those with this in their title or text. */
+                q?: string;
+                /** @description Only those with a lower number: the last of the page before. */
+                before?: number;
+            };
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueView"][];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_issue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewIssue"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    issue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueDetailView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    change_issue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IssueChangeView"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    comment_issue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                number: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewIssueComment"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueCommentView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    labels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabelView"][];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    set_label: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                label: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LabelLook"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabelView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    remove_label: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                label: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     pulls: {
         parameters: {
             query?: {
                 /** @description `open` (the default), `closed`, `merged` or `all`. */
                 state?: string;
+                /** @description Only those with a lower number: the last of the page before. */
+                before?: number;
             };
             header?: never;
             path: {
