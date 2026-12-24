@@ -55,16 +55,16 @@ enum Command {
         #[arg(long)]
         open: bool,
         /// Where people reach this server, e.g. https://code.example.org – needed for the login.
-        #[arg(long)]
+        #[arg(long, env = "PLEKTARO_PUBLIC_URL")]
         public_url: Option<String>,
         /// The OpenID provider people log in with, e.g. a kernoid: https://id.example.org.
-        #[arg(long, requires_all = ["public_url", "oidc_client_id"])]
+        #[arg(long, env = "PLEKTARO_OIDC_ISSUER", requires_all = ["public_url", "oidc_client_id"])]
         oidc_issuer: Option<String>,
         /// The server's application at the provider; its redirect URI is <public-url>/auth/callback.
-        #[arg(long)]
+        #[arg(long, env = "PLEKTARO_OIDC_CLIENT_ID")]
         oidc_client_id: Option<String>,
         /// A file with the application's secret; without it, a public client.
-        #[arg(long)]
+        #[arg(long, env = "PLEKTARO_OIDC_CLIENT_SECRET_FILE")]
         oidc_client_secret_file: Option<PathBuf>,
         /// Let the provider be reached over plain HTTP and at private addresses – for development only.
         #[arg(long)]
@@ -129,7 +129,35 @@ enum Command {
         #[arg(long, default_value = plektaro_service::GITHUB_API)]
         api: String,
     },
-    /// Git over SSH: what OpenSSH's sshd runs (see docs/ssh.md).
+    /// Backs up a server that keeps its database in its folder: the database, the keys, every repository and the large
+    /// files, into a new folder plektaro-<time>. The server may run meanwhile. Run it as the server's user. A backup
+    /// holds the server's keys: keep it as safe as the server.
+    Backup {
+        /// The server's folder.
+        #[arg(long, default_value = "plektaro-data")]
+        data: PathBuf,
+        /// The folder the backups go to, made if it is missing.
+        #[arg(long)]
+        to: PathBuf,
+        /// Keep this many of the newest backups there and delete the older ones; without it, all stay.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        keep: Option<u32>,
+        #[command(flatten)]
+        database: DatabaseArg,
+        /// Where the server keeps large files, as for serve: with S3 they stay there, and are not in the backup.
+        #[arg(long, env = "PLEKTARO_BLOBS")]
+        blobs: Option<String>,
+    },
+    /// Restores a backup into an empty folder, and checks every file of it. See docs/server.md for what to do before
+    /// people reach the server again.
+    Restore {
+        /// The backup: a folder plektaro-<time>.
+        backup: PathBuf,
+        /// The server's folder, missing or empty.
+        #[arg(long, default_value = "plektaro-data")]
+        data: PathBuf,
+    },
+    /// Git over SSH: what OpenSSH's sshd runs (see docs/server.md).
     Ssh {
         /// The server's folder.
         #[arg(long, default_value = "plektaro-data", global = true)]
@@ -426,6 +454,15 @@ enum Verify {
     },
 }
 
+/// What is in a backup, to show.
+fn contents(backup: &plektaro_service::Backup) -> String {
+    let objects = match backup.objects {
+        Some(count) => format!("{count} large files"),
+        None => "the large files stay in S3".into(),
+    };
+    format!("{} repositories, {objects}", backup.repositories)
+}
+
 /// Prints an answer and gives its exit code.
 fn report(work: &LocalWork, answer: Answer) -> i32 {
     match work.work() {
@@ -599,6 +636,23 @@ fn main() -> anyhow::Result<()> {
                     "It has files in Git LFS, which are not imported: `git lfs fetch --all` there, `git lfs push --all` here."
                 );
             }
+        }
+        Command::Backup { data, to, keep, database, blobs } => {
+            let url = plektaro_service::database_url(&data, database.url)?;
+            let runtime = tokio::runtime::Runtime::new()?;
+            let keep = keep.map(|keep| keep as usize);
+            let done =
+                runtime.block_on(plektaro_service::backup(&data, &to, url.as_deref(), blobs.as_deref(), keep))?;
+            for repo in &done.left_out {
+                eprintln!("plektaro: {repo} is not in the backup: the database did not know it yet");
+            }
+            println!("{}: {}", done.folder.display(), contents(&done));
+        }
+        Command::Restore { backup, data } => {
+            let runtime = tokio::runtime::Runtime::new()?;
+            let done = runtime.block_on(plektaro_service::restore(&backup, &data, &std::env::current_exe()?))?;
+            println!("{}: {}, as of {}", data.display(), contents(&done), done.made);
+            println!("Before people reach it again: push the logs of works that are newer elsewhere (docs/server.md).");
         }
         Command::Ssh { data, database, what } => {
             let runtime = tokio::runtime::Runtime::new()?;

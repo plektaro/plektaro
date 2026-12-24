@@ -10,7 +10,7 @@ SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haft
 
 [[annotations]]
 # Generated or JSON files of the Rust core and web app, if there are any (bin/new-project --rust-app).
-path = ["**/*.md", "**/.gitignore", "Cargo.lock", "api/openapi.json", "web/package.json", "web/pnpm-lock.yaml",
+path = ["**/*.md", "**/.gitignore", "Cargo.lock", "flake.lock", "api/openapi.json", "web/package.json", "web/pnpm-lock.yaml",
   "web/tsconfig.json", "web/src/lib/api-types.ts"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the plektaro contributors"

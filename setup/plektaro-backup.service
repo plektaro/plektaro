@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# /etc/systemd/system/plektaro-backup.service – one backup, while the server runs; started by plektaro-backup.timer.
+# The backups hold the server's keys. Copy them to another machine, encrypted (docs/server.md).
+[Unit]
+Description=Backup of plektaro
+Documentation=https://plektaro.dev
+
+[Service]
+Type=oneshot
+User=git
+Group=git
+# For PLEKTARO_BLOBS: large files in S3 are not in the backup.
+EnvironmentFile=/etc/plektaro/plektaro.env
+ExecStart=/usr/local/bin/plektaro backup --data /srv/plektaro --to /var/backups/plektaro --keep 14
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+
+# SQLite needs to write beside its database even to read it.
+ProtectSystem=strict
+ReadWritePaths=/srv/plektaro /var/backups/plektaro
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictSUIDSGID=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=

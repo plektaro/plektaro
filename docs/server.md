@@ -25,6 +25,77 @@ approvals](rules.md#deployments)). Organisations show their members and teams to
 the admins of a repository make it private or public and add collaborators. Everything it does goes through the API
 ([API](api.md)).
 
+## Setting up one machine
+
+For a Linux machine with systemd and OpenSSH. The files are in
+[`setup/`](https://github.com/plektaro/plektaro/tree/main/setup); replace `code.example.org` in them.
+
+1. **Programs.** `plektaro` at `/usr/local/bin/plektaro`, owned by root and writable only by root, and git 2.55 or
+   newer in `/usr/local/bin` or `/usr/bin` – `serve` refuses an older one. **OPEN:** released binaries; until then,
+   build it from the source.
+2. **A user and its folders.** The user needs a shell, because sshd runs the one command a key may run with it:
+
+   ```sh
+   useradd --system --user-group --home-dir /srv/plektaro --no-create-home --shell /bin/sh git
+   install -d -o git -g git -m 0700 /srv/plektaro /var/backups/plektaro
+   install -d -m 0755 /etc/plektaro
+   install -m 0600 setup/plektaro.env /etc/plektaro/plektaro.env
+   ```
+3. **The server.** Fill in `/etc/plektaro/plektaro.env` – the public address, the
+   [login](#accounts-and-logging-in), S3 –, then:
+
+   ```sh
+   install -m 0644 setup/plektaro.service setup/plektaro-backup.service setup/plektaro-backup.timer /etc/systemd/system/
+   systemctl daemon-reload
+   systemctl enable --now plektaro.service plektaro-backup.timer
+   curl -i http://127.0.0.1:18100/api/v1/ready      # 204
+   ```
+4. **TLS.** `setup/Caddyfile` for [Caddy](https://caddyserver.com). Another proxy must hand on the `Host` header, set
+   `X-Forwarded-Proto: https` – Git LFS makes its links from them – and let through large requests without a limit.
+5. **SSH.** `setup/sshd.conf` to `/etc/ssh/sshd_config.d/plektaro.conf`, `sshd -t`, then reload sshd
+   ([Git over SSH](#git-over-ssh)).
+6. **A backup, and restoring it once,** before anything of worth is on the server ([below](#backup-and-restore)).
+
+The operator's commands run as the server's user, so that no file in its folder becomes root's:
+`sudo -u git plektaro account --data /srv/plektaro list`.
+
+These steps were gone through on Debian 13 (ARM64, systemd in a container, git and plektaro built from source), with
+Caddy's own certificate: pushes over HTTPS and SSH, the backup's unit, a restore after a loss, a restart. **OPEN:**
+x86-64, a certificate from Let's Encrypt, the login and S3 in this setup.
+
+## On NixOS
+
+The flake has the program and a module that does all of the above but the proxy:
+
+```nix
+{
+  inputs.plektaro.url = "https://github.com/plektaro/plektaro/archive/refs/heads/main.tar.gz";
+  # in the machine's modules:
+  imports = [ inputs.plektaro.nixosModules.default ];
+  services.plektaro = {
+    enable = true;
+    publicUrl = "https://code.example.org";
+    oidc.issuer = "https://id.example.org";                  # without it, only accounts the operator makes
+    oidc.clientSecretFile = "/run/secrets/plektaro-oidc";
+    backup.enable = true;                                    # every night, to /var/backup/plektaro
+  };
+  services.openssh.enable = true;                            # Git over SSH comes with it
+  services.caddy = {
+    enable = true;
+    virtualHosts."code.example.org".extraConfig = "reverse_proxy 127.0.0.1:18100";
+  };
+  networking.firewall.allowedTCPPorts = [ 80 443 ];
+}
+```
+
+The server's folder is `/var/lib/plektaro`; the options are in `nix/module.nix`. The address is an archive because Nix
+opens no Git repositories with SHA-256, as this one is. From a clone, build a plain copy:
+`mkdir ../plain && git archive HEAD | tar -x -C ../plain && nix build path:../plain`.
+
+`nix/test.nix` runs a server and a client in virtual machines: HTTPS and SSH, Git LFS's links, the backup, a restore, a
+reboot. On Linux with KVM, or on a Mac with a Linux builder: `nix build path:../plain#checks.<system>.nixos`. **OPEN:** running it
+in CI; the login and S3 in it.
+
 ## Two ways to run it
 
 - **One program on one machine** – no container, no database server: everything is in the folder, the accounts and
@@ -58,6 +129,57 @@ first time it opens an empty database; the file is then renamed `accounts.json.i
 
 Every push is checked against the rules of its work (`refs/plektaro/log`, see [Rules and approvals](rules.md))
 by a `pre-receive` hook that `serve` writes into every repository; `--no-rules` turns that off.
+
+## Backup and restore
+
+```sh
+sudo -u git plektaro backup --data /srv/plektaro --to /var/backups/plektaro --keep 14
+```
+
+writes a new folder `plektaro-<time>`, while the server runs: the database at one moment, the server's keys, every
+repository as a Git bundle, the large files, and `backup.json` with the SHA-256 of each. A backup that fails leaves
+nothing behind. `--keep` deletes all but the newest ones after a new one is complete; without it, all stay. Every
+backup is a whole one and needs as much space again.
+
+- **A backup holds the server's keys.** Whoever has it can sign as the server and read the secrets of its
+  environments. Only the user who made it can read it; encrypt it before it leaves the machine.
+- **Copy it to another machine** – on the same disk it is lost with the server. Any program that encrypts will do, such
+  as [restic](https://restic.net).
+- **Not in it:** the configuration in `/etc` (with the provider's secret and the keys for S3), large files in S3 (name
+  the store with `--blobs` or `PLEKTARO_BLOBS`, as for `serve`), commits no reference names any more, and repositories
+  the database does not know yet – it names those.
+
+Restoring needs a folder that is missing or empty, and a plektaro at least as new as the one that made the backup:
+
+```sh
+sudo -u git plektaro restore /var/backups/plektaro/plektaro-<time> --data /srv/plektaro
+```
+
+Every file is checked against `backup.json`, the database for its integrity, every repository for its references. If
+anything is wrong, nothing is restored; a folder half restored, because the machine stopped, is refused by every
+command. **Try it now and then:** restore into another folder and look at it with
+`plektaro serve --data <folder> --port 18101`. Do not let people push to such a copy, and delete it afterwards: it has
+the server's key.
+
+After a loss, what happened since the backup is missing. Before people reach the server again – with the proxy and sshd
+still closed to them –:
+
+1. **Stop what may run twice.** A job that waited or ran at the time of the backup does so again, a deployment too,
+   once a runner asks. Keep the runners off until you have looked at the runs.
+2. **Push the newer logs of works back first.** The restored server continues a work's log (`refs/plektaro/log`)
+   with the same key from an older point; signing there would split it from the one people hold. Whoever has the newest copy pushes
+   it, together with the branches it speaks of, before any other push to that repository, approval or merge there:
+
+   ```sh
+   git push origin main refs/plektaro/log:refs/plektaro/log
+   ```
+
+   `plk log pull` says “withheld or rolled back” on a device that holds more than the server does.
+3. **Look at who may do what.** Tokens, keys and permissions taken away since the backup are back, and so are sessions
+   that have not run out.
+
+**OPEN:** servers with PostgreSQL (`plektaro backup` refuses them), large files in S3, backups that share what did not
+change, encryption of its own.
 
 ## Large files: Git LFS
 

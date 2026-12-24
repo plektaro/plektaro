@@ -66,6 +66,12 @@ impl Database {
     /// The database of a server with the folder `data`: PostgreSQL at `url` (`postgres://…`), otherwise SQLite in the
     /// folder, made if it is missing. Brings its tables up to date.
     pub async fn open(data: &Path, url: Option<&str>) -> Result<Self, DatabaseError> {
+        if crate::backup::restoring_file(data).exists() {
+            return Err(DatabaseError::Other(format!(
+                "{} is only half restored – empty it and run `plektaro restore` again",
+                data.display()
+            )));
+        }
         match url {
             Some(url) if url.starts_with("postgres://") || url.starts_with("postgresql://") => {
                 let pool = PgPool::connect(url).await?;

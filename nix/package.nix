@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The program with the web app in it. Its tests run in CI, not here: they need git, sshd and the network of a machine.
+{
+  lib,
+  rustPlatform,
+  fetchPnpmDeps,
+  pnpmConfigHook,
+  pnpm,
+  nodejs_26,
+  cmake,
+}:
+
+rustPlatform.buildRustPackage (finalAttrs: {
+  pname = "plektaro";
+  version = "0.0.0";
+
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../Cargo.toml
+      ../Cargo.lock
+      ../rust-toolchain.toml
+      ../api
+      ../crates
+      (lib.fileset.difference ../web (
+        lib.fileset.unions [
+          (lib.fileset.maybeMissing ../web/node_modules)
+          (lib.fileset.maybeMissing ../web/dist)
+          (lib.fileset.maybeMissing ../web/src/lib/plektaro.wasm)
+        ]
+      ))
+    ];
+  };
+
+  cargoLock.lockFile = ../Cargo.lock;
+
+  # After a change of web/pnpm-lock.yaml: lib.fakeHash here, build, and take the hash Nix names.
+  pnpmDeps = fetchPnpmDeps {
+    inherit (finalAttrs) pname version src;
+    sourceRoot = "${finalAttrs.src.name}/web";
+    fetcherVersion = 4;
+    hash = "sha256-+J2rgP/4UgWYgQj+/AJ0AG6XEHhG8BHnDMzANntJcNA=";
+  };
+  pnpmRoot = "web";
+
+  nativeBuildInputs = [
+    cmake
+    nodejs_26
+    pnpm
+    pnpmConfigHook
+  ];
+  # For aws-lc-sys only.
+  dontUseCmakeConfigure = true;
+
+  # As `pnpm wasm && pnpm build`: the web app bundles the SDK as WebAssembly, the program embeds the web app.
+  # AWS-LC is the one Cargo.lock names, not a system's, which nixpkgs asks for.
+  preBuild = ''
+    unset AWS_LC_SYS_USE_SYSTEM
+    sh web/scripts/wasm.sh
+    (cd web && node_modules/.bin/vite build)
+  '';
+  cargoBuildFlags = [
+    "--package"
+    "plektaro"
+  ];
+  doCheck = false;
+
+  meta = {
+    description = "Where every work comes together: branches, merges and signed approvals for any kind of work";
+    homepage = "https://plektaro.org";
+    license = lib.licenses.agpl3Plus;
+    mainProgram = "plektaro";
+    platforms = lib.platforms.unix;
+  };
+})

@@ -10,6 +10,7 @@
 //!
 //! Nothing here checks who asks: that is the job of the caller.
 
+pub mod backup;
 pub mod browse;
 pub mod import;
 pub mod log;

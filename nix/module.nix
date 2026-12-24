@@ -1,0 +1,314 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# A server on NixOS: the service, its nightly backup and Git over SSH, as setup/ does it elsewhere. TLS is the proxy's,
+# such as services.caddy.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+
+let
+  cfg = config.services.plektaro;
+  inherit (lib)
+    getExe
+    mkEnableOption
+    mkIf
+    mkOption
+    optionalAttrs
+    types
+    ;
+  # The newest git of nixpkgs; an older one than plektaro asks for keeps the server from starting.
+  path = [ cfg.git ];
+
+  environment =
+    lib.filterAttrs (_: value: value != null) {
+      PLEKTARO_PUBLIC_URL = cfg.publicUrl;
+      PLEKTARO_OIDC_ISSUER = cfg.oidc.issuer;
+      PLEKTARO_BLOBS = cfg.blobs;
+    }
+    // optionalAttrs (cfg.oidc.issuer != null) { PLEKTARO_OIDC_CLIENT_ID = cfg.oidc.clientId; }
+    // optionalAttrs (cfg.oidc.clientSecretFile != null) {
+      # Read by systemd as root, so that the file need not be the server's.
+      PLEKTARO_OIDC_CLIENT_SECRET_FILE = "%d/oidc-secret";
+    };
+
+  hardening = {
+    User = cfg.user;
+    Group = cfg.group;
+    UMask = "0077";
+    ProtectSystem = "strict";
+    ProtectHome = true;
+    PrivateTmp = true;
+    PrivateDevices = true;
+    ProtectKernelTunables = true;
+    ProtectKernelModules = true;
+    ProtectKernelLogs = true;
+    ProtectControlGroups = true;
+    ProtectClock = true;
+    ProtectHostname = true;
+    RestrictNamespaces = true;
+    RestrictRealtime = true;
+    RestrictSUIDSGID = true;
+    LockPersonality = true;
+    NoNewPrivileges = true;
+    CapabilityBoundingSet = "";
+    SystemCallArchitectures = "native";
+  };
+in
+{
+  options.services.plektaro = {
+    enable = mkEnableOption "plektaro, a Git server with signed approvals";
+
+    package = mkOption {
+      type = types.package;
+      description = "The program.";
+    };
+
+    git = mkOption {
+      type = types.package;
+      default = pkgs.gitMinimal;
+      defaultText = lib.literalExpression "pkgs.gitMinimal";
+      description = "The git the server runs: 2.55 or newer.";
+    };
+
+    user = mkOption {
+      type = types.str;
+      default = "git";
+      description = "The server's user, made if it is `git`; also the user in `git@…` addresses.";
+    };
+
+    group = mkOption {
+      type = types.str;
+      default = "git";
+      description = "The server's group, made if it is `git`.";
+    };
+
+    dataDir = mkOption {
+      type = types.path;
+      default = "/var/lib/plektaro";
+      description = "The server's folder: repositories, database, keys.";
+    };
+
+    host = mkOption {
+      type = types.str;
+      default = "127.0.0.1";
+      description = "The address it listens at, in plain HTTP: put a proxy with TLS in front.";
+    };
+
+    port = mkOption {
+      type = types.port;
+      default = 18100;
+      description = "The port.";
+    };
+
+    publicUrl = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "https://code.example.org";
+      description = "Where people reach the server; needed for the login.";
+    };
+
+    oidc = {
+      issuer = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "https://id.example.org";
+        description = "The OpenID provider people log in with. Without one, only accounts the operator makes.";
+      };
+      clientId = mkOption {
+        type = types.str;
+        default = "plektaro";
+        description = "The server's application at the provider.";
+      };
+      clientSecretFile = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+        example = "/run/secrets/plektaro-oidc";
+        description = "A file with the application's secret, outside the Nix store; without it, a public client.";
+      };
+    };
+
+    blobs = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "s3://plektaro";
+      description = "Where large files (Git LFS) are kept; without it, the server's folder.";
+    };
+
+    environmentFile = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      example = "/run/secrets/plektaro.env";
+      description = "Further variables, outside the Nix store: the AWS_… ones for S3.";
+    };
+
+    extraFlags = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [ "--max-blob-size=5000000000" ];
+      description = "Further options of `plektaro serve`.";
+    };
+
+    ssh.enable = mkOption {
+      type = types.bool;
+      default = config.services.openssh.enable;
+      defaultText = lib.literalExpression "config.services.openssh.enable";
+      description = "Git over SSH through the system's sshd, for the keys people add to their accounts.";
+    };
+
+    backup = {
+      enable = mkEnableOption "a backup of the server every night";
+      to = mkOption {
+        type = types.path;
+        default = "/var/backup/plektaro";
+        description = "The folder of the backups. They hold the server's keys: copy them elsewhere, encrypted.";
+      };
+      keep = mkOption {
+        type = types.ints.positive;
+        default = 14;
+        description = "How many of the newest backups stay.";
+      };
+      startAt = mkOption {
+        type = types.str;
+        default = "03:15";
+        description = "When, as systemd.time(7) writes it.";
+      };
+    };
+  };
+
+  config = mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = cfg.oidc.issuer != null -> cfg.publicUrl != null;
+        message = "services.plektaro.oidc.issuer needs services.plektaro.publicUrl";
+      }
+      {
+        assertion = cfg.ssh.enable -> config.services.openssh.enable;
+        message = "services.plektaro.ssh.enable needs services.openssh.enable";
+      }
+    ];
+
+    # For the operator: `sudo -u git plektaro account --data /var/lib/plektaro list`.
+    environment.systemPackages = [
+      cfg.package
+      cfg.git
+    ];
+
+    users.users = optionalAttrs (cfg.user == "git") {
+      git = {
+        isSystemUser = true;
+        group = cfg.group;
+        home = cfg.dataDir;
+        # sshd runs the one command a key may run with it.
+        useDefaultShell = true;
+      };
+    };
+    users.groups = optionalAttrs (cfg.group == "git") { git = { }; };
+
+    systemd.tmpfiles.settings.plektaro = {
+      ${cfg.dataDir}.d = {
+        inherit (cfg) user group;
+        mode = "0700";
+      };
+    }
+    // optionalAttrs cfg.backup.enable {
+      ${cfg.backup.to}.d = {
+        inherit (cfg) user group;
+        mode = "0700";
+      };
+    };
+
+    systemd.services.plektaro = {
+      description = "plektaro";
+      documentation = [ "https://plektaro.dev" ];
+      wantedBy = [ "multi-user.target" ];
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
+      inherit path environment;
+      serviceConfig = hardening // {
+        ExecStart = lib.escapeShellArgs (
+          [
+            (getExe cfg.package)
+            "serve"
+            "--data"
+            cfg.dataDir
+            "--host"
+            cfg.host
+            "--port"
+            (toString cfg.port)
+          ]
+          ++ cfg.extraFlags
+        );
+        EnvironmentFile = lib.optional (cfg.environmentFile != null) cfg.environmentFile;
+        LoadCredential = lib.optional (
+          cfg.oidc.clientSecretFile != null
+        ) "oidc-secret:${cfg.oidc.clientSecretFile}";
+        ReadWritePaths = [ cfg.dataDir ];
+        RestrictAddressFamilies = [
+          "AF_INET"
+          "AF_INET6"
+          "AF_UNIX"
+        ];
+        Restart = "on-failure";
+        RestartSec = 2;
+        # It finishes the requests it has: a large push may take a while.
+        TimeoutStopSec = 120;
+      };
+    };
+
+    systemd.services.plektaro-backup = mkIf cfg.backup.enable {
+      description = "Backup of plektaro";
+      documentation = [ "https://plektaro.dev" ];
+      inherit path;
+      environment = optionalAttrs (cfg.blobs != null) { PLEKTARO_BLOBS = cfg.blobs; };
+      startAt = cfg.backup.startAt;
+      serviceConfig = hardening // {
+        Type = "oneshot";
+        ExecStart = lib.escapeShellArgs [
+          (getExe cfg.package)
+          "backup"
+          "--data"
+          cfg.dataDir
+          "--to"
+          cfg.backup.to
+          "--keep"
+          (toString cfg.backup.keep)
+        ];
+        # SQLite needs to write beside its database even to read it.
+        ReadWritePaths = [
+          cfg.dataDir
+          cfg.backup.to
+        ];
+        PrivateNetwork = true;
+        Nice = 10;
+        IOSchedulingClass = "idle";
+      };
+    };
+    systemd.timers.plektaro-backup = mkIf cfg.backup.enable { timerConfig.Persistent = true; };
+
+    # sshd wants a program that only root can write, in folders of the same kind; the Nix store is writable for a group.
+    environment.etc."ssh/plektaro-keys" = mkIf cfg.ssh.enable {
+      mode = "0555";
+      text = ''
+        #!${pkgs.runtimeShell}
+        export PATH=${lib.makeBinPath path}
+        exec ${getExe cfg.package} ssh --data ${lib.escapeShellArg cfg.dataDir} keys "$1" "$2"
+      '';
+    };
+    services.openssh.extraConfig = mkIf cfg.ssh.enable (
+      lib.mkAfter ''
+        Match User ${cfg.user}
+          AuthenticationMethods publickey
+          AuthorizedKeysFile none
+          AuthorizedKeysCommand /etc/ssh/plektaro-keys %t %k
+          AuthorizedKeysCommandUser ${cfg.user}
+          AcceptEnv GIT_PROTOCOL
+          SetEnv PATH=${lib.makeBinPath path}
+          DisableForwarding yes
+          PermitTTY no
+        Match all
+      ''
+    );
+  };
+}

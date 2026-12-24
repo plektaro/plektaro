@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# /etc/caddy/Caddyfile – TLS in front of plektaro. Caddy gets the certificate itself and limits no request's size.
+code.example.org {
+	reverse_proxy 127.0.0.1:18100
+}
