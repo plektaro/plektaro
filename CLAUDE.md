@@ -26,7 +26,7 @@ plektaro – where every work comes together: branches, merges and signed approv
 | `rfcs/` | how plektaro works, decided before it is built – CC BY 4.0; 0001: events and rules; 0002: jobs and secrets |
 | `brand/` | the design tokens: `tokens.toml` (the one source of colours, lengths, type of every interface; `[palette]` a copy of plektaro/brand's `palette.toml`), `tokens.py` writes `crates/plektaro-sdk/src/brand.rs`, `web/src/tokens.css`, `docs/_sass/color_schemes/plektaro.scss`, `brand/tokens.typ` and a copy in `../whitepaper/template/tokens.typ` – never edit those; CI runs `--check` |
 | `setup/` | what a Linux machine needs to run a server: systemd units with a nightly backup, sshd, Caddy – described in `docs/server.md` |
-| `flake.nix`, `nix/` | for Nix: the program (`package.nix`; `pnpmDeps`' hash changes with `web/pnpm-lock.yaml`), the NixOS module, its test in virtual machines (`test.nix`) – Nix cannot open this repository, as it is SHA-256: build from a plain copy, `path:…` |
+| `flake.nix`, `nix/` | for Nix: the program (`package.nix`; `pnpmDeps`' hash changes with `web/pnpm-lock.yaml`), the NixOS module, its tests in virtual machines (`test.nix`; `test-login.nix` with a kernoid – the flake's input, kept at the version of its crates in `Cargo.toml` – and a browser) – Nix cannot open this repository, as it is SHA-256: build from a plain copy, `path:…` |
 | `docs/` | plektaro.dev – Jekyll, Just the Docs, published by GitHub Actions |
 
 ## Principles

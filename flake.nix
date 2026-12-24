@@ -12,6 +12,12 @@
       url = "github:oxalica/rust-overlay/0e754f122e4ba67a11066ca5e6c469e421a083cc";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Only for the test of the login: the version the crates of kernoid have in Cargo.toml.
+    kernoid = {
+      url = "github:kernoid/kernoid/v0.10.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.rust-overlay.follows = "rust-overlay";
+    };
   };
 
   outputs =
@@ -19,6 +25,7 @@
       self,
       nixpkgs,
       rust-overlay,
+      kernoid,
     }:
     let
       inherit (nixpkgs) lib;
@@ -57,14 +64,23 @@
         };
 
       # On a Mac the machines run there too; a Linux builder has to build them.
-      checks = each (system: {
-        nixos = nixpkgs.legacyPackages.${system}.testers.runNixOSTest {
-          imports = [ ./nix/test.nix ];
-          node.pkgs =
-            lib.mkForce
-              nixpkgs.legacyPackages.${builtins.replaceStrings [ "darwin" ] [ "linux" ] system};
-          defaults.imports = [ self.nixosModules.default ];
-        };
-      });
+      checks = each (
+        system:
+        let
+          test =
+            file: modules:
+            nixpkgs.legacyPackages.${system}.testers.runNixOSTest {
+              imports = [ file ];
+              node.pkgs =
+                lib.mkForce
+                  nixpkgs.legacyPackages.${builtins.replaceStrings [ "darwin" ] [ "linux" ] system};
+              defaults.imports = [ self.nixosModules.default ] ++ modules;
+            };
+        in
+        {
+          nixos = test ./nix/test.nix [ ];
+          login = test ./nix/test-login.nix [ kernoid.nixosModules.kernoid ];
+        }
+      );
     };
 }
