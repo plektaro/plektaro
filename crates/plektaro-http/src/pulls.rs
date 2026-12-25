@@ -25,8 +25,8 @@ use utoipa::{IntoParams, ToSchema};
 
 use plektaro_core::Repo;
 use plektaro_service::{
-    AppError, Comment, Git, Payload, Permission, Place, Pull, PullState, Pulls, Review, Side, Signature, Verdict,
-    closed_by_text, merge,
+    AppError, Comment, DeployOutcome, Git, Payload, Permission, Place, Pull, PullState, Pulls, Review, Side, Signature,
+    Verdict, closed_by_text, merge,
 };
 
 use crate::{
@@ -266,6 +266,38 @@ pub struct PullDetailView {
     pub comments: Vec<CommentView>,
     /// What the caller may do with the repository.
     pub permission: Option<crate::access::PermissionView>,
+    /// What the work's rules say to merging it; none if it is not open, or the repository has no work.
+    pub rules: Option<PullRulesView>,
+}
+
+/// What the rules of the work say to merging a pull request, as it stands.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PullRulesView {
+    /// The checks they ask for.
+    pub checks: Vec<CheckView>,
+    /// Why they would refuse a merge by the caller; none if they would not, or no one is logged in.
+    pub refused: Option<String>,
+}
+
+/// A check – a job, by its name – that the rules ask for before a merge.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CheckView {
+    /// Its name.
+    pub name: String,
+    /// How it ended last on the head, as signed into the work's log.
+    pub state: CheckStateView,
+}
+
+/// How a check stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum CheckStateView {
+    /// It ended well.
+    Done,
+    /// It did not, never ran, or was stopped.
+    Failed,
+    /// Nothing is known of it: it still runs, or nothing started it.
+    Missing,
 }
 
 /// Two branches, tags or commits to compare.
@@ -600,6 +632,14 @@ pub(crate) async fn pull(
         Some((base, head)) => Some(compare_commits(git, repo, base, head, pull.state == PullState::Open).await?),
         None => None,
     };
+    let rules = match (&compare, pull.state) {
+        (Some(compare), PullState::Open) => {
+            // On an open server the work itself merges.
+            let who = if matches!(visitor.caller, Caller::Open) { Some("work") } else { visitor.handle() };
+            asked_by_rules(git, repo, &pull, &compare.head_commit, who).await?
+        }
+        _ => None,
+    };
     let reviews = visitor.pulls.reviews(repo, number).await.map_err(AppError::from)?;
     let comments = visitor.pulls.comments(repo, number).await.map_err(AppError::from)?;
     Ok(Json(PullDetailView {
@@ -608,6 +648,34 @@ pub(crate) async fn pull(
         reviews: reviews.into_iter().map(ReviewView::from).collect(),
         comments: comments.into_iter().map(CommentView::from).collect(),
         permission: Some(visitor.permission.into()),
+        rules,
+    }))
+}
+
+/// What the rules say to `handle` merging an open pull request whose head stands at `head`.
+async fn asked_by_rules(
+    git: &Git,
+    repo: &Repo,
+    pull: &Pull,
+    head: &str,
+    handle: Option<&str>,
+) -> Result<Option<PullRulesView>, ApiError> {
+    let work = git.work(repo).await?;
+    let verifier = work.verifier();
+    if verifier.rules().is_none() {
+        return Ok(None);
+    }
+    let (into, head) = (format!("refs/heads/{}", pull.base), git_id(head));
+    let state = |ended| match ended {
+        Some(DeployOutcome::Done) => CheckStateView::Done,
+        Some(DeployOutcome::Failed) => CheckStateView::Failed,
+        None => CheckStateView::Missing,
+    };
+    let checks = verifier.checks(&into, &head);
+    let proposal = pull.proposal.as_ref().and_then(|id| id.parse().ok());
+    Ok(Some(PullRulesView {
+        checks: checks.into_iter().map(|(name, ended)| CheckView { name, state: state(ended) }).collect(),
+        refused: handle.and_then(|who| verifier.may_merge(&into, &head, who, proposal.as_ref()).err()),
     }))
 }
 

@@ -31,7 +31,7 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/plekt
 | GET | `/api/v1/repos/{owner}/{name}/commits/{id}` | a commit and what it changed |
 | GET | `/api/v1/repos/{owner}/{name}/compare?base=…&head=…` | what `head` has that `base` lacks, whether it merges, its diff |
 | GET, POST | `/api/v1/repos/{owner}/{name}/pulls` | pull requests, newest first, at most 50 at once (`?state=open\|closed\|merged\|all`, `?before=<number>`); opens one: `{"title", "body", "base", "head"}` |
-| GET, PATCH | `/api/v1/repos/{owner}/{name}/pulls/{number}` | one with its commits, reviews and comments; changes title, text or `state` (`closed`, `open`) |
+| GET, PATCH | `/api/v1/repos/{owner}/{name}/pulls/{number}` | one with its commits, reviews, comments and what the work's rules say to a merge (`rules`: the checks, `refused`); changes title, text or `state` (`closed`, `open`) |
 | GET | `/api/v1/repos/{owner}/{name}/pulls/{number}/diff` | what it changes |
 | POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/comments` | a comment; on a line with `path`, `line`, `side` (`old`, `new`) and `commit` |
 | POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/reviews` | a verdict on its head: `{"verdict": "approve\|changes\|comment", "body"}`, signed with `"record"` |
@@ -104,8 +104,8 @@ signs for a person's first key, or the person from a device the work knows. **OP
 of the browser (WebCrypto has no ML-DSA; WebAuthn's PRF extension to derive the seed is a candidate), revoking it from
 the web app, and closing a proposal without a merge.
 
-**OPEN:** pull requests from forks; rebasing, and updating the head from the base; requiring approvals or passing checks per
-branch; a pull request that was merged by a push marked as merged; notifications; editing and deleting comments.
+**OPEN:** pull requests from forks; rebasing, and updating the head from the base; requiring that the head has
+the base; a pull request that was merged by a push marked as merged; notifications; editing and deleting comments.
 
 ## Issues
 

@@ -195,6 +195,18 @@ pub enum Payload {
         /// The result.
         result: Outcome,
     },
+    /// How a check of a commit – a job of a CI – ended, signed by a key of the work.
+    Check {
+        /// The commit, `git:…`.
+        commit: String,
+        /// The check's name, as `protect.checks` has it.
+        name: String,
+        /// The result; one that never ran, or was stopped, failed.
+        result: Outcome,
+        /// The CI run it was part of.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<Run>,
+    },
     /// What the signer has of the log, now (KPR 0013, 3): a checkpoint of the log as it was before this
     /// event – a server writes one with every push. A copy that lacks what a head names is not complete, and a device
     /// that holds a head finds out when it is shown an older copy.

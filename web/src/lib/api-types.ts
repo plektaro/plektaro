@@ -985,6 +985,18 @@ export interface components {
          * @enum {string}
          */
         ChangeView: "added" | "deleted" | "modified" | "renamed" | "copied" | "type_changed";
+        /**
+         * @description How a check stands.
+         * @enum {string}
+         */
+        CheckStateView: "done" | "failed" | "missing";
+        /** @description A check – a job, by its name – that the rules ask for before a merge. */
+        CheckView: {
+            /** @description Its name. */
+            name: string;
+            /** @description How it ended last on the head, as signed into the work's log. */
+            state: components["schemas"]["CheckStateView"];
+        };
         /** @description Someone given a permission on a repository. */
         CollaboratorView: {
             handle: string;
@@ -1575,6 +1587,14 @@ export interface components {
             pull: components["schemas"]["PullView"];
             /** @description Its reviews, oldest first. */
             reviews: components["schemas"]["ReviewView"][];
+            rules?: components["schemas"]["PullRulesView"] | null;
+        };
+        /** @description What the rules of the work say to merging a pull request, as it stands. */
+        PullRulesView: {
+            /** @description The checks they ask for. */
+            checks: components["schemas"]["CheckView"][];
+            /** @description Why they would refuse a merge by the caller; none if they would not, or no one is logged in. */
+            refused?: string | null;
         };
         /** @description A pull request. */
         PullView: {

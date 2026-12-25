@@ -61,6 +61,11 @@ button:hover {
   background: var(--panel);
 }
 
+button:disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
 pre {
   margin: 0;
   font-family: var(--font-mono);

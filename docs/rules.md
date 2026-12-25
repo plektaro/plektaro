@@ -25,6 +25,29 @@ server](server.md#the-servers-key)); reviews and deployments signed in the web a
 Signatures in a repository are not access control. A work that needs a push to be *impossible* needs a server; a work
 that needs it to be *detected* does not.
 
+## Checks before a merge
+
+A protected ref can ask for jobs that must have ended well:
+
+```json
+"protect": [{"refs": "refs/heads/main", "reviews": {"group": "maintainers"}, "checks": ["test", "lint"]}]
+```
+
+The names are those of the jobs in `.plektaro/ci.toml`. A plektaro server signs how they end into the log, so every copy can
+check it. A merge is refused while a job is red, still runs, or never started – also when `.plektaro/ci.toml` is broken or
+missing. The pull request's page says what is missing.
+
+- For the merge of a pull request with a signed proposal, the results on its head count. Without one, the merge's own commit
+  counts, which has no result yet: so sign the proposal.
+- A direct push needs the results on the pushed commit, whoever pushes: push it to another branch first.
+- The last result counts: **Run again** turns a flaky job green – or a green one red.
+- When a rule is new, jobs that ended before it are not in the log: run them again.
+- The jobs run on the head, not on the merge: if the base moved on, bring it into the branch first. **OPEN:** requiring that.
+- The commit itself says what the job `test` does, so whoever reviews looks at changes of `.plektaro/ci.toml`.
+- The work must have [added the server's key](server.md#the-servers-key). Another CI signs with a key of the work:
+  `plk sign '{"kind":"check","commit":"git:<id>","name":"test","result":"done"}'`, and a push of the log.
+- Everyone needs a version that knows checks: an older `plk verify` does not look at them.
+
 ## Deployments
 
 An environment in the rules says which commits may go there and who must agree:

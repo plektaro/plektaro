@@ -62,8 +62,13 @@ The work must have [added the server's key](server.md#the-servers-key): with it 
 the person who pushed, and reports the result. Approvers find it under **Deployments**. When a runner takes the job, the
 server checks the approval once more; if it was withdrawn or has expired, the job waits again.
 
+## Jobs that a merge needs
+
+Name them in the rules: [Checks before a merge](rules.md#checks-before-a-merge). If `.plektaro/ci.toml` is wrong, no job
+starts; `git push` prints `NO JOBS for <ref>` and why.
+
 ## Known limits
 
 - Stopping a job, or its time limit, ends what it started – unless that left the job's process group (`setsid`).
 - Containers are not tested yet.
-- **OPEN:** files as results, caches, schedules, jobs that a merge requires, how long logs are kept, untrusted code.
+- **OPEN:** files as results, caches, schedules, how long logs are kept, untrusted code.

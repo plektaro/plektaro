@@ -224,6 +224,16 @@ not those of the new one – a change of the rules needs the consent of the old 
 
 An approval names a request, not only a commit: it holds for that environment, that commit and that run.
 
+### 7.7 Checks
+
+| Kind | Members | Meaning |
+|---|---|---|
+| `check` | `commit` (`git:…`), `name`, `result` (`done`, `failed`), `run` (optional – the CI run's id and URL) | how a check of a commit – a job of a CI – ended, signed by a key of the work |
+
+A `check` signed by a person's key does not count. A job that never ran or was stopped `failed`. Of several results of the
+same name on the same commit the last one counts. (Added 2026-12-25; a verifier from before skips the kind and does not
+know `protect.checks`.)
+
 ## 8. Rule sets
 
 ### 8.1 Shape
@@ -245,6 +255,7 @@ ops         = ["kim", "lin"]
 refs     = "refs/heads/main"          # a glob over ref names
 push     = { group = "maintainers" }  # who may move it directly; omit to allow merges of proposals only
 reviews  = { group = "maintainers", threshold = 1, author_counts = false, carry = false }
+checks   = ["test"]                   # jobs that must have ended well on the commit that is brought
 history  = "linear"                   # or "any"
 force    = false                      # moves that are not fast-forwards
 delete   = false
@@ -278,6 +289,15 @@ use `*` (within one segment) and `**` (any number of segments).
   final head from the group, without a standing `changes` verdict from the group. `author_counts` says whether the
   proposal's author is counted; `carry` whether approvals of an earlier head count when the later head differs only by
   a merge of the target.
+- **A `ref_update` with a `proposal`** brings the proposal's head and nothing else: the head itself, or one commit more –
+  the merge, or all of it squashed – whose tree is that of a merge without conflicts. Otherwise an approved proposal
+  would let anything through. It takes the Git objects to tell, so a server checks it; `plk verify` does not yet
+  (**OPEN**). Conflicts are resolved on the proposal's branch.
+- **`protect.checks`** – each check named must have a `check` whose last result, when the ref is moved, is `done`: on the
+  final head of the proposal that is merged, otherwise on the commit the ref is moved to. This holds for everyone, also
+  for the group of `push`. One without a result – still running, never started, or a name no job has – refuses the move.
+  What a job of that name does is what the commit says; the reviews look at that. That the merge of a passed head into
+  a base that moved on passes as well is not required (**OPEN**).
 - **`protect.history`, `force`, `delete`** – a `ref_update` whose `to` does not descend from `from` is valid only with
   `force = true`; one with `to = null` only with `delete = true`; with `history = "linear"` the new commits may have one
   parent only.

@@ -76,6 +76,12 @@ struct Person {
 
 impl World {
     fn new(name: &str) -> World {
+        Self::with(name, json!({"push": {"group": "maintainers"}}))
+    }
+
+    /// One whose main is protected as `main` says.
+    fn with(name: &str, mut main: Value) -> World {
+        main["refs"] = json!("refs/heads/main");
         let root = std::env::temp_dir().join(format!("plektaro-jobs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -110,7 +116,7 @@ impl World {
         std::fs::write(&key, format!("{}\n", ada.seed)).unwrap();
         let rules = json!({"rules": {"group": "maintainers"}, "members": {"group": "maintainers"},
             "groups": {"maintainers": [ada.handle], "ops": [ada.handle, lin.handle]},
-            "protect": [{"refs": "refs/heads/main", "push": {"group": "maintainers"}}],
+            "protect": [main],
             "environment": [{"name": "production", "commits": "refs/heads/main",
                              "approvals": {"group": "ops", "threshold": 1}, "valid_for": "PT1H"}]});
         std::fs::write(world.path("rules.json"), rules.to_string()).unwrap();
@@ -205,14 +211,20 @@ impl World {
         lines.collect::<Vec<_>>().join("\n")
     }
 
-    /// Signs `payload` as the web app does in `who`'s browser, and sends it to `path` below the deployments.
-    fn sign(&self, who: &Person, path: &str, payload: Value) -> (u16, Value) {
+    /// `payload` as a record signed in `who`'s browser by the web app.
+    fn record(&self, who: &Person, payload: Value) -> Value {
         let work = self.expect(200, "GET", &self.repo("/work"), Some(who), Value::Null);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
         let request = json!({"seed": who.seed, "records": work["records"], "now": now, "payload": payload});
         let signed: Value =
             serde_json::from_str(&plektaro_wasm::sign(request.to_string().as_bytes()).unwrap()).unwrap();
-        self.ask("POST", &self.repo(&format!("/deployments/{path}")), Some(who), json!({"record": signed["record"]}))
+        signed["record"].clone()
+    }
+
+    /// Signs `payload` and sends it to `path` below the deployments.
+    fn sign(&self, who: &Person, path: &str, payload: Value) -> (u16, Value) {
+        let record = self.record(who, payload);
+        self.ask("POST", &self.repo(&format!("/deployments/{path}")), Some(who), json!({"record": record}))
     }
 
     fn approve(&self, who: &Person, request: &str) -> (u16, Value) {
@@ -452,5 +464,135 @@ run = "true"
     while Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success() {
         assert!(started.elapsed() < Duration::from_secs(20), "what the job started goes on");
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn a_merge_waits_for_the_jobs_the_rules_ask_for() {
+    let main =
+        json!({"push": {"group": "maintainers"}, "reviews": {"group": "ops", "threshold": 1}, "checks": ["test"]});
+    let world = World::with("checks", main);
+    let [ada, lin] = &world.people;
+    let work = world.path("work");
+    let commit = |file: &str, green: bool| {
+        std::fs::create_dir_all(work.join(".plektaro")).unwrap();
+        std::fs::write(work.join(".plektaro/ci.toml"), file).unwrap();
+        std::fs::write(work.join("green"), if green { "yes" } else { "no" }).unwrap();
+        ok(git(&work, &["add", "."]));
+        ok(git(&work, &["commit", "-q", "--allow-empty", "-m", "A change"]));
+    };
+    let push = |refs: &[&str]| {
+        let pushed = git(&work, &[&["push", "origin"], refs].concat());
+        (pushed.status.success(), text(&pushed))
+    };
+    let jobs = "[job.test]\nrun = 'grep yes green'\n";
+    let token = world.runner_token(false);
+
+    // Not even a maintainer moves main to a commit without the result – with it, she does.
+    commit(jobs, true);
+    let (moved, said) = push(&["main", "refs/plektaro/log:refs/plektaro/log"]);
+    assert!(!moved && said.contains("the check test has no result"), "{said}");
+    let (moved, said) = push(&["main:first", "refs/plektaro/log:refs/plektaro/log"]);
+    assert!(moved, "{said}");
+    let runner = world.runner(&token);
+    world.until(1, "test", "done");
+    let started = Instant::now();
+    // The result is signed right after the job is done.
+    loop {
+        let (moved, said) = push(&["main"]);
+        if moved {
+            break;
+        }
+        assert!(said.contains("has no result") && started.elapsed() < Duration::from_secs(20), "{said}");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    world.until(2, "test", "done");
+    drop(runner);
+
+    // A pull request whose file is broken: the push says so, and nothing merges it – signed and approved or not.
+    ok(git(&work, &["checkout", "-q", "-b", "feature"]));
+    commit("[job.test]\nrum = 'true'\n", true);
+    let (moved, said) = push(&["feature"]);
+    assert!(moved && said.contains("NO JOBS for refs/heads/feature, see run 3") && said.contains("rum"), "{said}");
+    let new = json!({"title": "Feature", "base": "main", "head": "feature"});
+    let pull = world.expect(201, "POST", &world.repo("/pulls"), Some(ada), new)["number"].as_i64().unwrap();
+    let at = |rest: &str| world.repo(&format!("/pulls/{pull}{rest}"));
+    let head = || format!("git:{}", ok(git(&work, &["rev-parse", "feature"])).trim());
+    let proposal = json!({"kind": "proposal", "title": "Feature", "from": "refs/heads/feature",
+        "into": "refs/heads/main", "head": head()});
+    let record = json!({"record": world.record(ada, proposal)});
+    let proposal = world.expect(200, "POST", &at("/proposal"), Some(ada), record)["proposal"].clone();
+    let approve = || {
+        let review = json!({"kind": "review", "proposal": proposal, "head": head(), "verdict": "approve"});
+        let review = json!({"verdict": "approve", "record": world.record(lin, review)});
+        world.expect(201, "POST", &at("/reviews"), Some(lin), review);
+    };
+    // What the page shows and what a merge says.
+    let refused = |state: &str, why: &str| {
+        let rules = world.expect(200, "GET", &at(""), Some(ada), Value::Null)["rules"].clone();
+        assert_eq!(rules["checks"], json!([{"name": "test", "state": state}]));
+        assert!(rules["refused"].as_str().unwrap().contains(why), "{rules}");
+        let answer = world.expect(409, "POST", &at("/merge"), Some(ada), json!({}));
+        assert!(answer.to_string().contains(why), "{answer}");
+    };
+    approve();
+    refused("missing", "the check test has no result");
+
+    // A job that did not run yet, then a red one.
+    commit(jobs, false);
+    assert!(push(&["feature"]).0);
+    approve();
+    refused("missing", "the check test has no result");
+    let runner = world.runner(&token);
+    world.until(4, "test", "failed");
+    let signed = |state: &str| {
+        let started = Instant::now();
+        loop {
+            let view = world.expect(200, "GET", &at(""), Some(ada), Value::Null);
+            if view["rules"]["checks"][0]["state"] == state {
+                return view;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "{view}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    signed("failed");
+    refused("failed", "the check test failed");
+
+    // A green one: it merges, and a copy verifies that main moved as the rules allow.
+    commit(jobs, true);
+    assert!(push(&["feature"]).0);
+    approve();
+    world.until(5, "test", "done");
+    assert_eq!(signed("done")["rules"]["refused"], Value::Null);
+    world.expect(200, "POST", &at("/merge"), Some(ada), json!({}));
+    drop(runner);
+    let mirror = world.path("mirror.git");
+    let url = ok(git(&work, &["remote", "get-url", "origin"]));
+    ok(git(&world.root, &["clone", "-q", "--mirror", url.trim(), mirror.to_str().unwrap()]));
+    for what in [&["verify", "log"][..], &["verify", "ref", "refs/heads/main"]] {
+        let said = ok(plektaro(&mirror, what));
+        assert!(said.contains("\nvalid\n"), "{said}");
+    }
+
+    // That proposal was approved and green – which lets through nothing but itself, whoever signs what.
+    ok(git(&work, &["fetch", "-q", "origin"]));
+    ok(git(&work, &["checkout", "-q", "-B", "other", "origin/main"]));
+    commit(jobs, false);
+    let id = |of: &str| format!("git:{}", ok(git(&work, &["rev-parse", of])).trim());
+    let moved = json!({"kind": "ref_update", "ref": "refs/heads/main", "from": id("origin/main"), "to": id("other"),
+        "proposal": proposal});
+    let key = world.path("ada.key");
+    let started = Instant::now();
+    loop {
+        ok(plektaro(&work, &["log", "pull"]));
+        ok(plektaro(&work, &["sign", "--key", key.to_str().unwrap(), &moved.to_string()]));
+        let (moved, said) = push(&["other:main", "refs/plektaro/log:refs/plektaro/log"]);
+        assert!(!moved, "{said}");
+        // Unless the server wrote to the log meanwhile: then the signed move did not get there.
+        if said.contains("not the merge of its proposal") {
+            break;
+        }
+        assert!(said.contains("fetch first") && started.elapsed() < Duration::from_secs(20), "{said}");
     }
 }

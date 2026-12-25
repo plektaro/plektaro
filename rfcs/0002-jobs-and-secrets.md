@@ -68,6 +68,11 @@ stopped it is `done`: what it did, it did.
 In the queue a job is bound to its repository's owner (KPR 0018, `accounts`), so that only runners with one of the owner's
 tokens get it; a token limited to deployments is another account, which only jobs with an environment are bound to.
 
+**Checks.** When a job is over whose name a rule of the work asks for (`protect.checks`, RFC 0001, 8.2), the server signs a
+`check` for the commit: `done`, or `failed` if it failed, was cancelled or skipped. Results of other jobs are not in the
+log, so a rule that is new counts results from then on; a run of before is run again. A file that is wrong starts no job
+and gives no result: the push says so, and the merge is refused.
+
 ## 4. Secrets
 
 - They belong to an environment of the rules in force. There are none for other jobs.
@@ -91,7 +96,6 @@ Jobs of people who may not push do not exist, as there are no pull requests from
 
 - Jobs of untrusted code: isolation (KPR 0018 has it open as well).
 - Results (files) of jobs; caches; schedules; starting jobs by hand; a matrix.
-- Required checks: a rule in RFC 0001 that a merge needs a job to be `done`.
 - An annotated tag as the commit of a deployment: the log records the tag's own id, so only lightweight tags match.
 - How long runs and logs are kept.
 - Service accounts for runners (KPR 0018, 4.1) instead of tokens.

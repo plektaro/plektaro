@@ -234,7 +234,10 @@ pub async fn start_jobs(repo: &Path, changes: &[RefChange], pusher: Option<&str>
     let jobs = Jobs::open(git, database, &data)?;
     for (change, commit) in with_file {
         if let Some(number) = jobs.start(&repo, &change.reference, &commit, pusher).await? {
-            done.push(format!("run {number} of the jobs for {}", change.reference));
+            done.push(match jobs.run(&repo, number).await?.error {
+                Some(why) => format!("NO JOBS for {}, see run {number}: {}", change.reference, why.trim()),
+                None => format!("run {number} of the jobs for {}", change.reference),
+            });
         }
     }
     Ok(done)

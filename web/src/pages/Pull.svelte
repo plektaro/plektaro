@@ -168,6 +168,17 @@
     await load();
   }
 
+  /** Whether a check has no result yet: it may come at any time. */
+  const awaited = $derived(detail?.rules?.checks.some((check) => check.state === "missing") ?? false);
+  $effect(() => {
+    if (!awaited) return;
+    const timer = setInterval(() => {
+      void load();
+      if (head) void loadRun(head);
+    }, 5000);
+    return () => clearInterval(timer);
+  });
+
   $effect(() => {
     if (tab === "files" && detail && diff === null) loadDiff();
   });
@@ -237,7 +248,7 @@
       <p class="panel row">
         Jobs of the head:
         {#each latest.jobs as job (job.title)}<span class={`badge job-${job.state}`}>{job.title}: {job.state}</span>{/each}
-        {#if latest.error}<span class="badge job-failed">.plektaro/ci.toml</span>{/if}
+        {#if latest.error}<span class="deleted">No jobs: {latest.error}</span>{/if}
         <span class="grow"></span>
         <a href={href([owner, name, "runs", String(latest.number)])}>Run {latest.number}</a>
       </p>
@@ -258,13 +269,25 @@
           {approvals} {approvals === 1 ? "approval" : "approvals"}{changes > 0 ? `, ${changes} asking for changes` : ""} of
           the head {head ? short(head) : ""}. A work's rules count only signed ones.
         </p>
+        {#if detail.rules && detail.rules.checks.length > 0}
+          <p class="row">
+            The rules ask for:
+            {#each detail.rules.checks as check (check.name)}<span
+                class={`badge job-${check.state === "missing" ? "waiting" : check.state}`}
+                >{check.name}: {check.state === "missing" ? "no result" : check.state}</span
+              >{/each}
+          </p>
+        {/if}
+        {#if writer && detail.rules?.refused}
+          <p class="deleted">The rules refuse a merge now: {detail.rules.refused}.</p>
+        {/if}
         {#if writer && detail.compare && detail.compare.total > 0 && detail.compare.mergeable?.clean}
           <div class="row">
             <select bind:value={method} aria-label="How to merge">
               <option value="merge">Merge commit</option>
               <option value="squash">Squash into one commit</option>
             </select>
-            <button onclick={merge} disabled={busy}>{busy ? "Merging…" : "Merge"}</button>
+            <button onclick={merge} disabled={busy || !!detail.rules?.refused}>{busy ? "Merging…" : "Merge"}</button>
           </div>
         {/if}
       </section>

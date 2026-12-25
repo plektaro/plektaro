@@ -55,6 +55,10 @@ pub struct Protect {
     /// What a merge of a proposal into it needs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviews: Option<Reviews>,
+    /// The checks – jobs of a CI, by name – that must have ended well on the commit that is brought: a merged
+    /// proposal's head, or where the ref is moved to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<String>,
     /// Its history's shape. OPEN: checked by a verifier with the Git objects – not yet.
     #[serde(default)]
     pub history: History,

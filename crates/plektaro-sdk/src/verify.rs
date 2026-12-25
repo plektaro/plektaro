@@ -140,6 +140,9 @@ pub struct RefMove {
     pub to: Option<String>,
     /// Who moved it.
     pub by: String,
+    /// Where the proposal it says it merges stood then, `git:…`. That it brings this and nothing else takes the Git
+    /// objects to tell.
+    pub merges: Option<String>,
     /// `Ok` if the rules allowed it, or why not.
     pub allowed: Result<(), String>,
 }
@@ -215,6 +218,8 @@ pub struct Verifier {
     moves: Vec<RefMove>,
     requests: BTreeMap<EventHash, Request>,
     approvals: BTreeMap<EventHash, Approval>,
+    /// How each check of a commit ended last, by commit and name.
+    checks: BTreeMap<(String, String), events::Outcome>,
     /// Every event that counts.
     counted: BTreeSet<EventHash>,
     /// Every event in the log.
@@ -271,6 +276,7 @@ impl Verifier {
             moves: Vec::new(),
             requests: BTreeMap::new(),
             approvals: BTreeMap::new(),
+            checks: BTreeMap::new(),
             counted: BTreeSet::new(),
             present: log.records().map(|(id, _)| *id).collect(),
             problems: Vec::new(),
@@ -489,7 +495,7 @@ impl Verifier {
                     Some(Err(_)) => return self.problem(Some(id), "proposal: not an event id"),
                     None => None,
                 };
-                let allowed = self.allowed_move(&rules, &reference, to.as_deref(), &actor, proposal.as_ref());
+                let allowed = self.allowed_move(&rules, &reference, to.as_deref(), &actor, proposal.as_ref(), None);
                 if let Some(other) = self
                     .moves
                     .iter()
@@ -501,7 +507,8 @@ impl Verifier {
                 if let Err(why) = &allowed {
                     self.problem(Some(id), format!("{reference}: {why}"));
                 }
-                self.moves.push(RefMove { event: id, reference, from, to, by: actor, allowed });
+                let merges = proposal.and_then(|p| self.proposals.get(&p)).map(|p| p.head.clone());
+                self.moves.push(RefMove { event: id, reference, from, to, by: actor, merges, allowed });
             }
             Payload::Proposal { into, head, .. } => {
                 if !valid_git_id(&head) {
@@ -580,6 +587,15 @@ impl Verifier {
                     None => return self.problem(Some(id), "reports no deployment the log knows"),
                 }
             }
+            Payload::Check { commit, name, result, .. } => {
+                if signer != WORK {
+                    return self.problem(Some(id), "a check is reported by a device of the work only");
+                }
+                if !valid_git_id(&commit) {
+                    return self.problem(Some(id), "commit is not a Git object id in SHA-256");
+                }
+                self.checks.insert((commit, name), result);
+            }
             Payload::Head { .. } => match Checkpoint::from_event(record.event()) {
                 Ok(checkpoint) => self.heads.push(SignedHead { event: id, by: signer.clone(), wall_ms, checkpoint }),
                 Err(error) => return self.problem(Some(id), format!("a malformed kernoid_head: {error}")),
@@ -588,7 +604,8 @@ impl Verifier {
         self.counted.insert(id);
     }
 
-    /// Whether the rules allow `actor` to move `reference` to `to` – directly, or by merging `proposal`.
+    /// Whether the rules allow `actor` to move `reference` to `to` – directly, or by merging `proposal`, which stands
+    /// at `head` if given, otherwise where the log says.
     fn allowed_move(
         &self,
         rules: &RuleSet,
@@ -596,6 +613,7 @@ impl Verifier {
         to: Option<&str>,
         actor: &str,
         proposal: Option<&EventHash>,
+        head: Option<&str>,
     ) -> Result<(), String> {
         if actor != WORK && self.persons.get(actor).is_none_or(|p| p.left) {
             return Err(format!("{actor} is no person of the work"));
@@ -609,13 +627,20 @@ impl Verifier {
                 false => Err("may not be deleted".into()),
             };
         };
-        let mut why = Vec::new();
+        // Whoever moves it: what is brought has passed the checks.
+        let brought = match proposal {
+            Some(id) => head.or_else(|| self.proposals.get(id).map(|p| p.head.as_str())).unwrap_or(to),
+            None => to,
+        };
+        let mut why = self.lacking_checks(&protect.checks, brought);
+        let passed = why.is_empty();
         if let Some(push) = &protect.push {
             if rules.in_group(&push.group, actor) {
                 let mut persons: BTreeSet<&str> = self.approving(None, to, &push.group, rules).collect();
                 persons.insert(actor);
                 match persons.len() as u32 >= push.threshold {
-                    true => return Ok(()),
+                    true if passed => return Ok(()),
+                    true => return Err(why.join("; ")),
                     false => why.push(format!("{} of {} persons of {}", persons.len(), push.threshold, push.group)),
                 }
             } else {
@@ -634,7 +659,7 @@ impl Verifier {
                     why.push("no rule allows merges".into());
                     return Err(why.join("; "));
                 };
-                let standing = self.standing(id, &proposal.head);
+                let standing = self.standing(id, head.unwrap_or(&proposal.head));
                 let blocked = standing
                     .iter()
                     .any(|(handle, verdict)| *verdict == Verdict::Changes && rules.in_group(&reviews.group, handle));
@@ -647,7 +672,8 @@ impl Verifier {
                     })
                     .count() as u32;
                 match (blocked, approvals >= reviews.threshold) {
-                    (false, true) => return Ok(()),
+                    (false, true) if passed => return Ok(()),
+                    (false, true) => {}
                     (true, _) => why.push(format!("a person of {} asks for changes", reviews.group)),
                     (false, false) => why.push(format!("{approvals} of {} reviews", reviews.threshold)),
                 }
@@ -656,6 +682,39 @@ impl Verifier {
             (None, _) => {}
         }
         Err(why.join("; "))
+    }
+
+    /// Why the checks `names` do not hold on `commit`, each that does not.
+    fn lacking_checks(&self, names: &[String], commit: &str) -> Vec<String> {
+        let ended = |name: &String| self.checks.get(&(commit.to_owned(), name.clone()));
+        let why = |name: &String| match ended(name) {
+            Some(events::Outcome::Done) => None,
+            Some(events::Outcome::Failed) => Some(format!("the check {name} failed on {commit}")),
+            None => Some(format!("the check {name} has no result on {commit}")),
+        };
+        names.iter().filter_map(why).collect()
+    }
+
+    /// The checks `reference` asks for, and how each ended last on `commit`, if it did.
+    pub fn checks(&self, reference: &str, commit: &str) -> Vec<(String, Option<events::Outcome>)> {
+        let protect = self.rules().and_then(|(_, rules)| rules.protection(reference));
+        let ended = |name: &String| self.checks.get(&(commit.to_owned(), name.clone())).copied();
+        protect.into_iter().flat_map(|p| &p.checks).map(|name| (name.clone(), ended(name))).collect()
+    }
+
+    /// Whether the rules in force would let `actor` merge the commit `head` into `reference` now – as `proposal`, or
+    /// directly. Why not, if not. As far as the log tells: the shape of the history is not checked.
+    pub fn may_merge(
+        &self,
+        reference: &str,
+        head: &str,
+        actor: &str,
+        proposal: Option<&EventHash>,
+    ) -> Result<(), String> {
+        let Some((_, rules)) = self.rules() else { return Ok(()) };
+        // Without a proposal, the merge's commit counts, which there is not yet: nothing was said of it.
+        let to = if proposal.is_some() { head } else { "the merge's own commit (sign a proposal: its head counts)" };
+        self.allowed_move(rules, reference, Some(to), actor, proposal, Some(head))
     }
 
     /// The persons of `group` with a standing approving review of exactly `head` – of `proposal`, or of any.
@@ -747,6 +806,7 @@ impl Verifier {
             "whether moves of protected refs are fast-forwards (force)",
             "whether new commits of a linear history have one parent (history)",
             "which files a proposal changes (paths)",
+            "whether a merge brings its proposal and nothing else",
         ]
     }
 
@@ -925,7 +985,7 @@ fn may_approve(rules: &RuleSet, rule: &Approvals, requester: &str, handle: &str)
 const CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 
 /// The kinds of RFC 0001; others are of a later version and skipped.
-const KINDS: [&str; 19] = [
+const KINDS: [&str; 20] = [
     "person",
     "key_added",
     "key_revoked",
@@ -944,6 +1004,7 @@ const KINDS: [&str; 19] = [
     "approval",
     "approval_withdrawn",
     "deployed",
+    "check",
     "kernoid_head",
 ];
 

@@ -13,7 +13,7 @@
 //! Who may do what is the caller's to check.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
@@ -1171,6 +1171,19 @@ impl Jobs {
         for job in ended {
             said(self.report(&job).await);
         }
+        // In the order they ended: of two results of a check, the later one counts. What could not be signed for a day,
+        // as its repository is gone, is not tried any more.
+        let ended: Vec<JobRow> = with_pool!(&self.database, pool => {
+            sqlx::query_as(select_jobs!(
+                "WHERE checked = $1 AND state IN ('done', 'failed', 'cancelled', 'skipped') AND finished > $2
+                 ORDER BY finished LIMIT 100"
+            ))
+            .bind(false).bind(now() - 24 * 3600 * 1000).fetch_all(pool).await.map_err(failed)?
+        });
+        let mut asked: HashMap<Repo, BTreeSet<String>> = HashMap::new();
+        for job in ended {
+            said(self.report_check(&job, &mut asked).await);
+        }
         Ok(())
     }
 
@@ -1183,7 +1196,7 @@ impl Jobs {
     ) -> Result<String, AppError> {
         let path = self.git.repositories.find(repo)?;
         let Some(key) = self.git.repositories.server_key().map(Path::to_owned) else {
-            return Err(AppError::Record("this server has no key, so it cannot ask for deployments".into()));
+            return Err(AppError::Record("this server has no key, so it signs nothing".into()));
         };
         blocking(move || sign_taken(&path, &mut load_device(&key)?, &payload, "Record a job", |v, _| check(v))).await
     }
@@ -1273,6 +1286,51 @@ impl Jobs {
         match self.sign(&job.repo()?, payload, |_| Ok(())).await {
             Ok(_) => Ok(()),
             // The work no longer takes it from this server.
+            Err(error @ (AppError::Record(_) | AppError::NoWork)) => {
+                eprintln!("plektaro: how job {} ended is not in the log: {error}", job.id);
+                Ok(())
+            }
+            Err(error) => {
+                change!(&self.database, sql, &job.id, false)?;
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Jobs {
+    /// Signs into the work's log how a job ended, if a rule asks for it as a check; one that never ran, or was stopped,
+    /// failed. `asked`: the checks the rules of a repository ask for, as far as they were read.
+    async fn report_check(&self, job: &JobRow, asked: &mut HashMap<Repo, BTreeSet<String>>) -> Result<(), AppError> {
+        let repo = job.repo()?;
+        if !asked.contains_key(&repo) {
+            let work = self.git.work(&repo).await?;
+            let rules = work.verifier().rules().map(|(_, rules)| rules);
+            let names = rules.into_iter().flat_map(|r| &r.protect).flat_map(|p| &p.checks).cloned().collect();
+            asked.insert(repo.clone(), names);
+        }
+        let sql = "UPDATE plektaro_jobs SET checked = $2 WHERE id = $1 AND checked <> $2";
+        if change!(&self.database, sql, &job.id, true)? == 0 || !asked[&repo].contains(&job.title) {
+            return Ok(());
+        }
+        let signed = async {
+            let run = self.run(&repo, job.run).await?;
+            let result = match job.state()? {
+                JobState::Done => DeployOutcome::Done,
+                _ => DeployOutcome::Failed,
+            };
+            let url = format!("{}/{}/{}/runs/{}", self.url(), repo.owner, repo.name, run.number);
+            let payload = Payload::Check {
+                commit: format!("git:{}", run.commit),
+                name: job.title.clone(),
+                result,
+                run: Some(CiRun { id: format!("{} {}", run.number, job.title), url }),
+            };
+            self.sign(&repo, payload, |_| Ok(())).await
+        };
+        match signed.await {
+            Ok(_) => Ok(()),
+            // The work does not take it from this server.
             Err(error @ (AppError::Record(_) | AppError::NoWork)) => {
                 eprintln!("plektaro: how job {} ended is not in the log: {error}", job.id);
                 Ok(())

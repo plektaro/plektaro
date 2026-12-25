@@ -388,3 +388,83 @@ fn an_approval_from_the_future_does_not_outlive_valid_for() {
     assert_eq!(answer.outcome, Outcome::Invalid);
     assert!(answer.reasons.iter().any(|r| r.contains("in the future")), "{:?}", answer.reasons);
 }
+
+/// A work whose main asks for the check `test`, moved directly by maintainers or by merges one of them approved.
+fn with_checks() -> World {
+    let mut world = World::new();
+    let mut set = rules();
+    set.protect[0].checks = vec!["test".into()];
+    let replaces = Verifier::new(&world.log).rules().unwrap().0.to_string();
+    let proposed = world.by("ada", Payload::Rules { version: 2, replaces, set });
+    for who in ["ada", "lin"] {
+        world.by(who, Payload::RulesApproval { rules: proposed.to_string() });
+    }
+    world
+}
+
+fn check(name: &str, commit: &str, result: Reported) -> Payload {
+    Payload::Check { commit: commit.into(), name: name.into(), result, run: None }
+}
+
+#[test]
+fn a_merge_needs_the_checks_of_its_head() {
+    const MAIN: &str = "refs/heads/main";
+    let mut world = with_checks();
+    let from = "refs/heads/feature".into();
+    let proposal = world.by("sam", Payload::Proposal { title: "A".into(), from, into: MAIN.into(), head: C.into() });
+    let verdict = Verdict::Approve;
+    world.by("lin", Payload::Review { proposal: Some(proposal.to_string()), head: C.into(), verdict, text: None });
+    // The reviews are there; the check decides, for whoever merges – maintainers, who may push, too.
+    let refused = |world: &World, why: &str| {
+        for who in ["sam", "ada"] {
+            let said = Verifier::new(&world.log).may_merge(MAIN, C, who, Some(&proposal)).unwrap_err();
+            assert!(said.contains(why), "{who}: {said}");
+        }
+    };
+    refused(&world, "the check test has no result");
+    world.by("runner", check("other", C, Reported::Done));
+    world.by("runner", check("test", D, Reported::Done));
+    refused(&world, "the check test has no result");
+    world.by("runner", check("test", C, Reported::Failed));
+    refused(&world, "the check test failed");
+    // The last result counts.
+    world.by("runner", check("test", C, Reported::Done));
+    let verifier = Verifier::new(&world.log);
+    assert_eq!(verifier.may_merge(MAIN, C, "sam", Some(&proposal)), Ok(()));
+    assert_eq!(verifier.checks(MAIN, C), [("test".to_owned(), Some(Reported::Done))]);
+    // Of another head nothing is known: neither the check nor a review.
+    let said = verifier.may_merge(MAIN, &C.replace('9', "8"), "sam", Some(&proposal)).unwrap_err();
+    assert!(said.contains("the check test has no result") && said.contains("0 of 1 reviews"), "{said}");
+
+    // A merge is judged by what was known when it was signed.
+    let to = Some("git:9f3c000000000000000000000000000000000000000000000000000000000003".to_owned());
+    let merge = Payload::RefUpdate {
+        reference: MAIN.into(),
+        from: None,
+        to: to.clone(),
+        by: Some("sam".into()),
+        proposal: Some(proposal.to_string()),
+    };
+    world.by("runner", merge);
+    world.by("runner", check("test", C, Reported::Failed));
+    let verifier = Verifier::new(&world.log);
+    assert_eq!(verifier.log().outcome, Outcome::Valid, "{:?}", verifier.log().reasons);
+    assert_eq!(verifier.reference(MAIN, to.as_deref()).outcome, Outcome::Valid);
+}
+
+#[test]
+fn a_direct_move_needs_the_checks_of_its_commit() {
+    let mut world = with_checks();
+    let push = |world: &mut World| {
+        let reference = "refs/heads/main".to_owned();
+        let moved = Payload::RefUpdate { reference, from: None, to: Some(C.into()), by: None, proposal: None };
+        world.by("ada", moved);
+        Verifier::new(&world.log).moves().last().unwrap().allowed.clone()
+    };
+    assert!(push(&mut world).unwrap_err().contains("the check test has no result"));
+    // A person's word is no result of a check.
+    world.by("ada", check("test", C, Reported::Done));
+    assert!(push(&mut world).unwrap_err().contains("the check test has no result"));
+    world.by("runner", check("test", C, Reported::Done));
+    assert_eq!(push(&mut world), Ok(()));
+}

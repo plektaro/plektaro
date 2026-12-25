@@ -4747,6 +4747,33 @@
           "type_changed"
         ]
       },
+      "CheckStateView": {
+        "type": "string",
+        "description": "How a check stands.",
+        "enum": [
+          "done",
+          "failed",
+          "missing"
+        ]
+      },
+      "CheckView": {
+        "type": "object",
+        "description": "A check – a job, by its name – that the rules ask for before a merge.",
+        "required": [
+          "name",
+          "state"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "state": {
+            "$ref": "#/components/schemas/CheckStateView",
+            "description": "How it ended last on the head, as signed into the work's log."
+          }
+        }
+      },
       "CollaboratorView": {
         "type": "object",
         "description": "Someone given a permission on a repository.",
@@ -6309,6 +6336,40 @@
               "$ref": "#/components/schemas/ReviewView"
             },
             "description": "Its reviews, oldest first."
+          },
+          "rules": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PullRulesView",
+                "description": "What the work's rules say to merging it; none if it is not open, or the repository has no work."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PullRulesView": {
+        "type": "object",
+        "description": "What the rules of the work say to merging a pull request, as it stands.",
+        "required": [
+          "checks"
+        ],
+        "properties": {
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckView"
+            },
+            "description": "The checks they ask for."
+          },
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why they would refuse a merge by the caller; none if they would not, or no one is logged in."
           }
         }
       },

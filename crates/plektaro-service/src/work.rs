@@ -506,6 +506,9 @@ pub fn pre_receive(repo: &Path, changes: &[RefChange], server: Option<&mut Serve
             false => Err(refused),
         };
     };
+    // Where the proposal stands that a merge on the server brings.
+    let merged = server.as_ref().and_then(|s| s.proposal.as_ref()?.parse().ok());
+    let merged = merged.and_then(|id| work.verifier.proposal(&id)).map(|p| p.head.clone());
     let (by_server, why_not) = match server {
         Some(server) => {
             let (_, attested, refused) = server_moves(&work, server, changes);
@@ -514,7 +517,7 @@ pub fn pre_receive(repo: &Path, changes: &[RefChange], server: Option<&mut Serve
         None => Default::default(),
     };
     for change in changes.iter().filter(|c| c.reference != LOG_REF) {
-        let server = by_server.contains(&change.reference);
+        let server = by_server.contains(&change.reference).then_some(merged.as_deref());
         if let Err(why) = check_move(repo, &work, rules, change, server, why_not.get(&change.reference)) {
             refused.push(format!("{}: {why}", change.reference));
         }
@@ -530,19 +533,36 @@ fn check_move(
     work: &LocalWork,
     rules: &RuleSet,
     change: &RefChange,
-    by_server: bool,
+    // Allowed as a move the server signs – as a merge of this head, if it is one.
+    by_server: Option<Option<&str>>,
     server_why: Option<&String>,
 ) -> Result<(), String> {
     let Some(protect) = rules.protection(&change.reference) else { return Ok(()) };
     let (from, to) = (RefChange::value(&change.old), RefChange::value(&change.new));
     let mut reasons = Vec::new();
-    let allowed = work.verifier.moves().iter().any(|m| {
-        let same = m.reference == change.reference && m.from == from && m.to == to;
-        if same && let Err(why) = &m.allowed {
-            reasons.push(why.clone());
+    let mut allowed = false;
+    // A merge is allowed for what its proposal is: it brings that and nothing else.
+    let merge = |merges: Option<&str>| match merges.map(|head| brings_only(repo, change, head)) {
+        None | Some(Ok(true)) => Ok(()),
+        Some(Ok(false)) => {
+            Err("it is not the merge of its proposal and nothing else (after conflicts, merge the base \
+                                into the branch first)"
+                .to_owned())
         }
-        same && m.allowed.is_ok()
-    }) || by_server;
+        Some(Err(error)) => Err(error.to_string()),
+    };
+    for m in work.verifier.moves().iter().filter(|m| m.reference == change.reference && m.from == from && m.to == to) {
+        match m.allowed.clone().and_then(|()| merge(m.merges.as_deref())) {
+            Ok(()) => allowed = true,
+            Err(why) => reasons.push(why),
+        }
+    }
+    if !allowed && let Some(merges) = by_server {
+        match merge(merges) {
+            Ok(()) => allowed = true,
+            Err(why) => reasons.push(why),
+        }
+    }
     if !allowed {
         return Err(match reasons.is_empty() {
             true => format!(
@@ -564,6 +584,41 @@ fn check_move(
         }
     }
     Ok(())
+}
+
+/// Whether a move brings the commit `head` (`git:…`) into the ref and nothing else: its files are those of a merge
+/// without conflicts, and at most one commit is new beside those of `head` – the merge, or all of them squashed.
+fn brings_only(repo: &Path, change: &RefChange, head: &str) -> Result<bool, GitError> {
+    let head = head.strip_prefix("git:").unwrap_or(head);
+    if change.new == head {
+        return Ok(true);
+    }
+    if RefChange::value(&change.old).is_none() || RefChange::value(&change.new).is_none() {
+        return Ok(false);
+    }
+    let git = |args: &[&str]| {
+        std::process::Command::new("git").arg("-C").arg(repo).args(args).env("GIT_CONFIG_NOSYSTEM", "1").output()
+    };
+    let read = |args: &[&str]| -> Result<String, GitError> {
+        let output = git(args)?;
+        match output.status.success() {
+            true => Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned()),
+            false => Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned())),
+        }
+    };
+    let new = read(&["rev-list", "--count", &change.new, &format!("^{}", change.old), &format!("^{head}"), "--"])?;
+    if new != "1" {
+        return Ok(false);
+    }
+    let merged = git(&["merge-tree", "--write-tree", "--no-messages", &change.old, head])?;
+    match merged.status.code() {
+        Some(0) => {
+            let tree = read(&["rev-parse", "--verify", &format!("{}^{{tree}}", change.new)])?;
+            Ok(String::from_utf8_lossy(&merged.stdout).trim() == tree)
+        }
+        Some(1) => Ok(false),
+        _ => Err(GitError::Git(String::from_utf8_lossy(&merged.stderr).trim().to_owned())),
+    }
 }
 
 fn has_merges(repo: &Path, old: &str, new: &str) -> Result<bool, GitError> {
@@ -647,4 +702,67 @@ pub fn load_device(file: &Path) -> Result<Device, AppError> {
         .and_then(|b| b.try_into().ok())
         .ok_or_else(|| AppError::Work(format!("{} holds no key", file.display())))?;
     Ok(Device::from_seed(seed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_merge_brings_its_proposal_and_nothing_else() {
+        let repo = std::env::temp_dir().join(format!("plektaro-brings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.org"])
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        // A commit that writes `file`, on top of what is checked out.
+        let commit = |file: &str, text: &str| {
+            std::fs::write(repo.join(file), text).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-q", "-m", file]);
+            git(&["rev-parse", "HEAD"])
+        };
+        git(&["init", "-q", "--object-format=sha256"]);
+        let first = commit("a", "1");
+        commit("b", "1");
+        let head = commit("b", "2");
+        git(&["checkout", "-q", &first]);
+        let base = commit("c", "1");
+        let brings = |old: &str, new: &str| {
+            let change = RefChange { old: old.into(), new: new.into(), reference: "refs/heads/main".into() };
+            brings_only(&repo, &change, &format!("git:{head}")).unwrap()
+        };
+        let tree = git(&["merge-tree", "--write-tree", &base, &head]);
+        let merge = git(&["commit-tree", &tree, "-p", &base, "-p", &head, "-m", "Merge"]);
+        let squash = git(&["commit-tree", &tree, "-p", &base, "-m", "Squash"]);
+        assert!(brings(&base, &merge) && brings(&base, &squash) && brings(&first, &head));
+
+        // Other files, or none of them; something on top; a commit beside those of the head.
+        git(&["checkout", "-q", &merge]);
+        let more = commit("d", "1");
+        let changed = git(&["commit-tree", &format!("{more}^{{tree}}"), "-p", &base, "-p", &head, "-m", "Merge"]);
+        let nothing = git(&["commit-tree", &format!("{base}^{{tree}}"), "-p", &base, "-p", &head, "-m", "Merge"]);
+        let beside = git(&["commit-tree", &tree, "-p", &squash, "-p", &head, "-m", "Merge"]);
+        for wrong in [&more, &changed, &nothing, &beside] {
+            assert!(!brings(&base, wrong));
+        }
+        // The proposal is merged already: another commit is not its merge.
+        assert!(!brings(&merge, &more));
+        // Conflicts are resolved on the branch.
+        git(&["checkout", "-q", &first]);
+        let other = commit("b", "3");
+        let resolved = git(&["commit-tree", &tree, "-p", &other, "-p", &head, "-m", "Merge"]);
+        assert!(!brings(&other, &resolved));
+        let _ = std::fs::remove_dir_all(&repo);
+    }
 }
