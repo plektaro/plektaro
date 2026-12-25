@@ -25,6 +25,7 @@ use plektaro_service::{
 use tokio_util::sync::CancellationToken;
 
 mod forge;
+mod runner;
 
 /// Where every work comes together: branches, merges and signed approvals for any kind of work.
 #[derive(Debug, Parser)]
@@ -295,6 +296,16 @@ enum Command {
         /// Jobs at the same time.
         #[arg(long, default_value_t = 1)]
         concurrency: usize,
+        /// A variable for the jobs that run on this machine itself: NAME=VALUE, or NAME for the value it has here, which
+        /// keeps it out of the process list (repeat). A job's own of that name wins. Every job can read them.
+        #[arg(long = "env", value_name = "NAME[=VALUE]")]
+        env: Vec<String>,
+        /// Where the caches of jobs are kept; `cache` in the working directory by default. Runners may share it.
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+        /// The most all caches may take, in GiB: beyond that, those longest not used go. 0 keeps none.
+        #[arg(long, default_value_t = 20)]
+        cache_size: u64,
     },
     /// The server's key: what a work adds as a key of its own, so that the server signs a ref_update for every push
     /// (`plektaro sign '{"kind":"key_added","handle":"work","device":"<server>","public":"<public>"}'`).
@@ -773,6 +784,9 @@ fn main() -> anyhow::Result<()> {
             containers_only,
             work_dir,
             concurrency,
+            env,
+            cache_dir,
+            cache_size,
         } => {
             let token = match token_file {
                 Some(file) => std::fs::read_to_string(&file).with_context(|| file.display().to_string())?,
@@ -786,15 +800,13 @@ fn main() -> anyhow::Result<()> {
             let mut kinds: Vec<String> = Vec::new();
             kinds.extend((!containers_only).then(|| "process".into()));
             kinds.extend(container_tool.as_ref().map(|_| "container".into()));
-            let config = Config {
-                name,
-                capabilities,
-                kinds,
-                work_dir: work_dir.unwrap_or_else(kernoid_runner::exec::default_work_dir),
-                container_tool,
-                concurrency,
-                max_log: 16 << 20,
-            };
+            let work_dir = work_dir.unwrap_or_else(kernoid_runner::exec::default_work_dir);
+            let cache_dir = cache_dir.unwrap_or_else(|| work_dir.join("cache"));
+            let caches = (cache_size > 0)
+                .then(|| runner::Caches::open(cache_dir, &server, cache_size.saturating_mul(1 << 30)))
+                .transpose()?;
+            let machine = runner::Machine { variables: runner::variables(&env)?, caches };
+            let config = Config { name, capabilities, kinds, work_dir, container_tool, concurrency, max_log: 16 << 20 };
             let stop = CancellationToken::new();
             tokio::runtime::Runtime::new()?.block_on(async {
                 let stopping = stop.clone();
@@ -803,7 +815,7 @@ fn main() -> anyhow::Result<()> {
                     stopping.cancel();
                 });
                 println!("plektaro runner for {server} – Ctrl-C ends");
-                kernoid_runner::run(client, config, stop).await.map_err(|error| anyhow::anyhow!("{error}"))
+                runner::run(client, config, machine, stop).await
             })?;
         }
         Command::ServerKey { data } => {

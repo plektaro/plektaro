@@ -46,6 +46,10 @@ pub struct JobSpec {
     /// Variables.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// The cache it uses: a folder, `$PLEKTARO_CACHE`, that its runner may keep for the next job of this repository that
+    /// names the same.
+    #[serde(default)]
+    pub cache: Option<String>,
     /// The container image it runs in, which needs `sh` and `git`; without one, it runs on the runner itself.
     #[serde(default)]
     pub image: Option<String>,
@@ -111,6 +115,9 @@ fn check(title: &str, spec: &JobSpec, all: &BTreeMap<String, JobSpec>) -> Result
     }
     if spec.environment.is_none() && !spec.secrets.is_empty() {
         return wrong("secrets belong to an environment: name the one it deploys to".into());
+    }
+    if let Some(cache) = spec.cache.as_ref().filter(|cache| !plain(cache)) {
+        return wrong(format!("a cache is named with 1–64 letters, digits, '-' and '_', not {cache:?}"));
     }
     if spec.timeout_minutes.is_some_and(|m| m == 0 || m > MINUTES.1) {
         return wrong(format!("timeout_minutes is 1 to {}", MINUTES.1));
@@ -197,6 +204,7 @@ mod tests {
             ("[job.a]\nrun = 'x'\nenv = { GIT_DIR = 'y' }", "may not name a variable"),
             ("[job.a]\nrun = 'x'\nenv = { ld_preload = 'y' }", "may not name a variable"),
             ("[job.a]\nrun = 'x'\nimage = '--privileged'", "is no image"),
+            ("[job.a]\nrun = 'x'\ncache = '../b'", "a cache is named"),
             ("[job.a]\nrun = 'x'\ntimeout_minutes = 100000", "timeout_minutes"),
             ("[job.a]\nrun = 'x'\nneeds = ['b']\n[job.b]\nrun = 'x'\nrefs = ['refs/tags/*']", "does not run for"),
         ] {

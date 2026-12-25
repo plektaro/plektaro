@@ -33,7 +33,7 @@ run = "./deploy.sh"
 ```
 
 Further members: `needs` (jobs that must be done first), `env` (variables), `image` with `memory` and `cpus` (a
-container), `requires` (what the runner must offer), `timeout_minutes` (60 by default, a day at most). Unknown
+container), `cache` (section 6), `requires` (what the runner must offer), `timeout_minutes` (60 by default, a day at most). Unknown
 members are errors. A file that is wrong starts a run that says why. `secrets` without `environment` is an error.
 
 A job runs `run` with `sh -e` in a fresh checkout of the commit. It finds `PLEKTARO_REPOSITORY`,
@@ -92,10 +92,31 @@ and gives no result: the push says so, and the merge is refused.
 
 Jobs of people who may not push do not exist, as there are no pull requests from other copies yet.
 
-## 6. Open
+## 6. What the runner adds
+
+**Variables.** Its operator may name variables for the jobs that run on the machine itself: where its tools are, a database
+for tests. The job's own win over them, and the server's over both. They are no secrets: every job reads them, and logs
+are not searched for them.
+
+**Caches.** A job with `cache = "<name>"` finds a folder, `PLEKTARO_CACHE`, that the runner may keep for the next one.
+
+- It may be empty at any time, so a job must do without. If the runner keeps none, it is an empty folder inside the
+  checkout's `.git`. The server only says the name (`PLEKTARO_CACHE_NAME`), so any runner of the protocol will do.
+- A cache is one runner's, and of one server, repository, environment (or none) and name. It never leaves the machine.
+- Two jobs never have the same folder at the same time: the second gets another one.
+- It is kept however the job ended. A new name starts from nothing.
+- The runner limits what all of them take, and removes those longest not used.
+
+A cache carries what one job wrote into the next, across branches: whoever may push can put into it what a later job, of
+`main` say, builds with. Without a container that is so anyway (section 5). A job with an environment does not share its
+cache with those that have none; what keeps the two apart for good is a runner for approved deployments only. Such a job
+should not write secrets into its cache.
+
+## 7. Open
 
 - Jobs of untrusted code: isolation (KPR 0018 has it open as well).
-- Results (files) of jobs; caches; schedules; starting jobs by hand; a matrix.
+- Caches in containers, and shared between machines.
+- Results (files) of jobs; schedules; starting jobs by hand; a matrix.
 - An annotated tag as the commit of a deployment: the log records the tag's own id, so only lightweight tags match.
 - How long runs and logs are kept.
 - Service accounts for runners (KPR 0018, 4.1) instead of tokens.

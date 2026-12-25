@@ -30,6 +30,7 @@ run = "./deploy.sh"
 | `secrets` | secrets of that environment, as variables of the same names |
 | `env` | variables: `{ NAME = "value" }` |
 | `image`, `memory`, `cpus` | a container image with `sh` and `git`, and its limits |
+| `cache` | the name of a [cache](#caches), kept for the next job |
 | `requires` | what the runner must offer, such as `["linux-aarch64"]` |
 | `timeout_minutes` | 60 if missing, 1440 at most |
 
@@ -52,6 +53,41 @@ what `--capability` adds. With `--container-tool podman` (or `docker`) it also r
 runs as. Give it a user of its own. For deployments, use a second runner on another machine with a token for *approved
 deployments only*: it never runs what no one approved.
 
+### Its variables
+
+A job starts with almost no environment: `PATH` as the runner has it, and `HOME`, which is the job's own folder. What else
+the machine's tools need, name with `--env`, once for each variable:
+
+```sh
+plektaro runner --server https://code.example.org --env RUSTUP_HOME=/opt/rustup --env TEST_DATABASE_URL
+```
+
+Without a value it is the one the runner itself has; use that for anything other users of the machine must not see in the
+process list. A job's own `env` wins. These are not secrets: every job can read and print them. Jobs with an `image` do
+not get them.
+
+### Caches
+
+```toml
+[job.test]
+cache = "cargo"
+run = """
+export CARGO_HOME="$PLEKTARO_CACHE/home" CARGO_TARGET_DIR="$PLEKTARO_CACHE/target"
+cargo test --locked
+"""
+```
+
+`$PLEKTARO_CACHE` is a folder on the runner's machine that the next job of this repository with the same `cache` finds as
+this one left it – also if it failed, and whatever branch it is of. It may be empty at any time. To start afresh, change
+the name. Jobs at the same time get folders of their own, and jobs with an `environment` never share one with others.
+
+The runner keeps caches in `cache` in its working directory (`--cache-dir`), which is by default a temporary one: give it
+a `--work-dir` that outlives a restart. All of them take 20 GiB at most (`--cache-size`; `0` keeps none): after a job,
+those longest not used are removed until the rest fits. While a job runs, its cache may grow beyond that.
+
+**What one branch's job puts into a cache, the next job of `main` uses.** Do not use one where that matters more than time,
+and do not write secrets into it.
+
 ## Secrets
 
 Set them in the repository's settings, for an environment that the rules name. The server keeps them sealed with
@@ -70,5 +106,5 @@ starts; `git push` prints `NO JOBS for <ref>` and why.
 ## Known limits
 
 - Stopping a job, or its time limit, ends what it started – unless that left the job's process group (`setsid`).
-- Containers are not tested yet.
-- **OPEN:** files as results, caches, schedules, how long logs are kept, untrusted code.
+- Containers are not tested yet. Their caches are always empty.
+- **OPEN:** files as results, caches that machines share, schedules, how long logs are kept, untrusted code.

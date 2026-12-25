@@ -959,12 +959,19 @@ impl Jobs {
         ] {
             env.insert(name.into(), value);
         }
+        // Without one from its runner the job has an empty one, where git does not see it.
+        let mut cache = "";
+        if let Some(name) = &spec.cache {
+            env.insert("PLEKTARO_CACHE_NAME".into(), name.clone());
+            cache =
+                "export PLEKTARO_CACHE=\"${PLEKTARO_CACHE:-$PWD/.git/plektaro-cache}\"; mkdir -p \"$PLEKTARO_CACHE\"\n";
+        }
         // An imported repository may be SHA-1: the commit's id tells.
         let checkout = "format=sha256; if [ ${#PLEKTARO_COMMIT} = 40 ]; then format=sha1; fi; \
                         git init -q --object-format=$format . && git remote add origin \"$PLEKTARO_REPOSITORY_URL\" \
                         && git fetch -q --depth 1 origin \"$PLEKTARO_COMMIT\" && git checkout -q --detach FETCH_HEAD";
         let mut payload = json!({
-            "command": ["sh", "-ec", format!("{checkout}\n{}", spec.run)],
+            "command": ["sh", "-ec", format!("{checkout}\n{cache}{}", spec.run)],
             "env": env,
             "timeout_seconds": spec.timeout_seconds(),
         });

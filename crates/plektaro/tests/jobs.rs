@@ -247,9 +247,14 @@ impl World {
     }
 
     fn runner(&self, token: &str) -> Running {
+        self.runner_with(token, &[])
+    }
+
+    fn runner_with(&self, token: &str, more: &[&str]) -> Running {
         let child = Command::new(PLEKTARO)
             .args(["runner", "--server", &format!("http://{}", self.address), "--work-dir"])
             .arg(self.path("runner"))
+            .args(more)
             .env("PLEKTARO_RUNNER_TOKEN", token)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -465,6 +470,49 @@ run = "true"
         assert!(started.elapsed() < Duration::from_secs(20), "what the job started goes on");
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+#[test]
+fn a_runner_keeps_caches_and_has_variables_of_its_own() {
+    let world = World::new("cache");
+    let token = world.runner_token(false);
+    // `cat` fails without the file, so a first run says "nothing yet".
+    let file = r#"
+[job.one]
+cache = "things"
+env = { MINE = "job" }
+run = """
+echo "machine $MACHINE, mine $MINE"
+cat "$PLEKTARO_CACHE/kept" || echo "nothing yet"
+echo "of run $PLEKTARO_RUN" > "$PLEKTARO_CACHE/kept"
+test -z "$(git status --porcelain)"
+"""
+[job.other]
+needs = ["one"]
+cache = "others"
+run = "ls -A \"$PLEKTARO_CACHE\" | grep . || echo empty"
+"#;
+    let more = ["--env", "MACHINE=here", "--env", "MINE=machine"];
+    let runner = world.runner_with(&token, &more);
+    world.push(file);
+    world.until(1, "other", "done");
+    let log = world.log(1, "one");
+    assert!(log.contains("machine here, mine job") && log.contains("nothing yet"), "{log}");
+    assert!(world.log(1, "other").contains("empty"));
+    // Another runner in the same folder finds what the first one's job left.
+    drop(runner);
+    let runner = world.runner_with(&token, &more);
+    world.push(file);
+    world.until(2, "other", "done");
+    let log = world.log(2, "one");
+    assert!(log.contains("of run 1") && !log.contains("nothing yet"), "{log}");
+    drop(runner);
+    // One that keeps none runs the job all the same.
+    let _runner = world.runner_with(&token, &["--cache-size", "0"]);
+    world.push(file);
+    world.until(3, "other", "done");
+    let log = world.log(3, "one");
+    assert!(log.contains("machine , mine job") && log.contains("nothing yet"), "{log}");
 }
 
 #[test]
