@@ -22,8 +22,8 @@
   let diff = $state<DiffView | null>(null);
   let error = $state("");
   let comment = $state("");
-  /** The latest run of the head's jobs. */
-  let latest = $state<components["schemas"]["JobRunView"] | null>(null);
+  /** The latest runs of the head's jobs: of its push, and of this pull request. */
+  let latest = $state<components["schemas"]["JobRunView"][]>([]);
   let verdict = $state<Verdict>("comment");
   let review = $state("");
   let method = $state<Method>("merge");
@@ -76,7 +76,8 @@
     const { data } = await api.GET("/api/v1/repos/{owner}/{name}/runs", {
       params: { path: { owner, name }, query: { commit } },
     });
-    latest = data?.[0] ?? null;
+    const of = [data?.find((run) => run.pull == null), data?.find((run) => run.pull === number)];
+    latest = of.filter((run) => run !== undefined);
   }
 
   $effect(() => {
@@ -266,15 +267,15 @@
       </div>
     {/each}
 
-    {#if latest}
+    {#each latest as run (run.number)}
       <p class="panel row">
-        Jobs of the head:
-        {#each latest.jobs as job (job.title)}<span class={`badge job-${job.state}`}>{job.title}: {job.state}</span>{/each}
-        {#if latest.error}<span class="deleted">No jobs: {latest.error}</span>{/if}
+        {run.pull == null ? "Jobs of the push:" : "Jobs of the pull request:"}
+        {#each run.jobs as job (job.title)}<span class={`badge job-${job.state}`}>{job.title}: {job.state}</span>{/each}
+        {#if run.error}<span class="deleted">No jobs: {run.error}</span>{/if}
         <span class="grow"></span>
-        <a href={href([owner, name, "runs", String(latest.number)])}>Run {latest.number}</a>
+        <a href={href([owner, name, "runs", String(run.number)])}>Run {run.number}</a>
       </p>
-    {/if}
+    {/each}
 
     {#if pull.state === "open"}
       <section class="panel">

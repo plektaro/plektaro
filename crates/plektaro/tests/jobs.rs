@@ -645,3 +645,113 @@ fn a_merge_waits_for_the_jobs_the_rules_ask_for() {
         assert!(said.contains("fetch first") && started.elapsed() < Duration::from_secs(20), "{said}");
     }
 }
+
+#[test]
+fn a_pull_request_has_jobs_of_its_own_and_later_ones_stop_those_before() {
+    let main = json!({"push": {"group": "maintainers"}, "checks": ["signed"]});
+    let world = World::with("pulls", main);
+    let ada = &world.people[0];
+    let work = world.path("work");
+    let commit = |file: &str, args: &[&str]| {
+        std::fs::create_dir_all(work.join(".plektaro")).unwrap();
+        std::fs::write(work.join(".plektaro/ci.toml"), file).unwrap();
+        ok(git(&work, &["add", "."]));
+        ok(git(&work, &[&["commit", "-q", "--allow-empty", "-m", "A change"], args].concat()));
+    };
+    let push = |refs: &[&str]| {
+        let pushed = git(&work, &[&["push", "origin"], refs].concat());
+        assert!(pushed.status.success(), "{}", text(&pushed));
+        text(&pushed)
+    };
+    // A job of the pull request looks at each commit it brings, as a sign-off check does; the other one takes its time.
+    let file = r#"
+[job.signed]
+on = ["pull"]
+run = """
+echo "pull $PLEKTARO_PULL into $PLEKTARO_BASE"
+git fetch -q --unshallow origin "$PLEKTARO_BASE"
+for commit in $(git rev-list FETCH_HEAD..HEAD); do
+  echo "looks at $commit"
+  git log -1 --format=%B "$commit" | grep -q '^Signed-off-by: '
+done
+"""
+[job.slow]
+run = "sleep 600 & wait"
+"#;
+    let run = |number: i64| world.expect(200, "GET", &world.repo(&format!("/runs/{number}")), None, Value::Null);
+    let runs = || {
+        let all = world.expect(200, "GET", &world.repo("/runs"), None, Value::Null);
+        all.as_array().unwrap().len()
+    };
+    let open = |base: &str, head: &str| {
+        let new = json!({"title": "A change", "base": base, "head": head});
+        world.expect(201, "POST", &world.repo("/pulls"), Some(ada), new)["number"].as_i64().unwrap()
+    };
+    let checked = |pull: i64| {
+        let view = world.expect(200, "GET", &world.repo(&format!("/pulls/{pull}")), Some(ada), Value::Null);
+        view["rules"]["checks"][0]["state"].as_str().unwrap().to_owned()
+    };
+    let settles = |pull: i64, state: &str| {
+        let started = Instant::now();
+        while checked(pull) != state {
+            assert!(started.elapsed() < Duration::from_secs(20), "{pull} is not {state}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+
+    // Main is there before the rules hold; other stands where feature will, but for its last commit.
+    ok(git(&work, &["commit", "-q", "--allow-empty", "-m", "First"]));
+    push(&["main"]);
+    push(&["refs/plektaro/log:refs/plektaro/log"]);
+    ok(git(&work, &["checkout", "-q", "-b", "feature"]));
+    commit(file, &[]);
+    let said = push(&["feature:other"]);
+    assert!(said.contains("run 1 of the jobs for refs/heads/other") && !said.contains("pull request"), "{said}");
+    commit(file, &["-s"]);
+    push(&["feature"]);
+
+    // Into other, all is signed off. Into main, one commit is not – and the result for other says nothing about main.
+    let into_other = open("other", "feature");
+    let started = run(3);
+    assert_eq!((started["pull"].as_i64(), started["base"].as_str()), (Some(into_other), Some("refs/heads/other")));
+    assert_eq!(started["jobs"].as_array().unwrap().len(), 1, "{started}");
+    let _runner = world.runner_with(&world.runner_token(false), &["--concurrency", "4"]);
+    world.until(3, "signed", "done");
+    let log = world.log(3, "signed");
+    assert!(log.contains(&format!("pull {into_other} into refs/heads/other")), "{log}");
+    assert_eq!(log.matches("looks at").count(), 1, "{log}");
+    let into_main = open("main", "feature");
+    assert_ne!(checked(into_main), "done");
+    world.until(4, "signed", "failed");
+    settles(into_main, "failed");
+
+    // Closed and opened again, the same commit is not tried again; by hand it is, for the same pull request.
+    let at = world.repo(&format!("/pulls/{into_main}"));
+    for state in ["closed", "open"] {
+        world.expect(200, "PATCH", &at, Some(ada), json!({"state": state}));
+    }
+    assert_eq!(runs(), 4);
+    let again = world.expect(201, "POST", &world.repo("/runs/4/again"), Some(ada), Value::Null);
+    assert_eq!((again["number"].as_i64(), again["pull"].as_i64()), (Some(5), Some(into_main)));
+    world.until(5, "signed", "failed");
+
+    // The branch moves on: what ran for the commit before stops, and each pull request gets its run. Other's own run,
+    // of a commit it still stands at, goes on.
+    world.until(2, "slow", "running");
+    ok(git(&work, &["reset", "-q", "--soft", "main"]));
+    commit(file, &["-s"]);
+    let said = push(&["--force", "feature"]);
+    for what in ["run 6 of the jobs for refs/heads/feature", "run 7 of the jobs for pull request #1", "run 8"] {
+        assert!(said.contains(what), "{said}");
+    }
+    world.until(2, "slow", "cancelled");
+    assert_eq!((&run(2)["superseded"], &run(6)["superseded"]), (&json!(true), &json!(false)));
+    assert_eq!((&run(1)["superseded"], &run(4)["superseded"]), (&json!(false), &json!(false)));
+    world.until(8, "signed", "done");
+    settles(into_main, "done");
+    // What sleeps would outlive the runner.
+    for number in [1, 6] {
+        world.expect(200, "POST", &world.repo(&format!("/runs/{number}/cancel")), Some(ada), Value::Null);
+        world.until(number, "slow", "cancelled");
+    }
+}

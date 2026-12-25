@@ -5,9 +5,9 @@ nav_order: 5
 
 # Jobs
 
-A push starts the jobs that `.plektaro/ci.toml` names at the pushed commit. Runners – your own machines – run them. A job
-that deploys waits for the approval the work's rules ask for, and gets the secrets of its environment only then. The
-specification is [RFC 0002](https://github.com/plektaro/plektaro/blob/main/rfcs/0002-jobs-and-secrets.md).
+A push or a pull request starts the jobs that `.plektaro/ci.toml` names at its commit. Runners – your own machines – run
+them. A job that deploys waits for the approval the work's rules ask for, and gets the secrets of its environment only
+then. The specification is [RFC 0002](https://github.com/plektaro/plektaro/blob/main/rfcs/0002-jobs-and-secrets.md).
 
 ```toml
 [job.test]
@@ -24,7 +24,8 @@ run = "./deploy.sh"
 | Member | Meaning |
 |---|---|
 | `run` | the script, run with `sh -e` in a checkout of the commit |
-| `refs` | the refs whose pushes start it, as globs; every branch if missing |
+| `on` | what starts it: `["push"]` if missing, `["pull"]` for [pull requests](#pull-requests), or both |
+| `refs` | the refs whose pushes start it – or the pull requests into them –, as globs; every branch if missing |
 | `needs` | jobs that must be done first |
 | `environment` | where it deploys: an [environment of the rules](rules.md#deployments) |
 | `secrets` | secrets of that environment, as variables of the same names |
@@ -33,6 +34,33 @@ run = "./deploy.sh"
 | `cache` | the name of a [cache](#caches), kept for the next job |
 | `requires` | what the runner must offer, such as `["linux-aarch64"]` |
 | `timeout_minutes` | 60 if missing, 1440 at most |
+
+## Pull requests
+
+A job with `on = ["pull"]` runs when a pull request is opened and whenever its branch moves, at the head of the branch. It
+finds the pull request's number in `PLEKTARO_PULL` and the ref it is to be brought into in `PLEKTARO_BASE`. The checkout has
+one commit only; this one fetches the rest and looks at every commit the pull request brings:
+
+```toml
+[job.signed-off]
+on = ["pull"]
+run = """
+git fetch -q --unshallow origin "$PLEKTARO_BASE"
+for commit in $(git rev-list --no-merges FETCH_HEAD..HEAD); do
+  git log -1 --format=%B "$commit" | grep -q '^Signed-off-by: ' || { echo "$commit is not signed off"; exit 1; }
+done
+"""
+```
+
+Such a job deploys nothing: it cannot have an `environment`. If the rules ask for it before a merge, its result counts only
+for the branch the pull request is to be brought into – and a direct push there never has one.
+
+## Runs that a later push stops
+
+When a branch moves, its runs of earlier commits stop, and are marked *superseded*. These go on: runs that deploy, and runs
+of pushes to the default branch or a protected one.
+
+## Runs and logs
 
 The runs, their logs, **Run again** and **Stop** are under **Jobs** in the web app. Everyone who may read a repository
 may read its logs. `serve --no-rules` starts no jobs, as they start through the same hooks as the rules' checks.

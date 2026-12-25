@@ -78,6 +78,7 @@ missing. The pull request's page says what is missing.
   counts, which has no result yet: so sign the proposal.
 - A direct push needs the results on the pushed commit, whoever pushes: push it to another branch first.
 - The last result counts: **Run again** turns a flaky job green – or a green one red.
+- The result of a job [of a pull request](jobs.md#pull-requests) counts only for the branch that one is to be brought into.
 - When a rule is new, jobs that ended before it are not in the log: run them again.
 - The jobs run on the head, not on the merge: if the base moved on, bring it into the branch first. **OPEN:** requiring that.
 - The commit itself says what the job `test` does, so whoever reviews looks at changes of `.plektaro/ci.toml`.

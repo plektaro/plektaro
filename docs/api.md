@@ -42,7 +42,7 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/plekt
 | GET, POST | `/api/v1/repos/{owner}/{name}/deployments` | the environments and the deployments asked for; asks for one: `{"record"}` |
 | POST | `/api/v1/repos/{owner}/{name}/deployments/{request}/approvals` | approves it: `{"record"}`, an `approval` |
 | POST | `/api/v1/repos/{owner}/{name}/deployments/{request}/withdrawals` | takes an approval back: `{"record"}`, an `approval_withdrawn` |
-| GET | `/api/v1/repos/{owner}/{name}/runs` | what pushes started, newest first; `?commit=` for one commit |
+| GET | `/api/v1/repos/{owner}/{name}/runs` | what pushes and pull requests started, newest first; `?commit=` for one commit |
 | GET | `/api/v1/repos/{owner}/{name}/runs/{number}` | a run and its jobs |
 | GET | `/api/v1/repos/{owner}/{name}/runs/{number}/jobs/{job}/log` | a job's log, 2000 lines at once; `?after=` the last one seen |
 | POST | `/api/v1/repos/{owner}/{name}/runs/{number}/again`, `…/cancel` | starts it again as a new run; stops it (write) |

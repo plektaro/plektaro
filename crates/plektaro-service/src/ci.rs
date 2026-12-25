@@ -25,11 +25,46 @@ fn every_branch() -> Vec<String> {
     vec!["refs/heads/**".into()]
 }
 
+fn on_push() -> Vec<On> {
+    vec![On::Push]
+}
+
+/// What starts a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum On {
+    /// A push of one of its refs.
+    Push,
+    /// A pull request into one of its refs: as it is opened, and as its branch moves.
+    Pull,
+}
+
+/// What happened, for the jobs it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event<'a> {
+    /// This ref was pushed.
+    Push(&'a str),
+    /// A pull request into this ref was opened, or moved.
+    Pull(&'a str),
+}
+
+impl std::fmt::Display for Event<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Event::Push(reference) => write!(f, "{reference}"),
+            Event::Pull(reference) => write!(f, "a pull request into {reference}"),
+        }
+    }
+}
+
 /// A job as the file has it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JobSpec {
-    /// The refs whose pushes start it, as globs; every branch by default.
+    /// What starts it: a push by default.
+    #[serde(default = "on_push")]
+    pub on: Vec<On>,
+    /// The refs whose pushes start it – or the pull requests into them –, as globs; every branch by default.
     #[serde(default = "every_branch")]
     pub refs: Vec<String>,
     /// The shell script it runs in a checkout of the commit.
@@ -104,6 +139,13 @@ fn check(title: &str, spec: &JobSpec, all: &BTreeMap<String, JobSpec>) -> Result
     if spec.run.trim().is_empty() {
         return wrong("run is empty".into());
     }
+    if spec.on.is_empty() {
+        return wrong("on names push, pull or both".into());
+    }
+    // It would ask people to approve what may never be merged, and could be asked for by opening one.
+    if spec.environment.is_some() && spec.on.contains(&On::Pull) {
+        return wrong("a job of a pull request deploys nothing: leave out the environment, or on = [\"pull\"]".into());
+    }
     if let Some(needed) = spec.needs.iter().find(|n| !all.contains_key(*n)) {
         return wrong(format!("needs {needed:?}, which there is not"));
     }
@@ -129,9 +171,9 @@ fn check(title: &str, spec: &JobSpec, all: &BTreeMap<String, JobSpec>) -> Result
     }
 }
 
-/// The jobs a push of `reference` starts, each after those it needs. What is wrong with the file, if something is –
-/// also in a job this push does not start.
-pub fn jobs(text: &str, reference: &str) -> Result<Vec<(String, JobSpec)>, String> {
+/// The jobs `event` starts, each after those it needs. What is wrong with the file, if something is – also in a job this
+/// event does not start.
+pub fn jobs(text: &str, event: Event<'_>) -> Result<Vec<(String, JobSpec)>, String> {
     let File { job: all } = toml::from_str(text).map_err(|e| format!("{CI_FILE}: {e}"))?;
     if all.len() > JOBS_MAX {
         return Err(format!("{CI_FILE}: at most {JOBS_MAX} jobs"));
@@ -154,11 +196,15 @@ pub fn jobs(text: &str, reference: &str) -> Result<Vec<(String, JobSpec)>, Strin
             order.push((title.clone(), spec.clone()));
         }
     }
-    let starts = |spec: &JobSpec| spec.refs.iter().any(|pattern| glob(pattern, reference));
+    let (on, reference) = match event {
+        Event::Push(reference) => (On::Push, reference),
+        Event::Pull(reference) => (On::Pull, reference),
+    };
+    let starts = |spec: &JobSpec| spec.on.contains(&on) && spec.refs.iter().any(|pattern| glob(pattern, reference));
     order.retain(|(_, spec)| starts(spec));
     for (title, spec) in &order {
         if let Some(needed) = spec.needs.iter().find(|n| !order.iter().any(|(t, _)| t == *n)) {
-            return Err(format!("{CI_FILE}: job {title} needs {needed}, which does not run for {reference}"));
+            return Err(format!("{CI_FILE}: job {title} needs {needed}, which does not run for {event}"));
         }
     }
     Ok(order)
@@ -181,7 +227,7 @@ mod tests {
     "#;
 
     fn titles(text: &str, reference: &str) -> Vec<String> {
-        jobs(text, reference).unwrap().into_iter().map(|(title, _)| title).collect()
+        jobs(text, Event::Push(reference)).unwrap().into_iter().map(|(title, _)| title).collect()
     }
 
     #[test]
@@ -190,6 +236,19 @@ mod tests {
         assert_eq!(titles(FILE, "refs/heads/feature/x"), ["test"]);
         assert!(titles(FILE, "refs/tags/v1").is_empty());
         assert!(titles("", "refs/heads/main").is_empty());
+    }
+
+    #[test]
+    fn a_pull_request_starts_the_jobs_that_say_so() {
+        let file = "[job.a]\nrun = 'x'\n[job.b]\nrun = 'x'\non = ['pull']\nrefs = ['refs/heads/main']\n\
+                    [job.c]\nrun = 'x'\non = ['push', 'pull']";
+        let of = |event| jobs(file, event).unwrap().into_iter().map(|(title, _)| title).collect::<Vec<_>>();
+        assert_eq!(of(Event::Push("refs/heads/main")), ["a", "c"]);
+        assert_eq!(of(Event::Pull("refs/heads/main")), ["b", "c"]);
+        assert_eq!(of(Event::Pull("refs/heads/next")), ["c"]);
+        let file = "[job.a]\nrun = 'x'\n[job.b]\nrun = 'x'\non = ['pull']\nneeds = ['a']";
+        let error = jobs(file, Event::Pull("refs/heads/main")).unwrap_err();
+        assert!(error.contains("does not run for a pull request into refs/heads/main"), "{error}");
     }
 
     #[test]
@@ -205,10 +264,13 @@ mod tests {
             ("[job.a]\nrun = 'x'\nenv = { ld_preload = 'y' }", "may not name a variable"),
             ("[job.a]\nrun = 'x'\nimage = '--privileged'", "is no image"),
             ("[job.a]\nrun = 'x'\ncache = '../b'", "a cache is named"),
+            ("[job.a]\nrun = 'x'\non = []", "on names"),
+            ("[job.a]\nrun = 'x'\non = ['merge']", "unknown variant"),
+            ("[job.a]\nrun = 'x'\non = ['pull']\nenvironment = 'p'", "deploys nothing"),
             ("[job.a]\nrun = 'x'\ntimeout_minutes = 100000", "timeout_minutes"),
             ("[job.a]\nrun = 'x'\nneeds = ['b']\n[job.b]\nrun = 'x'\nrefs = ['refs/tags/*']", "does not run for"),
         ] {
-            let error = jobs(text, "refs/heads/main").unwrap_err();
+            let error = jobs(text, Event::Push("refs/heads/main")).unwrap_err();
             assert!(error.contains(why), "{text}: {error}");
         }
     }

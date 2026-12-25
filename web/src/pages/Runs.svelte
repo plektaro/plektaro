@@ -30,6 +30,8 @@
       <li>
         <a href={href([owner, name, "runs", String(run.number)])}>Run {run.number}</a>
         <span class="mono">{run.reference.replace(/^refs\/(heads|tags)\//, "")}</span>
+        {#if run.pull != null}<a href={href([owner, name, "pull", String(run.pull)])}>pull request #{run.pull}</a>{/if}
+        {#if run.superseded}<span class="badge job-cancelled" title="Its branch moved on">superseded</span>{/if}
         <a class="mono" href={href([owner, name, "commit", run.commit])}>{short(run.commit)}</a>
         {#if run.error}<span class="badge job-failed">.plektaro/ci.toml</span>{/if}
         {#each run.jobs as job (job.title)}<span class={`badge job-${job.state}`}>{job.title}: {job.state}</span>{/each}
@@ -40,7 +42,8 @@
   </ul>
 {:else if runs}
   <p class="panel muted">
-    No jobs yet. A push starts those that <span class="mono">.plektaro/ci.toml</span> names at its commit.
+    No jobs yet. A push or a pull request starts those that <span class="mono">.plektaro/ci.toml</span> names at its
+    commit.
   </p>
 {:else if !error}
   <p class="muted">Loading…</p>

@@ -234,10 +234,13 @@ An approval names a request, not only a commit: it holds for that environment, t
 
 | Kind | Members | Meaning |
 |---|---|---|
-| `check` | `commit` (`git:…`), `name`, `result` (`done`, `failed`), `run` (optional – the CI run's id and URL) | how a check of a commit – a job of a CI – ended, signed by a key of the work |
+| `check` | `commit` (`git:…`), `name`, `result` (`done`, `failed`), `run` (optional – the CI run's id and URL), `into` (optional – the full name of the ref a pull request brings the commit into) | how a check of a commit – a job of a CI – ended, signed by a key of the work |
 
 A `check` signed by a person's key does not count. A job that never ran or was stopped `failed`. Of several results of the
-same name on the same commit the last one counts. (Added 2026-12-25; a verifier from before skips the kind and does not
+same name on the same commit the last one counts. One with `into` is a result of bringing the commit there, and counts for
+moves of that ref only: what passes against one branch may fail against another. If there are results with and without
+`into`, the last of each must be `done`. (`into` added 2026-12-26; a verifier from before counts such a result for every
+ref.) (Added 2026-12-25; a verifier from before skips the kind and does not
 know `protect.checks`.)
 
 ### 7.8 Baselines

@@ -90,13 +90,19 @@ pub struct JobView {
     pub finished: Option<i64>,
 }
 
-/// What a push started.
+/// What a push or a pull request started.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct JobRunView {
     /// Its number in the repository.
     pub number: i64,
-    /// The ref that was pushed.
+    /// The ref that was pushed; the branch of a pull request.
     pub reference: String,
+    /// The number of the pull request it is of, if it is of one.
+    pub pull: Option<i64>,
+    /// The full name of the ref that pull request is to be brought into.
+    pub base: Option<String>,
+    /// Whether it was stopped as its branch had moved on.
+    pub superseded: bool,
     /// The commit.
     pub commit: String,
     /// Who pushed, or started it again.
@@ -120,8 +126,12 @@ impl From<JobRun> for JobRunView {
             started: job.started.map(|at| at / 1000),
             finished: job.finished.map(|at| at / 1000),
         });
+        let (pull, base) = run.pull.map(|pull| (pull.number, pull.base)).unzip();
         JobRunView {
             number: run.number,
+            pull,
+            base,
+            superseded: run.superseded,
             reference: run.reference,
             commit: run.commit,
             by: run.by,

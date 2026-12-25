@@ -40,7 +40,7 @@ use crate::{
     AppError, Git,
     accounts::now,
     blocking,
-    ci::{self, CI_FILE, JobSpec},
+    ci::{self, CI_FILE, Event, JobSpec},
     database::{Database, with_pool},
     load_device,
     work::{LocalWork, sign_taken},
@@ -161,13 +161,26 @@ pub struct Job {
     pub finished: Option<i64>,
 }
 
-/// What a push started.
+/// The pull request a run is of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullOf {
+    /// Its number.
+    pub number: i64,
+    /// The full name of the ref it is to be brought into.
+    pub base: String,
+}
+
+/// What a push or a pull request started.
 #[derive(Debug, Clone)]
 pub struct JobRun {
     /// Its number in the repository.
     pub number: i64,
-    /// The ref that was pushed.
+    /// The ref that was pushed; the branch of a pull request.
     pub reference: String,
+    /// The pull request it is of, if it is of one.
+    pub pull: Option<PullOf>,
+    /// Whether it was stopped as its branch had moved on.
+    pub superseded: bool,
     /// The commit.
     pub commit: String,
     /// Who pushed, or started it again.
@@ -307,6 +320,9 @@ struct RunRow {
     by_handle: Option<String>,
     error: Option<String>,
     created: i64,
+    pull: Option<i64>,
+    base: Option<String>,
+    superseded: bool,
 }
 
 /// The columns of a [`JobRow`], before the rest of a query.
@@ -425,12 +441,129 @@ impl Jobs {
         commit: &str,
         by: Option<&str>,
     ) -> Result<Option<i64>, AppError> {
+        self.start_for(repo, reference, commit, by, None).await
+    }
+
+    /// Starts the jobs of a pull request – it was opened, or its branch moved – at `commit`, where its branch
+    /// `reference` stands. None too if it had a run of that commit that was not stopped for a later one.
+    pub async fn start_pull(
+        &self,
+        repo: &Repo,
+        reference: &str,
+        commit: &str,
+        by: Option<&str>,
+        pull: &PullOf,
+    ) -> Result<Option<i64>, AppError> {
+        let had: i64 = with_pool!(&self.database, pool => {
+            sqlx::query_scalar(
+                "SELECT COUNT(*) FROM plektaro_runs
+                 WHERE owner = $1 AND name = $2 AND pull = $3 AND commit_id = $4 AND superseded = $5",
+            )
+            .bind(&repo.owner).bind(&repo.name).bind(pull.number).bind(commit).bind(false)
+            .fetch_one(pool).await.map_err(failed)?
+        });
+        if had > 0 {
+            return Ok(None);
+        }
+        self.start_for(repo, reference, commit, by, Some(pull)).await
+    }
+
+    /// After the branch `reference` moved: starts the jobs of the open pull requests that bring it, and gives the
+    /// numbers of each and its run.
+    pub async fn start_pulls(
+        &self,
+        repo: &Repo,
+        reference: &str,
+        commit: &str,
+        by: Option<&str>,
+    ) -> Result<Vec<(i64, i64)>, AppError> {
+        let Some(branch) = reference.strip_prefix("refs/heads/") else { return Ok(Vec::new()) };
+        let open: Vec<(i64, String)> = with_pool!(&self.database, pool => {
+            sqlx::query_as(
+                "SELECT number, base FROM plektaro_pulls
+                 WHERE owner = $1 AND name = $2 AND head = $3 AND state = 'open' ORDER BY number LIMIT 20",
+            )
+            .bind(&repo.owner).bind(&repo.name).bind(branch).fetch_all(pool).await.map_err(failed)?
+        });
+        let mut started = Vec::new();
+        for (number, base) in open {
+            let pull = PullOf { number, base: format!("refs/heads/{base}") };
+            if let Some(run) = self.start_pull(repo, reference, commit, by, &pull).await? {
+                started.push((number, run));
+            }
+        }
+        Ok(started)
+    }
+
+    /// Stops the runs of a branch that are of a commit it no longer stands at. Not those of a push that deploy, nor of
+    /// a push to the default branch or one the rules protect: what was there stays worth knowing. Nothing is signed of
+    /// their jobs, as the same commit may be on another branch, where its result counts.
+    pub async fn supersede(&self, repo: &Repo, reference: &str) -> Result<(), AppError> {
+        let Some(branch) = reference.strip_prefix("refs/heads/") else { return Ok(()) };
+        // As it stands now, not as this push left it: of two pushes, the earlier may come here last.
+        let Some(tip) = self.git.branch(repo, branch).await? else { return Ok(()) };
+        let old: Vec<(i64, Option<i64>)> = with_pool!(&self.database, pool => {
+            sqlx::query_as(
+                "SELECT r.number, r.pull FROM plektaro_runs r
+                 WHERE r.owner = $1 AND r.name = $2 AND r.reference = $3 AND r.commit_id <> $4
+                 AND EXISTS (SELECT 1 FROM plektaro_jobs j WHERE j.owner = r.owner AND j.name = r.name
+                     AND j.run = r.number AND j.state NOT IN ('done', 'failed', 'cancelled', 'skipped'))
+                 AND NOT EXISTS (SELECT 1 FROM plektaro_jobs j WHERE j.owner = r.owner AND j.name = r.name
+                     AND j.run = r.number AND j.environment IS NOT NULL)
+                 ORDER BY r.number",
+            )
+            .bind(&repo.owner).bind(&repo.name).bind(reference).bind(&tip).fetch_all(pool).await.map_err(failed)?
+        });
+        if old.is_empty() {
+            return Ok(());
+        }
+        let kept = self.git.references(repo).await?.default.as_deref() == Some(branch)
+            || self.git.work(repo).await?.verifier().rules().is_some_and(|(_, r)| r.protection(reference).is_some());
+        for (number, pull) in old {
+            if kept && pull.is_none() {
+                continue;
+            }
+            // First, so that no round signs how they ended.
+            change!(
+                &self.database,
+                "UPDATE plektaro_jobs SET checked = $4 WHERE owner = $1 AND name = $2 AND run = $3
+                 AND state NOT IN ('done', 'failed', 'cancelled', 'skipped')",
+                &repo.owner,
+                &repo.name,
+                number,
+                true
+            )?;
+            change!(
+                &self.database,
+                "UPDATE plektaro_runs SET superseded = $4 WHERE owner = $1 AND name = $2 AND number = $3",
+                &repo.owner,
+                &repo.name,
+                number,
+                true
+            )?;
+            self.cancel(repo, number).await?;
+        }
+        Ok(())
+    }
+
+    async fn start_for(
+        &self,
+        repo: &Repo,
+        reference: &str,
+        commit: &str,
+        by: Option<&str>,
+        pull: Option<&PullOf>,
+    ) -> Result<Option<i64>, AppError> {
+        let event = pull.map_or(Event::Push(reference), |pull| Event::Pull(&pull.base));
         let text = match self.git.content(repo, commit, CI_FILE).await? {
             Some(Content::Blob(blob)) => blob.content.and_then(|bytes| String::from_utf8(bytes).ok()),
             _ => return Ok(None),
         };
         let found = match text {
-            Some(text) => ci::jobs(&text, reference),
+            // The run of the push says already what is wrong with the file.
+            Some(text) if pull.is_some() && ci::jobs(&text, Event::Push(reference)).is_err() => return Ok(None),
+            None if pull.is_some() => return Ok(None),
+            Some(text) => ci::jobs(&text, event),
             None => Err(format!("{CI_FILE} is too large or no text")),
         };
         let (jobs, error) = match found {
@@ -464,11 +597,12 @@ impl Jobs {
                 )
                 .bind(&repo.owner).bind(&repo.name).fetch_one(&mut *tx).await?;
                 sqlx::query(
-                    "INSERT INTO plektaro_runs (owner, name, number, reference, commit_id, by_handle, error, created)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                    "INSERT INTO plektaro_runs (owner, name, number, reference, commit_id, by_handle, error, created, pull, base)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                 )
                 .bind(&repo.owner).bind(&repo.name).bind(number).bind(reference).bind(commit).bind(by)
-                .bind(&error).bind(at).execute(&mut *tx).await?;
+                .bind(&error).bind(at).bind(pull.map(|p| p.number)).bind(pull.map(|p| &p.base))
+                .execute(&mut *tx).await?;
                 for (position, (id, title, spec, environment, state)) in rows.iter().enumerate() {
                     sqlx::query(
                         "INSERT INTO plektaro_jobs (id, owner, name, run, position, title, spec, environment, state, created)
@@ -528,7 +662,7 @@ impl Jobs {
     pub async fn runs(&self, repo: &Repo, commit: Option<&str>) -> Result<Vec<JobRun>, AppError> {
         let rows: Vec<RunRow> = with_pool!(&self.database, pool => {
             sqlx::query_as(
-                "SELECT number, reference, commit_id, by_handle, error, created FROM plektaro_runs
+                "SELECT number, reference, commit_id, by_handle, error, created, pull, base, superseded FROM plektaro_runs
                  WHERE owner = $1 AND name = $2 AND ($3 IS NULL OR commit_id = $3) ORDER BY number DESC LIMIT 50",
             )
             .bind(&repo.owner).bind(&repo.name).bind(commit).fetch_all(pool).await.map_err(failed)?
@@ -544,7 +678,7 @@ impl Jobs {
     pub async fn run(&self, repo: &Repo, number: i64) -> Result<JobRun, AppError> {
         let row: Option<RunRow> = with_pool!(&self.database, pool => {
             sqlx::query_as(
-                "SELECT number, reference, commit_id, by_handle, error, created FROM plektaro_runs
+                "SELECT number, reference, commit_id, by_handle, error, created, pull, base, superseded FROM plektaro_runs
                  WHERE owner = $1 AND name = $2 AND number = $3",
             )
             .bind(&repo.owner).bind(&repo.name).bind(number).fetch_optional(pool).await.map_err(failed)?
@@ -561,6 +695,8 @@ impl Jobs {
         Ok(JobRun {
             number: row.number,
             reference: row.reference,
+            pull: row.pull.zip(row.base).map(|(number, base)| PullOf { number, base }),
+            superseded: row.superseded,
             commit: row.commit_id,
             by: row.by_handle,
             error: row.error,
@@ -622,7 +758,7 @@ impl Jobs {
         if run.jobs.iter().any(|job| !job.state.over()) {
             return Err(JobError::Invalid(format!("run {number} is not over")).into());
         }
-        let started = self.start(repo, &run.reference, &run.commit, by).await?;
+        let started = self.start_for(repo, &run.reference, &run.commit, by, run.pull.as_ref()).await?;
         started.ok_or_else(|| JobError::Invalid("the commit starts no jobs".into()).into())
     }
 
@@ -958,6 +1094,10 @@ impl Jobs {
             ("GIT_CONFIG_VALUE_1", "*".into()),
         ] {
             env.insert(name.into(), value);
+        }
+        if let Some(pull) = &run.pull {
+            env.insert("PLEKTARO_PULL".into(), pull.number.to_string());
+            env.insert("PLEKTARO_BASE".into(), pull.base.clone());
         }
         // Without one from its runner the job has an empty one, where git does not see it.
         let mut cache = "";
@@ -1332,6 +1472,7 @@ impl Jobs {
                 name: job.title.clone(),
                 result,
                 run: Some(CiRun { id: format!("{} {}", run.number, job.title), url }),
+                into: run.pull.map(|pull| pull.base),
             };
             self.sign(&repo, payload, |_| Ok(())).await
         };
@@ -1529,6 +1670,29 @@ mod tests {
         jobs.remove_runner_token(&owner, &made.id).await.unwrap();
         assert_eq!(queue.runner_holding(job.id, &owner).await.unwrap(), None);
         assert!(queue.claim_for_runner(plain, &owner, LEASE).await.is_err());
+
+        // As a branch moves on, its runs stop – not those that deploy, and none of the default branch.
+        let plain_job = "[job.e]\nrun = 'true'\nrequires = ['nothing-has-it']";
+        let deploys = format!("{plain_job}\n[job.f]\nrun = 'true'\nneeds = ['e']\nenvironment = 'production'");
+        for (branch, file, stopped) in
+            [("main", plain_job, false), ("topic", plain_job, true), ("release", &deploys, false)]
+        {
+            let reference = format!("refs/heads/{branch}");
+            std::fs::write(work.join(CI_FILE), file).unwrap();
+            let mut started = Vec::new();
+            for _ in 0..2 {
+                run_git(&["commit", "-q", "-a", "--allow-empty", "-m", branch]);
+                run_git(&["push", "-q", &served, &format!("HEAD:{reference}")]);
+                let commit = run_git(&["rev-parse", "HEAD"]);
+                started.push(jobs.start(&repo, &reference, &commit, None).await.unwrap().unwrap());
+                jobs.supersede(&repo, &reference).await.unwrap();
+            }
+            let [before, last] =
+                [jobs.run(&repo, started[0]).await.unwrap(), jobs.run(&repo, started[1]).await.unwrap()];
+            assert_eq!((before.superseded, last.superseded), (stopped, false), "{branch}");
+            assert_eq!(before.jobs[0].state == JobState::Cancelled, stopped, "{branch}");
+            assert_eq!(last.jobs[0].state, JobState::Ready, "{branch}");
+        }
 
         // A server on the same database that lacks the repository does not hold up the one that has it.
         std::fs::write(work.join(CI_FILE), "[job.d]\nrun = 'true'\nenvironment = 'production'").unwrap();

@@ -17,7 +17,7 @@ pub use import::{GITHUB_API, Import, ImportError, Imported, import};
 pub use issues::{
     ISSUES_PAGE, Issue, IssueChange, IssueComment, IssueError, IssueFilter, IssueState, Issues, Label, closed_by_text,
 };
-pub use jobs::{JOB_TOKEN, Job, JobError, JobLine, JobRun, JobState, Jobs, LEASE, RunnerInfo, RunnerToken};
+pub use jobs::{JOB_TOKEN, Job, JobError, JobLine, JobRun, JobState, Jobs, LEASE, PullOf, RunnerInfo, RunnerToken};
 pub use lfs::{Lfs, LfsError};
 pub use plektaro_core::Repo;
 use plektaro_core::{DomainError, Item, NameError, title};
@@ -239,12 +239,20 @@ pub async fn start_jobs(repo: &Path, changes: &[RefChange], pusher: Option<&str>
     let database = Database::open(&data, url.as_deref()).await.map_err(|e| AppError::Account(e.into()))?;
     let jobs = Jobs::open(git, database, &data)?;
     for (change, commit) in with_file {
-        if let Some(number) = jobs.start(&repo, &change.reference, &commit, pusher).await? {
-            done.push(match jobs.run(&repo, number).await?.error {
-                Some(why) => format!("NO JOBS for {}, see run {number}: {}", change.reference, why.trim()),
-                None => format!("run {number} of the jobs for {}", change.reference),
+        let mut started = Vec::new();
+        if let Some(run) = jobs.start(&repo, &change.reference, &commit, pusher).await? {
+            started.push((run, change.reference.clone()));
+        }
+        for (pull, run) in jobs.start_pulls(&repo, &change.reference, &commit, pusher).await? {
+            started.push((run, format!("pull request #{pull}")));
+        }
+        for (run, of) in started {
+            done.push(match jobs.run(&repo, run).await?.error {
+                Some(why) => format!("NO JOBS for {of}, see run {run}: {}", why.trim()),
+                None => format!("run {run} of the jobs for {of}"),
             });
         }
+        jobs.supersede(&repo, &change.reference).await?;
     }
     Ok(done)
 }

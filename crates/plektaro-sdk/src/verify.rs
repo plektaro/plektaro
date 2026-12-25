@@ -275,8 +275,8 @@ pub struct Verifier {
     moves: Vec<RefMove>,
     requests: BTreeMap<EventHash, Request>,
     approvals: BTreeMap<EventHash, Approval>,
-    /// How each check of a commit ended last, by commit and name.
-    checks: BTreeMap<(String, String), events::Outcome>,
+    /// How each check of a commit ended last, by commit, name and the ref it was to be brought into, if it was of that.
+    checks: BTreeMap<(String, String, Option<String>), events::Outcome>,
     /// The moves and baselines, in order.
     steps: Vec<Step>,
     baselines: BTreeMap<EventHash, Baseline>,
@@ -719,14 +719,14 @@ impl Verifier {
                     None => return self.problem(Some(id), "reports no deployment the log knows"),
                 }
             }
-            Payload::Check { commit, name, result, .. } => {
+            Payload::Check { commit, name, result, into, .. } => {
                 if signer != WORK {
                     return self.problem(Some(id), "a check is reported by a device of the work only");
                 }
                 if !valid_git_id(&commit) {
                     return self.problem(Some(id), "commit is not a Git object id in SHA-256");
                 }
-                self.checks.insert((commit, name), result);
+                self.checks.insert((commit, name, into), result);
             }
             Payload::Baseline { refs, note } => {
                 if refs.is_empty() {
@@ -809,7 +809,7 @@ impl Verifier {
             Some(id) => head.or_else(|| self.proposals.get(id).map(|p| p.head.as_str())).unwrap_or(to),
             None => to,
         };
-        let mut why = self.lacking_checks(&protect.checks, brought);
+        let mut why = self.lacking_checks(reference, &protect.checks, brought);
         let passed = why.is_empty();
         if let Some(push) = &protect.push {
             if rules.in_group(&push.group, actor) {
@@ -861,10 +861,21 @@ impl Verifier {
         Err(why.join("; "))
     }
 
-    /// Why the checks `names` do not hold on `commit`, each that does not.
-    fn lacking_checks(&self, names: &[String], commit: &str) -> Vec<String> {
-        let ended = |name: &String| self.checks.get(&(commit.to_owned(), name.clone()));
-        let why = |name: &String| match ended(name) {
+    /// How a check ended last on `commit`, for bringing it into `reference`: of the commit alone, and of a pull request
+    /// into that ref. If there are both, neither hides that the other failed.
+    fn ended(&self, reference: &str, commit: &str, name: &str) -> Option<events::Outcome> {
+        let of = |into: Option<&str>| {
+            self.checks.get(&(commit.to_owned(), name.to_owned(), into.map(str::to_owned))).copied()
+        };
+        match (of(None), of(Some(reference))) {
+            (Some(events::Outcome::Failed), _) | (_, Some(events::Outcome::Failed)) => Some(events::Outcome::Failed),
+            (alone, brought) => alone.or(brought),
+        }
+    }
+
+    /// Why the checks `names` do not hold on `commit` for `reference`, each that does not.
+    fn lacking_checks(&self, reference: &str, names: &[String], commit: &str) -> Vec<String> {
+        let why = |name: &String| match self.ended(reference, commit, name) {
             Some(events::Outcome::Done) => None,
             Some(events::Outcome::Failed) => Some(format!("the check {name} failed on {commit}")),
             None => Some(format!("the check {name} has no result on {commit}")),
@@ -875,7 +886,7 @@ impl Verifier {
     /// The checks `reference` asks for, and how each ended last on `commit`, if it did.
     pub fn checks(&self, reference: &str, commit: &str) -> Vec<(String, Option<events::Outcome>)> {
         let protect = self.rules().and_then(|(_, rules)| rules.protection(reference));
-        let ended = |name: &String| self.checks.get(&(commit.to_owned(), name.clone())).copied();
+        let ended = |name: &String| self.ended(reference, commit, name);
         protect.into_iter().flat_map(|p| &p.checks).map(|name| (name.clone(), ended(name))).collect()
     }
 

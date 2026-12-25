@@ -403,7 +403,13 @@ fn with_checks() -> World {
 }
 
 fn check(name: &str, commit: &str, result: Reported) -> Payload {
-    Payload::Check { commit: commit.into(), name: name.into(), result, run: None }
+    Payload::Check { commit: commit.into(), name: name.into(), result, run: None, into: None }
+}
+
+/// The result of a check of a pull request into `into`.
+fn check_into(into: &str, commit: &str, result: Reported) -> Payload {
+    let into = Some(into.to_owned());
+    Payload::Check { commit: commit.into(), name: "test".into(), result, run: None, into }
 }
 
 #[test]
@@ -467,6 +473,26 @@ fn a_direct_move_needs_the_checks_of_its_commit() {
     assert!(push(&mut world).unwrap_err().contains("the check test has no result"));
     world.by("runner", check("test", C, Reported::Done));
     assert_eq!(push(&mut world), Ok(()));
+}
+
+#[test]
+fn a_check_of_a_pull_request_counts_for_its_target_only() {
+    const MAIN: &str = "refs/heads/main";
+    let mut world = with_checks();
+    let state = |world: &World| Verifier::new(&world.log).checks(MAIN, C)[0].1;
+    world.by("runner", check_into("refs/heads/other", C, Reported::Done));
+    assert_eq!(state(&world), None);
+    assert!(Verifier::new(&world.log).may_merge(MAIN, C, "ada", None).is_err());
+    world.by("runner", check_into(MAIN, C, Reported::Done));
+    assert_eq!(state(&world), Some(Reported::Done));
+    // What fails elsewhere does not matter here; of the commit alone it does, whichever came last.
+    world.by("runner", check_into("refs/heads/other", C, Reported::Failed));
+    assert_eq!(state(&world), Some(Reported::Done));
+    world.by("runner", check("test", C, Reported::Failed));
+    world.by("runner", check_into(MAIN, C, Reported::Done));
+    assert_eq!(state(&world), Some(Reported::Failed));
+    world.by("runner", check("test", C, Reported::Done));
+    assert_eq!(state(&world), Some(Reported::Done));
 }
 
 /// A move of `reference`, signed by the runner for ada.

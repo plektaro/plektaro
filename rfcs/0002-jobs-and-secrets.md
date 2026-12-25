@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # RFC 0002 – Jobs and secrets
 
-- **Status:** draft, 2026-12-22
+- **Status:** draft, 2026-12-22; jobs of pull requests and superseded runs added 2026-12-26
 - **Builds on:** RFC 0001 (sections 7.6 and 9); kernoid's KPR 0018, sections 3 (the queue) and 4 (the runners'
   protocol)
 
@@ -25,6 +25,10 @@ approval of a commit covers what its jobs do.
 [job.test]
 run = "make test"
 
+[job.signed]
+on = ["pull"]                     # push, pull or both; default: push
+run = "./look-at-its-commits.sh"
+
 [job.deploy]
 refs = ["refs/tags/v*"]           # globs as in RFC 0001; default: every branch
 environment = "production"        # one of the rules; waits for its approvals
@@ -36,9 +40,15 @@ Further members: `needs` (jobs that must be done first), `env` (variables), `ima
 container), `cache` (section 6), `requires` (what the runner must offer), `timeout_minutes` (60 by default, a day at most). Unknown
 members are errors. A file that is wrong starts a run that says why. `secrets` without `environment` is an error.
 
+**Pull requests.** A job with `pull` in `on` runs when a pull request is opened, when its branch moves, and when it is opened
+again at a commit it had no run of. `refs` are then the refs it is to be brought into. The file is the one at the head of
+its branch, and so is the checkout: not a merge with the base, which moves on by itself. Such a job cannot have an
+`environment`: nothing deploys that is not merged. A job on both runs twice, once for each.
+
 A job runs `run` with `sh -e` in a fresh checkout of the commit. It finds `PLEKTARO_REPOSITORY`,
 `PLEKTARO_REPOSITORY_URL`, `PLEKTARO_COMMIT`, `PLEKTARO_REF`, `PLEKTARO_RUN`, `PLEKTARO_JOB` and
-`PLEKTARO_ENVIRONMENT`, and reads its own repository, and only that, with a token that ends with the job.
+`PLEKTARO_ENVIRONMENT`, for a pull request also `PLEKTARO_PULL` (its number) and `PLEKTARO_BASE` (the ref it is to be brought
+into), and reads its own repository, and only that, with a token that ends with the job.
 
 ## 3. From the push to the end
 
@@ -65,11 +75,17 @@ A job without an environment whose runner stops is given to another, three times
 it got is unknown, so a person starts it again, as a new run that needs a new approval. A job that ended well while someone
 stopped it is `done`: what it did, it did.
 
+**Superseded runs.** When a branch moves, its runs of commits it no longer stands at are stopped: those of its pushes and of
+its pull requests. Kept are runs that deploy, and those of pushes to the default branch and to refs the rules protect, as
+each commit there stays. No `check` is signed for the jobs that were stopped so: the same commit may be the head of another
+branch, where its result counts. A run someone started again by hand is stopped only when the branch moves next.
+
 In the queue a job is bound to its repository's owner (KPR 0018, `accounts`), so that only runners with one of the owner's
 tokens get it; a token limited to deployments is another account, which only jobs with an environment are bound to.
 
 **Checks.** When a job is over whose name a rule of the work asks for (`protect.checks`, RFC 0001, 8.2), the server signs a
-`check` for the commit: `done`, or `failed` if it failed, was cancelled or skipped. Results of other jobs are not in the
+`check` for the commit: `done`, or `failed` if it failed, was cancelled or skipped – of a pull request with the ref it is to
+be brought into (`into`), for which alone it counts. Results of other jobs are not in the
 log, so a rule that is new counts results from then on; a run of before is run again. A file that is wrong starts no job
 and gives no result: the push says so, and the merge is refused.
 
@@ -90,7 +106,8 @@ and gives no result: the push says so, and the merge is refused.
 - **The approvers.** The approval covers the commit with its jobs; they are the ones who look at `run`.
 - **The server** and its operator, who can read the secrets.
 
-Jobs of people who may not push do not exist, as there are no pull requests from other copies yet.
+Jobs of people who may not push do not exist, as there are no pull requests from other copies yet: to open one
+needs the right to push, too.
 
 ## 6. What the runner adds
 
@@ -116,6 +133,7 @@ should not write secrets into its cache.
 
 - Jobs of untrusted code: isolation (KPR 0018 has it open as well).
 - Caches in containers, and shared between machines.
+- Stopping the runs of a pull request that is closed; running jobs on the merge with the base.
 - Results (files) of jobs; schedules; starting jobs by hand; a matrix.
 - An annotated tag as the commit of a deployment: the log records the tag's own id, so only lightweight tags match.
 - How long runs and logs are kept.

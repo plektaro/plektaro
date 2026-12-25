@@ -1303,8 +1303,10 @@ export interface components {
             /** @description What the item is called. */
             title: string;
         };
-        /** @description What a push started. */
+        /** @description What a push or a pull request started. */
         JobRunView: {
+            /** @description The full name of the ref that pull request is to be brought into. */
+            base?: string | null;
             /** @description Who pushed, or started it again. */
             by?: string | null;
             /** @description The commit. */
@@ -1323,8 +1325,15 @@ export interface components {
              * @description Its number in the repository.
              */
             number: number;
-            /** @description The ref that was pushed. */
+            /**
+             * Format: int64
+             * @description The number of the pull request it is of, if it is of one.
+             */
+            pull?: number | null;
+            /** @description The ref that was pushed; the branch of a pull request. */
             reference: string;
+            /** @description Whether it was stopped as its branch had moved on. */
+            superseded: boolean;
         };
         /**
          * @description Where a job stands.

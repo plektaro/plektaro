@@ -208,6 +208,10 @@ pub enum Payload {
         /// The CI run it was part of.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run: Option<Run>,
+        /// The ref the commit was to be brought into, if the check was of that – a pull request, not the commit alone:
+        /// the result counts for moves of this ref only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        into: Option<String>,
     },
     /// The refs stand at these commits, and the rules begin here (RFC 0003) – not that anyone reviewed what came before.
     /// It takes effect once as many persons agree as a change of the rules needs; the signer counts as one.

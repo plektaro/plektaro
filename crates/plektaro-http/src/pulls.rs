@@ -25,8 +25,8 @@ use utoipa::{IntoParams, ToSchema};
 
 use plektaro_core::Repo;
 use plektaro_service::{
-    AppError, Comment, DeployOutcome, Git, Payload, Permission, Place, Pull, PullState, Pulls, Review, Side, Signature,
-    Verdict, closed_by_text, merge,
+    AppError, Comment, DeployOutcome, Git, Payload, Permission, Place, Pull, PullOf, PullState, Pulls, Review, Side,
+    Signature, Verdict, closed_by_text, merge,
 };
 
 use crate::{
@@ -642,7 +642,21 @@ pub(crate) async fn create_pull(
         .create(&visitor.repo, author, &new.title, &new.body, &new.base, &new.head)
         .await
         .map_err(AppError::from)?;
+    start_jobs(&shared, &visitor, &pull).await;
     Ok((StatusCode::CREATED, Json(pull.into())))
+}
+
+/// Starts the jobs of a pull request that was opened, if the server runs any. It is open, whatever comes of this.
+async fn start_jobs(shared: &Shared, visitor: &Visitor<'_>, pull: &Pull) {
+    let Some(jobs) = &shared.jobs else { return };
+    let of = PullOf { number: pull.number, base: format!("refs/heads/{}", pull.base) };
+    let started = async {
+        let Some(head) = visitor.git.branch(&visitor.repo, &pull.head).await? else { return Ok(None) };
+        jobs.start_pull(&visitor.repo, &format!("refs/heads/{}", pull.head), &head, visitor.handle(), &of).await
+    };
+    if let Err(error) = started.await {
+        eprintln!("plektaro: the jobs of pull request #{} did not start: {error}", pull.number);
+    }
 }
 
 /// A pull request: what it brings, whether it merges, its reviews and comments.
@@ -756,7 +770,12 @@ pub(crate) async fn change_pull(
             let head = visitor.git.branch(repo, &pull.head).await?;
             pulls.close(repo, number, who, head.as_deref()).await.map_err(AppError::from)?
         }
-        Some(StateView::Open) => pulls.reopen(repo, number).await.map_err(AppError::from)?,
+        Some(StateView::Open) => {
+            let pull = pulls.reopen(repo, number).await.map_err(AppError::from)?;
+            // Its branch may have moved while it was closed.
+            start_jobs(&shared, &visitor, &pull).await;
+            pull
+        }
         Some(StateView::Merged) => {
             return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "merge it with …/merge".into()));
         }

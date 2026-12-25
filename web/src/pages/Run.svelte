@@ -96,6 +96,8 @@
   <div class="row">
     <h2>Run {run.number}</h2>
     <span class="mono">{run.reference.replace(/^refs\/(heads|tags)\//, "")}</span>
+    {#if run.pull != null}<a href={href([owner, name, "pull", String(run.pull)])}>pull request #{run.pull}</a>{/if}
+    {#if run.superseded}<span class="badge job-cancelled" title="Its branch moved on">superseded</span>{/if}
     <a class="mono" href={href([owner, name, "commit", run.commit])}>{short(run.commit)}</a>
     <span class="muted" title={when(run.created)}>{run.by ?? "someone"} {ago(run.created)}</span>
     <span class="grow"></span>

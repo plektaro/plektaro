@@ -5613,15 +5613,23 @@
       },
       "JobRunView": {
         "type": "object",
-        "description": "What a push started.",
+        "description": "What a push or a pull request started.",
         "required": [
           "number",
           "reference",
+          "superseded",
           "commit",
           "created",
           "jobs"
         ],
         "properties": {
+          "base": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The full name of the ref that pull request is to be brought into."
+          },
           "by": {
             "type": [
               "string",
@@ -5657,9 +5665,21 @@
             "format": "int64",
             "description": "Its number in the repository."
           },
+          "pull": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The number of the pull request it is of, if it is of one."
+          },
           "reference": {
             "type": "string",
-            "description": "The ref that was pushed."
+            "description": "The ref that was pushed; the branch of a pull request."
+          },
+          "superseded": {
+            "type": "boolean",
+            "description": "Whether it was stopped as its branch had moved on."
           }
         }
       },
