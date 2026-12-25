@@ -21,6 +21,9 @@ fn plektaro(dir: &Path, args: &[&str]) -> Output {
         .env_remove("PLEKTARO_KEY")
         .env_remove("PLEKTARO_BLOBS")
         .env_remove("PLEKTARO_DATABASE_URL")
+        // The git it runs: without this machine's credential helper, which would keep the tests' tokens.
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .output()
         .unwrap()
 }

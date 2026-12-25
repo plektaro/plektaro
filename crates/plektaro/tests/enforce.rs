@@ -11,7 +11,15 @@ use std::{
 const PLEKTARO: &str = env!("CARGO_BIN_EXE_plektaro");
 
 fn plektaro(dir: &Path, args: &[&str]) -> Output {
-    Command::new(PLEKTARO).args(args).current_dir(dir).env_remove("PLEKTARO_KEY").output().unwrap()
+    Command::new(PLEKTARO)
+        .args(args)
+        .current_dir(dir)
+        .env_remove("PLEKTARO_KEY")
+        // The git it runs: without this machine's credential helper, which would keep the tests' tokens.
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap()
 }
 
 fn ok(output: Output) -> String {
@@ -597,10 +605,20 @@ fn a_deployment_waits_for_an_approval_signed_in_the_browser() {
     let late = sign_as_browser(address, lin, &lin_seed, approval);
     assert!(post(address, &approvals, Some(lin), &body(&late)).starts_with("HTTP/1.1 409"));
 
-    // Jobs that ask at once with the same key do not fork its chain.
+    // Jobs that ask at once with the same key do not fork its chain. Each names its run, as CI jobs do: without it, two
+    // that sign in the same millisecond make the same event.
     let jobs: Vec<_> = (0..4).map(|n| checkout(&format!("job{n}"))).collect();
     std::thread::scope(|scope| {
-        let asked: Vec<_> = jobs.iter().map(|job| scope.spawn(|| ask(job, &["production", "--by", "ada"]))).collect();
+        let asked: Vec<_> = jobs
+            .iter()
+            .enumerate()
+            .map(|(run, job)| {
+                let url = format!("https://ci.example.org/{run}");
+                scope.spawn(move || {
+                    ask(job, &["production", "--by", "ada", "--run-id", &run.to_string(), "--run-url", &url])
+                })
+            })
+            .collect();
         asked.into_iter().for_each(|job| drop(ok(job.join().unwrap())));
     });
     assert_eq!(shown()["deployments"].as_array().unwrap().len(), 5);

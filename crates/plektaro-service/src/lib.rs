@@ -553,6 +553,7 @@ mod tests {
                 .args(&args)
                 .current_dir(&repo)
                 .env("GIT_INDEX_FILE", index)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_AUTHOR_NAME", "x")
                 .env("GIT_AUTHOR_EMAIL", "x@x")

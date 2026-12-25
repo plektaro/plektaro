@@ -1346,7 +1346,8 @@ mod tests {
         let run = |args: &[&str]| {
             let mut command = std::process::Command::new("git");
             command.args(["-c", "user.name=T", "-c", "user.email=t@example.org"]).args(args).current_dir(&work);
-            let output = command.env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+            let output =
+                command.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
             String::from_utf8(output.stdout).unwrap().trim().to_owned()
         };

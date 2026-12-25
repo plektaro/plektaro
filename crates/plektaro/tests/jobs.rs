@@ -17,7 +17,15 @@ const PLEKTARO: &str = env!("CARGO_BIN_EXE_plektaro");
 const SECRET: &str = "s3cret-of-production";
 
 fn plektaro(dir: &Path, args: &[&str]) -> Output {
-    Command::new(PLEKTARO).args(args).current_dir(dir).env_remove("PLEKTARO_KEY").output().unwrap()
+    Command::new(PLEKTARO)
+        .args(args)
+        .current_dir(dir)
+        .env_remove("PLEKTARO_KEY")
+        // The git it runs: without this machine's credential helper, which would keep the tests' tokens.
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap()
 }
 
 fn text(output: &Output) -> String {
