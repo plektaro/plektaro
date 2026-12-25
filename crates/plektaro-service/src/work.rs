@@ -20,6 +20,8 @@ use plektaro_sdk::{
     verify::{Answer, KnownKey, MERGES, Outcome, RefMove, Verifier},
 };
 
+use kernoid_base::log::EventHash;
+
 use crate::AppError;
 
 /// The log of a work in a Git repository on this device (`refs/plektaro/log`), replayed against its rules – what
@@ -439,6 +441,43 @@ pub fn server_sign(repo: &Path, server: &mut Device, payload: &Payload) -> Resul
     sign_taken(repo, server, payload, "Record an event of the server", |_, _| Ok(()))
 }
 
+/// The log of `work` with `payload` signed on top, the event's id, and what the verifier says – if the work takes it.
+fn signed_on_top(
+    work: &LocalWork,
+    device: &mut Device,
+    payload: &Payload,
+) -> Result<(WorkLog, EventHash, Verifier), AppError> {
+    let mut log = work.log.clone();
+    let id = device.write(&mut log, now_ms(), payload).map_err(|e| AppError::Work(e.to_string()))?;
+    let verifier = Verifier::new(&log);
+    match new_problem(&work.verifier, &verifier) {
+        Some(problem) => Err(AppError::Record(format!("the work does not take it from this key: {problem}"))),
+        None => Ok((log, id, verifier)),
+    }
+}
+
+/// Signs `payload` with this device's key on top of `work`'s log without writing it there: the record in canonical
+/// JSON, for a server to add, and whose key it is.
+pub(crate) fn sign_record(
+    work: &LocalWork,
+    device: &mut Device,
+    payload: &Payload,
+    check: impl Fn(&Verifier) -> Result<(), String>,
+) -> Result<(String, String), AppError> {
+    let key = device.key_id();
+    let Some(signer) = work.verifier.holder(&key).map(str::to_owned) else {
+        return Err(AppError::Record(format!(
+            "this device's key is not one of the work's; who may add keys signs \
+             {{\"kind\":\"key_added\",\"handle\":\"<you>\",\"device\":\"<name>\",\"public\":\"{}\"}}",
+            device.public()
+        )));
+    };
+    check(&work.verifier).map_err(AppError::Record)?;
+    let (log, id, _) = signed_on_top(work, device, payload)?;
+    let record = log.get(&id).expect("just written").to_canonical();
+    Ok((String::from_utf8(record).expect("canonical JSON is UTF-8"), signer))
+}
+
 /// Signs `payload` with this device's key into `refs/plektaro/log`, if the work takes it – no problem the verifier
 /// finds – and `check`, given the log with it and whose key it is, agrees. Its id.
 pub(crate) fn sign_taken(
@@ -454,12 +493,7 @@ pub(crate) fn sign_taken(
         if work.verifier.rules().is_none() {
             return Err(AppError::NoWork);
         }
-        let mut log = work.log.clone();
-        let id = device.write(&mut log, now_ms(), payload).map_err(|e| AppError::Work(e.to_string()))?;
-        let verifier = Verifier::new(&log);
-        if let Some(problem) = new_problem(&work.verifier, &verifier) {
-            return Err(AppError::Record(format!("the work does not take it from this key: {problem}")));
-        }
+        let (log, id, verifier) = signed_on_top(&work, device, payload)?;
         let signer = verifier.holder(&key).ok_or_else(|| AppError::Record("an unknown key".into()))?;
         check(&verifier, signer).map_err(AppError::Record)?;
         let files: Vec<_> = log.files().collect();

@@ -11,7 +11,8 @@ every clone, and anyone can check them with `plk verify`.
 
 Built so far: signing and verifying (`plk key`, `init`, `sign`, `sign-ref`, `verify`, `log pull`), and a server that
 refuses pushes that break the rules and signs a `ref_update` for every push it accepts ([Running a
-server](server.md#the-servers-key)); reviews and deployments signed in the web app. The specification is
+server](server.md#the-servers-key)); reviews signed in the web app or [in the
+terminal](terminal.md), and deployments signed in the web app. The specification is
 [RFC 0001 – Events and rules](https://github.com/plektaro/plektaro/blob/main/rfcs/0001-events-and-rules.md).
 
 ## Who enforces what

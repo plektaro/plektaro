@@ -34,14 +34,14 @@ pub struct DeployRequest {
     pub by: Option<String>,
 }
 
-fn git(repo: &Path) -> std::process::Command {
+pub(crate) fn git(repo: &Path) -> std::process::Command {
     let mut command = std::process::Command::new("git");
     command.arg("-C").arg(repo).env("GIT_TERMINAL_PROMPT", "0");
     command
 }
 
 /// The commit a revision names, as events write it.
-fn commit_id(repo: &Path, revision: &str) -> Result<String, AppError> {
+pub(crate) fn commit_id(repo: &Path, revision: &str) -> Result<String, AppError> {
     let output = git(repo)
         .args(["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{revision}^{{commit}}")])
         .output()

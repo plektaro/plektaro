@@ -41,6 +41,10 @@ use plektaro_service::{
 };
 
 use access::PermissionView;
+/// What the API answers, for programs that talk to it.
+pub use browse::RefsView;
+pub use issues::{IssueDetailView, IssueStateView, IssueView};
+pub use pulls::{CheckStateView, CompareView, PullDetailView, PullView, StateView, VerdictView};
 
 /// The description of the API in OpenAPI.
 #[derive(Debug, OpenApi)]

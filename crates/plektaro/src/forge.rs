@@ -1,0 +1,578 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Issues and pull requests in the terminal: `plk issue` and `plk pr`, in a clone, through the API of the server it came
+//! from.
+
+use std::{io::Read, path::PathBuf};
+
+use anyhow::Context;
+use clap::{Args, Subcommand, ValueEnum};
+use plektaro_http::{
+    CheckStateView, CompareView, IssueDetailView, IssueStateView, IssueView, PullDetailView, PullView, RefsView,
+    StateView, VerdictView,
+};
+use plektaro_service::{Access, Device, Payload, Remote, day, load_device, printable};
+use serde_json::json;
+
+/// Which clone, and how to reach its server.
+#[derive(Debug, Args)]
+pub struct Place {
+    /// The clone.
+    #[arg(long, default_value = ".", global = true)]
+    repo: PathBuf,
+    /// The remote that is on the server.
+    #[arg(long, default_value = "origin", global = true)]
+    remote: String,
+    /// The server, https://<host>, if it is not where the remote says – with SSH, https:// and the remote's host.
+    /// The token is the password git keeps for the server, or $PLEKTARO_TOKEN, which is taken only together with this.
+    #[arg(long, env = "PLEKTARO_SERVER", global = true)]
+    server: Option<String>,
+}
+
+impl Place {
+    fn open(&self) -> anyhow::Result<Remote> {
+        let access = Access { server: self.server.clone(), token: std::env::var("PLEKTARO_TOKEN").ok() };
+        Ok(Remote::open(&self.repo, &self.remote, access)?)
+    }
+}
+
+/// A text: given, or from a file.
+#[derive(Debug, Args)]
+pub struct Text {
+    /// What it says.
+    #[arg(long, short)]
+    body: Option<String>,
+    /// A file with what it says; - for standard input.
+    #[arg(long, conflicts_with = "body")]
+    body_file: Option<PathBuf>,
+}
+
+impl Text {
+    fn read(self) -> anyhow::Result<Option<String>> {
+        Ok(match (self.body, self.body_file) {
+            (Some(text), _) => Some(text),
+            (None, Some(file)) if file.as_os_str() == "-" => {
+                let mut text = String::new();
+                std::io::stdin().read_to_string(&mut text)?;
+                Some(text)
+            }
+            (None, Some(file)) => Some(std::fs::read_to_string(&file).with_context(|| file.display().to_string())?),
+            (None, None) => None,
+        })
+    }
+}
+
+/// How to sign.
+#[derive(Debug, Args)]
+pub struct Signing {
+    /// The key's file.
+    #[arg(long)]
+    key: Option<PathBuf>,
+    /// Do not sign it: it does not count for the rules of the work then.
+    #[arg(long, conflicts_with = "key")]
+    no_sign: bool,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum IssuesWanted {
+    Open,
+    Closed,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum PullsWanted {
+    Open,
+    Closed,
+    Merged,
+    All,
+}
+
+fn word(value: impl ValueEnum) -> String {
+    value.to_possible_value().map(|v| v.get_name().to_owned()).unwrap_or_default()
+}
+
+#[derive(Debug, Subcommand)]
+pub enum IssueCommand {
+    /// The issues, newest first, 50 at once.
+    List {
+        #[arg(long, default_value = "open")]
+        state: IssuesWanted,
+        /// Only those with this label.
+        #[arg(long)]
+        label: Option<String>,
+        /// Only those with this in their title or text.
+        #[arg(long)]
+        search: Option<String>,
+        /// Only those with a lower number: the last of the page before.
+        #[arg(long)]
+        before: Option<i64>,
+    },
+    /// An issue and what was said on it.
+    View { number: i64 },
+    /// Opens an issue.
+    Create {
+        /// What it is about: one line.
+        #[arg(long, short)]
+        title: String,
+        #[command(flatten)]
+        text: Text,
+        /// A label (repeat) – only from those who may write.
+        #[arg(long = "label")]
+        labels: Vec<String>,
+    },
+    /// Changes an issue's title, text or labels.
+    Edit {
+        number: i64,
+        #[arg(long, short)]
+        title: Option<String>,
+        #[command(flatten)]
+        text: Text,
+        /// All its labels from now on (repeat).
+        #[arg(long = "label")]
+        labels: Vec<String>,
+        /// Takes all its labels away.
+        #[arg(long, conflicts_with = "labels")]
+        no_labels: bool,
+    },
+    /// Comments on an issue.
+    Comment {
+        number: i64,
+        #[command(flatten)]
+        text: Text,
+    },
+    /// Closes an issue: it is done.
+    Close {
+        number: i64,
+        /// It will not be done.
+        #[arg(long)]
+        dropped: bool,
+    },
+    /// Opens an issue again.
+    Reopen { number: i64 },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PullCommand {
+    /// The pull requests, newest first, 50 at once.
+    List {
+        #[arg(long, default_value = "open")]
+        state: PullsWanted,
+        /// Only those with a lower number: the last of the page before.
+        #[arg(long)]
+        before: Option<i64>,
+    },
+    /// A pull request: its commits, reviews and comments, and what the rules still ask for.
+    View { number: i64 },
+    /// What a pull request changes, as git diff shows it.
+    Diff { number: i64 },
+    /// Fetches a pull request and checks out its head – the commit, no branch.
+    Checkout { number: i64 },
+    /// Opens a pull request for a branch that is pushed, and signs its proposal if the repository has a work.
+    Create {
+        /// What it is about: one line.
+        #[arg(long, short)]
+        title: String,
+        #[command(flatten)]
+        text: Text,
+        /// The branch to bring it into; the default branch if not given.
+        #[arg(long)]
+        base: Option<String>,
+        /// The branch to bring; the one checked out if not given.
+        #[arg(long)]
+        head: Option<String>,
+        #[command(flatten)]
+        signing: Signing,
+    },
+    /// Signs the proposal of your own pull request, if it was opened without: reviews that count need it.
+    Propose {
+        number: i64,
+        /// The key's file.
+        #[arg(long)]
+        key: Option<PathBuf>,
+    },
+    /// Reviews the commit you have checked out, signed if the repository has a work. It must be the head of the pull
+    /// request.
+    #[command(group(clap::ArgGroup::new("verdict").required(true)))]
+    Review {
+        number: i64,
+        /// It may be merged.
+        #[arg(long, group = "verdict")]
+        approve: bool,
+        /// It needs changes first; say which.
+        #[arg(long, group = "verdict")]
+        changes: bool,
+        /// The commit you looked at, if it is not checked out.
+        #[arg(long, default_value = "HEAD")]
+        commit: String,
+        #[command(flatten)]
+        text: Text,
+        #[command(flatten)]
+        signing: Signing,
+    },
+    /// Comments on a pull request.
+    Comment {
+        number: i64,
+        #[command(flatten)]
+        text: Text,
+    },
+    /// Merges a pull request, if the rules allow it.
+    Merge {
+        number: i64,
+        /// As one commit with every change, instead of a merge commit.
+        #[arg(long)]
+        squash: bool,
+        /// The commit's message; one is written if not given.
+        #[arg(long, short)]
+        message: Option<String>,
+    },
+    /// Changes a pull request's title or text.
+    Edit {
+        number: i64,
+        #[arg(long, short)]
+        title: Option<String>,
+        #[command(flatten)]
+        text: Text,
+    },
+    /// Closes a pull request without merging it.
+    Close { number: i64 },
+    /// Opens a closed pull request again.
+    Reopen { number: i64 },
+}
+
+/// One line of text from the server.
+fn line(text: &str) -> String {
+    printable(text).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn who(handle: &Option<String>) -> String {
+    handle.as_deref().map(line).unwrap_or_else(|| "someone".into())
+}
+
+fn short(commit: &str) -> &str {
+    commit.get(..10).unwrap_or(commit)
+}
+
+/// What someone said, indented below who did.
+fn said(author: &Option<String>, what: &str, at: i64, text: &str) {
+    println!("\n{} {what} · {}", who(author), day(at));
+    for row in printable(text.trim()).lines() {
+        println!("  {row}");
+    }
+}
+
+fn issue_state(state: IssueStateView) -> &'static str {
+    match state {
+        IssueStateView::Open => "open",
+        IssueStateView::Done => "done",
+        IssueStateView::Dropped => "dropped",
+    }
+}
+
+fn pull_state(state: StateView) -> &'static str {
+    match state {
+        StateView::Open => "open",
+        StateView::Closed => "closed",
+        StateView::Merged => "merged",
+    }
+}
+
+fn issue_line(issue: &IssueView) -> String {
+    let labels: String = issue.labels.iter().map(|l| format!(" [{}]", line(l))).collect();
+    format!("#{}\t{}\t{}{labels}", issue.number, issue_state(issue.state), line(&issue.title))
+}
+
+fn pull_line(pull: &PullView) -> String {
+    let (head, base) = (line(&pull.head), line(&pull.base));
+    format!("#{}\t{}\t{}\t{head} → {base}", pull.number, pull_state(pull.state), line(&pull.title))
+}
+
+/// `plk issue …`
+pub async fn issue(place: &Place, what: IssueCommand) -> anyhow::Result<()> {
+    let remote = place.open()?;
+    let change = async |number: i64, body: serde_json::Value| -> anyhow::Result<()> {
+        let issue: IssueView = remote.send("PATCH", &format!("issues/{number}"), &body).await?;
+        println!("{}", issue_line(&issue));
+        Ok(())
+    };
+    match what {
+        IssueCommand::List { state, label, search, before } => {
+            let mut query = vec![("state", word(state))];
+            query.extend(label.map(|l| ("label", l)));
+            query.extend(search.map(|q| ("q", q)));
+            query.extend(before.map(|b| ("before", b.to_string())));
+            let issues: Vec<IssueView> = remote.get("issues", &query).await?;
+            issues.iter().for_each(|issue| println!("{}", issue_line(issue)));
+        }
+        IssueCommand::View { number } => {
+            let IssueDetailView { issue, comments, .. } = remote.get(&format!("issues/{number}"), &[]).await?;
+            println!("{}", issue_line(&issue));
+            println!("{}", remote.page(&format!("issues/{number}")));
+            said(&issue.author, "opened it", issue.created, &issue.body);
+            comments.iter().for_each(|c| said(&c.author, "commented", c.created, &c.body));
+        }
+        IssueCommand::Create { title, text, labels } => {
+            let body = json!({"title": title, "body": text.read()?.unwrap_or_default(), "labels": labels});
+            let issue: IssueView = remote.send("POST", "issues", &body).await?;
+            println!("{}", issue_line(&issue));
+            println!("{}", remote.page(&format!("issues/{}", issue.number)));
+        }
+        IssueCommand::Edit { number, title, text, labels, no_labels } => {
+            let labels = (no_labels || !labels.is_empty()).then_some(labels);
+            let text = text.read()?;
+            anyhow::ensure!(title.is_some() || text.is_some() || labels.is_some(), "nothing to change");
+            change(number, json!({"title": title, "body": text, "labels": labels})).await?;
+        }
+        IssueCommand::Comment { number, text } => {
+            let text = text.read()?.context("--body or --body-file")?;
+            let _: serde_json::Value =
+                remote.send("POST", &format!("issues/{number}/comments"), &json!({"body": text})).await?;
+            println!("commented on #{number}");
+        }
+        IssueCommand::Close { number, dropped } => {
+            change(number, json!({"state": if dropped { "dropped" } else { "done" }})).await?;
+        }
+        IssueCommand::Reopen { number } => change(number, json!({"state": "open"})).await?,
+    }
+    Ok(())
+}
+
+/// The commits a pull request spans.
+fn span(detail: &PullDetailView) -> anyhow::Result<&CompareView> {
+    detail.compare.as_ref().context("its branches are gone")
+}
+
+/// This device's key for a signature – none if the repository has no work, or `--no-sign` says so.
+async fn signs(remote: &Remote, signing: Signing) -> anyhow::Result<Option<Device>> {
+    if signing.no_sign || !remote.has_work().await? {
+        return Ok(None);
+    }
+    let key = crate::key_file(signing.key)?;
+    let device = load_device(&key);
+    Ok(Some(device.context("this repository's work wants it signed: make a key with plk key new, or give --no-sign")?))
+}
+
+/// Signs the proposal to bring `head`, at `commit`, into `base`: the record.
+async fn proposal(
+    remote: &Remote,
+    device: &mut Device,
+    title: &str,
+    (base, head): (&str, &str),
+    commit: &str,
+) -> anyhow::Result<String> {
+    let payload = serde_json::from_value::<Payload>(json!({
+        "kind": "proposal", "title": title, "from": format!("refs/heads/{head}"),
+        "into": format!("refs/heads/{base}"), "head": format!("git:{commit}"),
+    }))?;
+    Ok(remote.sign(device, &payload, |_| Ok(())).await?)
+}
+
+/// Makes a signed proposal that of a pull request.
+async fn link(remote: &Remote, number: i64, record: &str) -> anyhow::Result<()> {
+    let pull: PullView = remote.send("POST", &format!("pulls/{number}/proposal"), &json!({"record": record})).await?;
+    println!("signed its proposal {}", line(pull.proposal.as_deref().unwrap_or_default()));
+    Ok(())
+}
+
+/// Checks that this clone's `branch` is what the server has, so that one signs what one has.
+fn pushed(remote: &Remote, branch: &str, there: &str) -> anyhow::Result<()> {
+    let here = remote.commit(&format!("refs/heads/{branch}"))?;
+    anyhow::ensure!(
+        here == there,
+        "{branch} is at {} here and at {} on the server: push or pull it first",
+        short(&here),
+        short(&line(there))
+    );
+    Ok(())
+}
+
+fn show(remote: &Remote, detail: &PullDetailView) {
+    let pull = &detail.pull;
+    println!("{}", pull_line(pull));
+    println!("{}", remote.page(&format!("pull/{}", pull.number)));
+    let head = detail.compare.as_ref().map(|c| c.head_commit.as_str());
+    match &detail.compare {
+        Some(compare) => {
+            println!("head {}", line(&compare.head_commit));
+            for commit in &compare.commits {
+                println!("  {} {}", short(&line(&commit.id)), line(&commit.summary));
+            }
+            if compare.total > compare.commits.len() {
+                println!("  … {} in all", compare.total);
+            }
+            if let Some(mergeable) = compare.mergeable.as_ref().filter(|m| !m.clean) {
+                let files: Vec<String> = mergeable.conflicts.iter().map(|f| line(f)).collect();
+                println!("conflicts: {}", files.join(", "));
+            }
+        }
+        None => println!("its branches are gone"),
+    }
+    if let Some(rules) = &detail.rules {
+        println!("{}", if pull.proposal.is_some() { "proposal signed" } else { "proposal not signed yet" });
+        for check in &rules.checks {
+            let state = match check.state {
+                CheckStateView::Done => "done",
+                CheckStateView::Failed => "failed",
+                CheckStateView::Missing => "no result yet",
+            };
+            println!("check {}: {state}", line(&check.name));
+        }
+        if let Some(why) = &rules.refused {
+            println!("may not be merged yet: {}", line(why));
+        }
+    }
+    said(&pull.author, "opened it", pull.created, &pull.body);
+    let mut talk: Vec<(i64, &Option<String>, String, &str)> = Vec::new();
+    for review in &detail.reviews {
+        let verdict = match review.verdict {
+            VerdictView::Approve => "approved",
+            VerdictView::Changes => "asked for changes to",
+            VerdictView::Comment => "reviewed",
+        };
+        let signed = match &review.signer {
+            Some(signer) => format!(", signed by {}", line(signer)),
+            None => ", not signed".into(),
+        };
+        let earlier = if head == Some(review.commit.as_str()) { "" } else { " (an earlier commit)" };
+        let commit = line(&review.commit);
+        let what = format!("{verdict} {}{earlier}{signed}", short(&commit));
+        talk.push((review.created, &review.author, what, &review.body));
+    }
+    for comment in &detail.comments {
+        let what = match (&comment.path, comment.line) {
+            (Some(path), Some(at)) => format!("on {}:{at}", line(path)),
+            _ => "commented".into(),
+        };
+        talk.push((comment.created, &comment.author, what, &comment.body));
+    }
+    talk.sort_by_key(|(at, ..)| *at);
+    talk.iter().for_each(|(at, author, what, text)| said(author, what, *at, text));
+}
+
+/// `plk pr …`
+pub async fn pull(place: &Place, what: PullCommand) -> anyhow::Result<()> {
+    let remote = place.open()?;
+    let detail = async |number: i64| remote.get::<PullDetailView>(&format!("pulls/{number}"), &[]).await;
+    let change = async |number: i64, body: serde_json::Value| -> anyhow::Result<()> {
+        let pull: PullView = remote.send("PATCH", &format!("pulls/{number}"), &body).await?;
+        println!("{}", pull_line(&pull));
+        Ok(())
+    };
+    match what {
+        PullCommand::List { state, before } => {
+            let mut query = vec![("state", word(state))];
+            query.extend(before.map(|b| ("before", b.to_string())));
+            let pulls: Vec<PullView> = remote.get("pulls", &query).await?;
+            pulls.iter().for_each(|pull| println!("{}", pull_line(pull)));
+        }
+        PullCommand::View { number } => show(&remote, &detail(number).await?),
+        PullCommand::Diff { number } => {
+            let detail = detail(number).await?;
+            let CompareView { base_commit, head_commit, .. } = span(&detail)?;
+            remote.fetch(&[&detail.pull.base, &detail.pull.head], &[base_commit, head_commit])?;
+            remote.show_diff(base_commit, head_commit)?;
+        }
+        PullCommand::Checkout { number } => {
+            let detail = detail(number).await?;
+            let head = &span(&detail)?.head_commit;
+            remote.fetch(&[&detail.pull.head], &[head])?;
+            remote.check_out(head)?;
+            println!("#{number} at {}, on no branch – git switch - goes back", short(head));
+        }
+        PullCommand::Create { title, text, base, head, signing } => {
+            let head = head.map_or_else(|| remote.branch(), Ok)?;
+            let refs: RefsView = remote.get("refs", &[]).await?;
+            let there = refs.branches.iter().find(|b| b.name == head);
+            let commit = &there.with_context(|| format!("push {head} first: the server has no such branch"))?.commit;
+            pushed(&remote, &head, commit)?;
+            let base = base.or(refs.default).context("the repository has no default branch: give --base")?;
+            // Signed before anything is opened: what is wrong with the key shows now.
+            let record = match signs(&remote, signing).await? {
+                Some(mut device) => Some(proposal(&remote, &mut device, &title, (&base, &head), commit).await?),
+                None => None,
+            };
+            let body = json!({"title": title, "body": text.read()?.unwrap_or_default(), "base": base, "head": head});
+            let pull: PullView = remote.send("POST", "pulls", &body).await?;
+            println!("{}", pull_line(&pull));
+            println!("{}", remote.page(&format!("pull/{}", pull.number)));
+            if let Some(record) = record {
+                link(&remote, pull.number, &record).await.with_context(|| {
+                    format!("it is open, but without its proposal; again with: plk pr propose {}", pull.number)
+                })?;
+            }
+        }
+        PullCommand::Propose { number, key } => {
+            let PullDetailView { pull, compare, .. } = detail(number).await?;
+            let head = compare.context("its branches are gone")?.head_commit;
+            pushed(&remote, &pull.head, &head)?;
+            let mut device = crate::device(key)?;
+            let record = proposal(&remote, &mut device, &pull.title, (&pull.base, &pull.head), &head).await?;
+            link(&remote, number, &record).await?;
+        }
+        PullCommand::Review { number, approve, commit, text, signing, .. } => {
+            let detail = detail(number).await?;
+            let head = &span(&detail)?.head_commit;
+            // One answers for what one saw, not for what the server says the head is by now.
+            let seen = remote.commit(&commit)?;
+            anyhow::ensure!(
+                seen == *head,
+                "{commit} is {}, but #{number} is at {}: look at that first, with plk pr checkout {number}",
+                short(&seen),
+                short(&line(head))
+            );
+            let text = text.read()?.unwrap_or_default().trim().to_owned();
+            let verdict = if approve { "approve" } else { "changes" };
+            let record = match signs(&remote, signing).await? {
+                None => None,
+                Some(mut device) => {
+                    let pull = &detail.pull;
+                    let proposal = pull.proposal.clone().with_context(|| {
+                        format!(
+                            "its author has not signed its proposal yet (plk pr propose {number}); or give --no-sign"
+                        )
+                    })?;
+                    let mut event = json!({"kind": "review", "proposal": proposal, "head": format!("git:{seen}"), "verdict": verdict});
+                    if !text.is_empty() {
+                        event["text"] = json!(text);
+                    }
+                    let into = format!("refs/heads/{}", pull.base);
+                    let id = proposal.parse().map_err(|_| anyhow::anyhow!("not a proposal's id"))?;
+                    // What the server shows as the pull request is what the signed log has as its proposal.
+                    let check = |verifier: &plektaro_service::Verifier| match verifier.proposal(&id) {
+                        None => Err("the log has no such proposal".to_owned()),
+                        Some(p) if p.into != into => Err(format!("its proposal is into {}, not {into}", p.into)),
+                        Some(p) if pull.author.as_ref().is_some_and(|author| *author != p.author) => {
+                            Err(format!("its proposal is {}'s", p.author))
+                        }
+                        Some(_) => Ok(()),
+                    };
+                    Some(remote.sign(&mut device, &serde_json::from_value(event)?, check).await?)
+                }
+            };
+            let signed = if record.is_some() { "signed" } else { "not signed" };
+            let body = json!({"verdict": verdict, "body": text, "record": record});
+            let _: serde_json::Value = remote.send("POST", &format!("pulls/{number}/reviews"), &body).await?;
+            let done = if approve { "approved" } else { "asked for changes to" };
+            println!("{done} #{number} at {}, {signed}", short(&seen));
+        }
+        PullCommand::Comment { number, text } => {
+            let text = text.read()?.context("--body or --body-file")?;
+            let _: serde_json::Value =
+                remote.send("POST", &format!("pulls/{number}/comments"), &json!({"body": text})).await?;
+            println!("commented on #{number}");
+        }
+        PullCommand::Merge { number, squash, message } => {
+            let body = json!({"method": if squash { "squash" } else { "merge" }, "message": message});
+            let pull: PullView = remote.send("POST", &format!("pulls/{number}/merge"), &body).await?;
+            println!("{}", pull_line(&pull));
+            println!("as {}", line(pull.merge_commit.as_deref().unwrap_or_default()));
+        }
+        PullCommand::Edit { number, title, text } => {
+            let text = text.read()?;
+            anyhow::ensure!(title.is_some() || text.is_some(), "nothing to change");
+            change(number, json!({"title": title, "body": text})).await?;
+        }
+        PullCommand::Close { number } => change(number, json!({"state": "closed"})).await?,
+        PullCommand::Reopen { number } => change(number, json!({"state": "open"})).await?,
+    }
+    Ok(())
+}

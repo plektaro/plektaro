@@ -29,6 +29,7 @@ pub use plektaro_sdk::{
     verify::{Answer, Deployment, GivenApproval, KnownKey, Outcome, Proposal, Verifier},
 };
 pub use pulls::{Comment, Place, Pull, PullError, PullState, Pulls, Review, Side, Signature, TEXT_MAX, Verdict};
+pub use remote::{Access, Remote, day, printable};
 pub use ssh::{SshRequest, authorized_key, ssh_command};
 pub use work::{
     LocalWork, RefChange, ServerPush, Taken, default_key_file, keep_merged, load_device, merge_remote_log, new_device,
@@ -47,6 +48,7 @@ mod issues;
 mod jobs;
 mod lfs;
 mod pulls;
+mod remote;
 mod ssh;
 mod work;
 use plektaro_store::{Store, StoreError};

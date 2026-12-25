@@ -24,6 +24,8 @@ use plektaro_service::{
 
 use tokio_util::sync::CancellationToken;
 
+mod forge;
+
 /// Where every work comes together: branches, merges and signed approvals for any kind of work.
 #[derive(Debug, Parser)]
 #[command(name = "plektaro", version)]
@@ -230,6 +232,21 @@ enum Command {
         /// Where it stood: a ref such as refs/remotes/origin/main; none for a new ref.
         #[arg(long)]
         from: Option<String>,
+    },
+    /// Issues on the server this clone came from.
+    Issue {
+        #[command(flatten)]
+        place: forge::Place,
+        #[command(subcommand)]
+        what: forge::IssueCommand,
+    },
+    /// Pull requests on the server this clone came from: open, look at, review and merge them.
+    #[command(alias = "pull")]
+    Pr {
+        #[command(flatten)]
+        place: forge::Place,
+        #[command(subcommand)]
+        what: forge::PullCommand,
     },
     /// The log of a work and its other copies.
     Log {
@@ -723,6 +740,8 @@ fn main() -> anyhow::Result<()> {
         Command::SignRef { repo, key, reference, from } => {
             println!("{}", LocalWork::sign_ref(repo, &mut device(key)?, &reference, from.as_deref())?);
         }
+        Command::Issue { place, what } => tokio::runtime::Runtime::new()?.block_on(forge::issue(&place, what))?,
+        Command::Pr { place, what } => tokio::runtime::Runtime::new()?.block_on(forge::pull(&place, what))?,
         Command::Log { repo, what } => match what {
             LogCommand::Pull { remote } => println!("{}", merge_remote_log(&repo, &remote)?),
         },
