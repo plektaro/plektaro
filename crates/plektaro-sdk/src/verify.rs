@@ -140,8 +140,8 @@ pub struct RefMove {
     pub to: Option<String>,
     /// Who moved it.
     pub by: String,
-    /// Where the proposal it says it merges stood then, `git:…`. That it brings this and nothing else takes the Git
-    /// objects to tell.
+    /// Where the proposal it says it merges stood then, `git:…`, if the ref was protected. That it brings this and
+    /// nothing else takes the Git objects to tell.
     pub merges: Option<String>,
     /// `Ok` if the rules allowed it, or why not.
     pub allowed: Result<(), String>,
@@ -507,7 +507,8 @@ impl Verifier {
                 if let Err(why) = &allowed {
                     self.problem(Some(id), format!("{reference}: {why}"));
                 }
-                let merges = proposal.and_then(|p| self.proposals.get(&p)).map(|p| p.head.clone());
+                let merges = proposal.filter(|_| rules.protection(&reference).is_some());
+                let merges = merges.and_then(|p| self.proposals.get(&p)).map(|p| p.head.clone());
                 self.moves.push(RefMove { event: id, reference, from, to, by: actor, merges, allowed });
             }
             Payload::Proposal { into, head, .. } => {
@@ -806,7 +807,7 @@ impl Verifier {
             "whether moves of protected refs are fast-forwards (force)",
             "whether new commits of a linear history have one parent (history)",
             "which files a proposal changes (paths)",
-            "whether a merge brings its proposal and nothing else",
+            MERGES,
         ]
     }
 
@@ -841,11 +842,22 @@ impl Verifier {
         Answer::new(outcome, reasons)
     }
 
-    /// Whether an allowed move put `commit` on a ref the environment takes commits from.
+    /// The allowed moves that put `commit` on a ref the environment takes commits from.
+    fn placing<'a>(&'a self, environment: &'a Environment, commit: &'a str) -> impl Iterator<Item = &'a RefMove> {
+        self.moves.iter().filter(move |m| {
+            m.allowed.is_ok() && m.to.as_deref() == Some(commit) && glob(&environment.commits, &m.reference)
+        })
+    }
+
     fn placed(&self, environment: &Environment, commit: &str) -> bool {
-        self.moves
-            .iter()
-            .any(|m| m.allowed.is_ok() && m.to.as_deref() == Some(commit) && glob(&environment.commits, &m.reference))
+        self.placing(environment, commit).next().is_some()
+    }
+
+    /// The allowed moves the deployment `request` rests on: those that put its commit where its environment takes it.
+    pub fn moves_behind(&self, request: &EventHash) -> Vec<&RefMove> {
+        let Some((found, (_, rules))) = self.requests.get(request).zip(self.rules()) else { return Vec::new() };
+        let environment = rules.environment(&found.environment);
+        environment.into_iter().flat_map(|e| self.placing(e, &found.commit)).collect()
     }
 
     /// The deployments asked for, in the log's order.
@@ -980,6 +992,9 @@ fn may_approve(rules: &RuleSet, rule: &Approvals, requester: &str, handle: &str)
     }
     Ok(())
 }
+
+/// What [`Verifier::unchecked`] says of merges: who has the Git objects can check it, by [`RefMove::merges`].
+pub const MERGES: &str = "whether a merge brings its proposal and nothing else";
 
 /// How far a signer's clock may be ahead of the verifier's, where the age of an event matters: five minutes.
 const CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;

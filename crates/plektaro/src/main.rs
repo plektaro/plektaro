@@ -464,7 +464,7 @@ fn contents(backup: &plektaro_service::Backup) -> String {
 }
 
 /// Prints an answer and gives its exit code.
-fn report(work: &LocalWork, answer: Answer) -> i32 {
+fn report(work: &LocalWork, answer: Answer, log_only: bool) -> i32 {
     match work.work() {
         Some((id, name)) => println!("work {name} ({id})"),
         None => println!("no work: refs/plektaro/log has no genesis"),
@@ -478,7 +478,7 @@ fn report(work: &LocalWork, answer: Answer) -> i32 {
     for reason in &answer.reasons {
         println!("  {reason}");
     }
-    for unchecked in work.unchecked() {
+    for unchecked in work.unchecked(log_only) {
         println!("  not checked yet: {unchecked}");
     }
     answer.outcome.exit_code()
@@ -690,6 +690,7 @@ fn main() -> anyhow::Result<()> {
         Command::Openapi => println!("{}", plektaro_http::openapi()),
         Command::Verify { repo, what } => {
             let work = LocalWork::open(repo)?;
+            let log_only = matches!(what, Verify::Log);
             let answer = match what {
                 Verify::Log => work.verify_log(),
                 Verify::Ref { reference } => work.verify_ref(&reference)?,
@@ -698,7 +699,7 @@ fn main() -> anyhow::Result<()> {
                     work.verify_deploy(&request, now)?
                 }
             };
-            std::process::exit(report(&work, answer));
+            std::process::exit(report(&work, answer, log_only));
         }
         Command::Key { key, what } => {
             let file = key_file(key)?;
@@ -734,7 +735,7 @@ fn main() -> anyhow::Result<()> {
             Deploy::Wait { request, timeout, every } => {
                 let (timeout, every) = (Duration::from_secs(timeout), Duration::from_secs(every));
                 let answer = wait_for_approval(&repo, &remote, &request, timeout, every)?;
-                std::process::exit(report(&LocalWork::open(&repo)?, answer));
+                std::process::exit(report(&LocalWork::open(&repo)?, answer, false));
             }
             Deploy::Report { key, request, result } => {
                 let result = match result {

@@ -358,7 +358,9 @@ fn signed_reviews_let_a_merge_through() {
         &rules,
         r#"{"rules": {"group": "maintainers"}, "members": {"group": "maintainers"},
             "groups": {"maintainers": ["ada"], "reviewers": ["ada", "lin"]},
-            "protect": [{"refs": "refs/heads/main", "reviews": {"group": "reviewers"}}]}"#,
+            "protect": [{"refs": "refs/heads/main", "reviews": {"group": "reviewers"}}],
+            "environment": [{"name": "production", "commits": "refs/heads/main",
+                             "approvals": {"group": "reviewers", "requester_counts": true}}]}"#,
     )
     .unwrap();
     let work = root.join("work");
@@ -445,6 +447,52 @@ fn signed_reviews_let_a_merge_through() {
     assert!(log.contains("\nvalid\n"), "{log}");
     let main = ok(plektaro(&mirror, &["verify", "ref", "refs/heads/main"]));
     assert!(main.contains("\nvalid\n"), "{main}");
+    assert!(log.contains("not checked yet: whether a merge brings") && !main.contains("whether a merge brings"));
+
+    // A shallow copy cannot tell what the merge brought, and does not say that it holds.
+    let shallow = root.join("shallow");
+    let near = format!("file://{}", mirror.display());
+    ok(git(&root, &["clone", "-q", "--depth", "1", &near, shallow.to_str().unwrap()]));
+    ok(git(&shallow, &["fetch", "-q", "--depth", "1", "origin", "refs/plektaro/log:refs/plektaro/log"]));
+    let verify = |dir: &Path| {
+        let said = plektaro(dir, &["verify", "ref", "refs/heads/main"]);
+        (said.status.code(), String::from_utf8(said.stdout).unwrap())
+    };
+    let (code, said) = verify(&shallow);
+    assert!(code == Some(2) && said.contains("git fetch --unshallow"), "{said}");
+    ok(git(&shallow, &["fetch", "-q", "--unshallow", "origin"]));
+    let (code, said) = verify(&shallow);
+    assert!(code == Some(0), "{said}");
+
+    // Where no server refuses it, a commit put on main as the merge of that proposal is found by every copy.
+    ok(git(&work, &["fetch", "-q", "origin", "main"]));
+    ok(git(&work, &["checkout", "-q", "-b", "other", "FETCH_HEAD"]));
+    std::fs::write(work.join("other"), "not reviewed").unwrap();
+    ok(git(&work, &["add", "other"]));
+    ok(git(&work, &["commit", "-q", "-m", "Not reviewed"]));
+    ok(git(&work, &["push", "-q", mirror.to_str().unwrap(), "other:refs/heads/main"]));
+    let at = |of: &str| format!("git:{}", ok(git(&work, &["rev-parse", of])).trim());
+    // Whether an approved deployment of a commit may go ahead.
+    let deploy = |commit: String| {
+        let sign = |event: serde_json::Value| {
+            let said = ok(plektaro(&mirror, &["sign", "--key", key, &event.to_string()]));
+            said.split_whitespace().find(|word| word.starts_with("sha256:")).unwrap().to_owned()
+        };
+        let request =
+            sign(serde_json::json!({"kind": "deployment_request", "environment": "production", "commit": commit}));
+        sign(serde_json::json!({"kind": "approval", "request": request}));
+        let said = plektaro(&mirror, &["verify", "deploy", "--request", &request]);
+        (said.status.code(), String::from_utf8(said.stdout).unwrap())
+    };
+    let (code, said) = deploy(at("other~1"));
+    assert!(code == Some(0), "{said}");
+    let moved = serde_json::json!({"kind": "ref_update", "ref": "refs/heads/main", "from": at("other~1"),
+        "to": at("other"), "proposal": id});
+    ok(plektaro(&mirror, &["sign", "--key", key, &moved.to_string()]));
+    let (code, said) = verify(&mirror);
+    assert!(code == Some(1) && said.contains("not the merge of its proposal"), "{said}");
+    let (code, said) = deploy(at("other"));
+    assert!(code == Some(1) && said.contains("not the merge of its proposal"), "{said}");
 }
 
 #[test]

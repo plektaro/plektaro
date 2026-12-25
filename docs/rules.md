@@ -48,6 +48,19 @@ missing. The pull request's page says what is missing.
   `plk sign '{"kind":"check","commit":"git:<id>","name":"test","result":"done"}'`, and a push of the log.
 - Everyone needs a version that knows checks: an older `plk verify` does not look at them.
 
+## Merges in a copy
+
+`plk verify ref refs/heads/main` looks at the commits, too: a commit that says it merges a proposal must be the merge of that
+proposal – or all of it squashed – and nothing else. If someone slipped something in, it answers `invalid`. If the copy
+lacks commits, it answers `not decidable` (exit code 2) and says which:
+
+- A shallow copy needs `git fetch --unshallow`.
+- After a **squash**, the proposal's own commits are only on its branch. Once that is deleted, no new copy can tell. A
+  work that wants to be checked by others merges with a merge commit, or keeps the branch. **OPEN:** the server keeping them.
+
+A server checks the same as a push comes in. What was merged with conflicts resolved in the merge itself, before the
+server checked this, is `invalid`.
+
 ## Deployments
 
 An environment in the rules says which commits may go there and who must agree:
@@ -76,7 +89,8 @@ plk deploy report --request "$request" --result "$result"
   never be approved: an unknown environment, or a commit that no allowed move put on a matching ref. `--by` names the
   person behind the run, whose own approval does not count unless the rules say so.
 - `wait` fetches the log until the approvals are there: exit code 0 if the deployment may go ahead, 1 or 2 if not when
-  the time is over. `plk verify deploy --request <id>` answers the same once, without fetching.
+  the time is over. `plk verify deploy --request <id>` answers the same once, without fetching. The copy
+  needs its whole history: a shallow checkout cannot tell what was merged, so set your CI to fetch all of it.
 - `report` signs what came of it.
 
 Approvers see the request under **Deployments** in the web app and approve it with the key in their browser, or

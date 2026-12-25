@@ -31,10 +31,7 @@ use kernoid_platform::jobs::{
 };
 use plektaro_core::Repo;
 use plektaro_git::{browse::Content, log::log_head};
-use plektaro_sdk::{
-    events::{Outcome as DeployOutcome, Payload, Run as CiRun},
-    verify::Outcome,
-};
+use plektaro_sdk::events::{Outcome as DeployOutcome, Payload, Run as CiRun};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -927,7 +924,7 @@ impl Jobs {
             if !same {
                 return Err(JobError::Invalid("the request in the log is not this job's".into()).into());
             }
-            if work.verify_deploy(&request, now() as u64)?.outcome != Outcome::Valid {
+            if !work.may_deploy(&request, now() as u64)? {
                 return Ok(None);
             }
         }
@@ -1259,7 +1256,7 @@ impl Jobs {
         let work = blocking(move || LocalWork::open(path)).await?;
         for job in jobs {
             let Some(request) = &job.request else { continue };
-            if work.verify_deploy(request, now() as u64)?.outcome == Outcome::Valid {
+            if work.may_deploy(request, now() as u64)? {
                 change!(
                     &self.database,
                     "UPDATE plektaro_jobs SET state = 'ready' WHERE id = $1 AND state = 'waiting'",

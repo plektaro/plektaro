@@ -8,12 +8,13 @@ use std::path::{Path, PathBuf};
 use plektaro_git::{
     GitError,
     log::{LOG_REF, Merged, append_log, is_ancestor, log_files_at, log_head, log_rewrites_since, merge_log, ref_value},
+    merge,
 };
 use plektaro_sdk::{
     events::{Founder, Payload},
     log::{Device, WorkLog, id_of_path},
     rules::{History, RuleSet},
-    verify::{Answer, KnownKey, Outcome, Verifier},
+    verify::{Answer, KnownKey, MERGES, Outcome, RefMove, Verifier},
 };
 
 use crate::AppError;
@@ -94,9 +95,24 @@ impl LocalWork {
         self.verifier.work().map(|(id, name)| (id.to_string(), name.to_owned()))
     }
 
-    /// What the verifier does not check yet.
-    pub fn unchecked(&self) -> &'static [&'static str] {
-        self.verifier.unchecked()
+    /// What is not checked yet: by [`Self::verify_log`], which reads the log only – or by the others, which read the
+    /// commits too.
+    pub fn unchecked(&self, log_only: bool) -> Vec<&'static str> {
+        self.verifier.unchecked().iter().copied().filter(|what| log_only || *what != MERGES).collect()
+    }
+
+    /// Whether a move that says it merges a proposal does so, by the commits of this copy. Why not, if not – or if it
+    /// cannot be told.
+    fn merge_holds(&self, m: &RefMove) -> Result<(), (Outcome, String)> {
+        let Some(head) = &m.merges else { return Ok(()) };
+        match brings_only(&self.repo, m.from.as_deref(), m.to.as_deref(), head) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err((Outcome::Invalid, format!("{}: {NOT_ITS_MERGE}", m.event))),
+            Err(error) => {
+                let why = format!("{}: whether it merges its proposal and nothing else is not known: {error}", m.event);
+                Err((Outcome::Undecidable, why))
+            }
+        }
     }
 
     /// `plk verify log`.
@@ -121,13 +137,42 @@ impl LocalWork {
     /// `plk verify ref <ref>`, against where the ref stands in the repository.
     pub fn verify_ref(&self, reference: &str) -> Result<Answer, AppError> {
         let current = ref_value(&self.repo, reference)?;
-        Ok(self.verifier.reference(reference, current.as_deref()))
+        let mut answer = self.verifier.reference(reference, current.as_deref());
+        for m in self.verifier.moves().iter().filter(|m| m.reference == reference && m.allowed.is_ok()) {
+            if let Err((outcome, why)) = self.merge_holds(m) {
+                answer.reasons.push(why);
+                if outcome == Outcome::Invalid || answer.outcome == Outcome::Valid {
+                    answer.outcome = outcome;
+                }
+            }
+        }
+        Ok(answer)
     }
 
     /// `plk verify deploy --request <id>`, at `now_ms` – milliseconds since 1970-01-01 UTC.
     pub fn verify_deploy(&self, request: &str, now_ms: u64) -> Result<Answer, AppError> {
         let id = request.parse().map_err(|_| AppError::Id(request.to_owned()))?;
-        Ok(self.verifier.deploy(&id, now_ms))
+        let mut answer = self.verifier.deploy(&id, now_ms);
+        // One move that holds is enough; if none does, one that may hold leaves it open.
+        let moves: Vec<_> = self.verifier.moves_behind(&id).into_iter().map(|m| self.merge_holds(m)).collect();
+        if !moves.is_empty() && moves.iter().all(Result::is_err) {
+            let failed: Vec<_> = moves.into_iter().filter_map(Result::err).collect();
+            let open = failed.iter().any(|(outcome, _)| *outcome == Outcome::Undecidable);
+            answer.outcome = match (answer.outcome, open) {
+                (Outcome::Valid, true) => Outcome::Undecidable,
+                (outcome, true) => outcome,
+                (_, false) => Outcome::Invalid,
+            };
+            answer.reasons.extend(failed.into_iter().map(|(_, why)| why));
+        }
+        Ok(answer)
+    }
+
+    /// [`Self::verify_deploy`] on the server that has the repository: it looked at every merge as it came in
+    /// ([`pre_receive`]), and may no longer have the commits of a branch that is gone.
+    pub(crate) fn may_deploy(&self, request: &str, now_ms: u64) -> Result<bool, AppError> {
+        let id = request.parse().map_err(|_| AppError::Id(request.to_owned()))?;
+        Ok(self.verifier.deploy(&id, now_ms).outcome == Outcome::Valid)
     }
 
     /// Where the repository is.
@@ -542,23 +587,20 @@ fn check_move(
     let mut reasons = Vec::new();
     let mut allowed = false;
     // A merge is allowed for what its proposal is: it brings that and nothing else.
-    let merge = |merges: Option<&str>| match merges.map(|head| brings_only(repo, change, head)) {
+    let holds = |merges: Option<&str>| match merges.map(|head| brings_only(repo, from.as_deref(), to.as_deref(), head))
+    {
         None | Some(Ok(true)) => Ok(()),
-        Some(Ok(false)) => {
-            Err("it is not the merge of its proposal and nothing else (after conflicts, merge the base \
-                                into the branch first)"
-                .to_owned())
-        }
+        Some(Ok(false)) => Err(NOT_ITS_MERGE.to_owned()),
         Some(Err(error)) => Err(error.to_string()),
     };
     for m in work.verifier.moves().iter().filter(|m| m.reference == change.reference && m.from == from && m.to == to) {
-        match m.allowed.clone().and_then(|()| merge(m.merges.as_deref())) {
+        match m.allowed.clone().and_then(|()| holds(m.merges.as_deref())) {
             Ok(()) => allowed = true,
             Err(why) => reasons.push(why),
         }
     }
     if !allowed && let Some(merges) = by_server {
-        match merge(merges) {
+        match holds(merges) {
             Ok(()) => allowed = true,
             Err(why) => reasons.push(why),
         }
@@ -586,18 +628,32 @@ fn check_move(
     Ok(())
 }
 
-/// Whether a move brings the commit `head` (`git:…`) into the ref and nothing else: its files are those of a merge
-/// without conflicts, and at most one commit is new beside those of `head` – the merge, or all of them squashed.
-fn brings_only(repo: &Path, change: &RefChange, head: &str) -> Result<bool, GitError> {
-    let head = head.strip_prefix("git:").unwrap_or(head);
-    if change.new == head {
+/// The tree without files, in repositories with SHA-256: as the source of attributes, it has none.
+const EMPTY_TREE: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
+
+const NOT_ITS_MERGE: &str = "it is not the merge of its proposal and nothing else (after conflicts, merge the base into \
+                             the branch first)";
+
+/// Whether a move brings the commit `head` into the ref and nothing else (all `git:…`): its files are those of a merge
+/// without conflicts, and at most one commit is new beside those of `head` – the merge, or all of them squashed. An
+/// error if the repository lacks commits, so that it cannot be told.
+fn brings_only(repo: &Path, from: Option<&str>, to: Option<&str>, head: &str) -> Result<bool, GitError> {
+    if to == Some(head) {
         return Ok(true);
     }
-    if RefChange::value(&change.old).is_none() || RefChange::value(&change.new).is_none() {
-        return Ok(false);
-    }
+    let (Some(from), Some(to)) = (from, to) else { return Ok(false) };
+    let [from, to, head] = [from, to, head].map(|id| id.strip_prefix("git:").unwrap_or(id));
+    // The same answer everywhere: whoever asks may have set how git merges, or have refs that replace commits.
     let git = |args: &[&str]| {
-        std::process::Command::new("git").arg("-C").arg(repo).args(args).env("GIT_CONFIG_NOSYSTEM", "1").output()
+        std::process::Command::new("git")
+            .args(["--no-replace-objects", &format!("--attr-source={EMPTY_TREE}")])
+            .args(merge::SETTINGS)
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+            .output()
     };
     let read = |args: &[&str]| -> Result<String, GitError> {
         let output = git(args)?;
@@ -606,14 +662,22 @@ fn brings_only(repo: &Path, change: &RefChange, head: &str) -> Result<bool, GitE
             false => Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned())),
         }
     };
-    let new = read(&["rev-list", "--count", &change.new, &format!("^{}", change.old), &format!("^{head}"), "--"])?;
+    // It would end the history early, and so hide commits.
+    if read(&["rev-parse", "--is-shallow-repository"])? != "false" {
+        return Err(GitError::Git("the copy is shallow: git fetch --unshallow".into()));
+    }
+    for commit in [from, to, head] {
+        read(&["cat-file", "-e", &format!("{commit}^{{commit}}")])
+            .map_err(|_| GitError::Git(format!("this copy lacks the commit {commit}")))?;
+    }
+    let new = read(&["rev-list", "--count", to, &format!("^{from}"), &format!("^{head}"), "--"])?;
     if new != "1" {
         return Ok(false);
     }
-    let merged = git(&["merge-tree", "--write-tree", "--no-messages", &change.old, head])?;
+    let merged = git(&["merge-tree", "--write-tree", "--no-messages", from, head])?;
     match merged.status.code() {
         Some(0) => {
-            let tree = read(&["rev-parse", "--verify", &format!("{}^{{tree}}", change.new)])?;
+            let tree = read(&["rev-parse", "--verify", &format!("{to}^{{tree}}")])?;
             Ok(String::from_utf8_lossy(&merged.stdout).trim() == tree)
         }
         Some(1) => Ok(false),
@@ -739,8 +803,8 @@ mod tests {
         git(&["checkout", "-q", &first]);
         let base = commit("c", "1");
         let brings = |old: &str, new: &str| {
-            let change = RefChange { old: old.into(), new: new.into(), reference: "refs/heads/main".into() };
-            brings_only(&repo, &change, &format!("git:{head}")).unwrap()
+            let [old, new] = [old, new].map(|id| format!("git:{id}"));
+            brings_only(&repo, Some(&old), Some(&new), &format!("git:{head}")).unwrap()
         };
         let tree = git(&["merge-tree", "--write-tree", &base, &head]);
         let merge = git(&["commit-tree", &tree, "-p", &base, "-p", &head, "-m", "Merge"]);
@@ -756,6 +820,25 @@ mod tests {
         for wrong in [&more, &changed, &nothing, &beside] {
             assert!(!brings(&base, wrong));
         }
+        // Whatever the person who checks has set or replaced; without all commits, there is no answer.
+        git(&["config", "merge.renames", "false"]);
+        git(&["replace", &changed, &merge]);
+        assert!(!brings(&base, &changed));
+        git(&["checkout", "-q", &first]);
+        let lines = commit("a", "one\ntwo\nthree\nfour\n");
+        git(&["mv", "a", "moved"]);
+        git(&["commit", "-q", "-m", "Rename"]);
+        let renamed = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-q", &lines]);
+        let edited = commit("a", "one\ntwo\nthree\nfour\nfive\n");
+        let tree_of_rename = git(&["-c", "merge.renames=true", "merge-tree", "--write-tree", &edited, &renamed]);
+        let merged = git(&["commit-tree", &tree_of_rename, "-p", &edited, "-p", &renamed, "-m", "Merge"]);
+        let [from, to, of] = [&edited, &merged, &renamed].map(|id| format!("git:{id}"));
+        assert!(brings_only(&repo, Some(&from), Some(&to), &of).unwrap());
+        let absent = format!("git:{}", "1".repeat(64));
+        let why = brings_only(&repo, Some(&from), Some(&to), &absent).unwrap_err().to_string();
+        assert!(why.contains("this copy lacks the commit 1111"), "{why}");
+
         // The proposal is merged already: another commit is not its merge.
         assert!(!brings(&merge, &more));
         // Conflicts are resolved on the branch.

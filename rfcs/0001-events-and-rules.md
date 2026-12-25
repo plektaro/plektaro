@@ -291,8 +291,10 @@ use `*` (within one segment) and `**` (any number of segments).
   a merge of the target.
 - **A `ref_update` with a `proposal`** brings the proposal's head and nothing else: the head itself, or one commit more –
   the merge, or all of it squashed – whose tree is that of a merge without conflicts. Otherwise an approved proposal
-  would let anything through. It takes the Git objects to tell, so a server checks it; `plk verify` does not yet
-  (**OPEN**). Conflicts are resolved on the proposal's branch.
+  would let anything through. It takes the Git objects to tell: a server checks it as the push comes in, `plk verify ref`
+  and `plk verify deploy` in a copy. Conflicts are resolved on the proposal's branch. The merge is Git's `merge-tree`
+  (the `ort` strategy) as Git does it by default, renames found, without attributes of the files. This holds for protected
+  refs.
 - **`protect.checks`** – each check named must have a `check` whose last result, when the ref is moved, is `done`: on the
   final head of the proposal that is merged, otherwise on the commit the ref is moved to. This holds for everyone, also
   for the group of `push`. One without a result – still running, never started, or a name no job has – refuses the move.
@@ -311,7 +313,8 @@ use `*` (within one segment) and `**` (any number of segments).
 2. Approvers see it – in the web app, the TUI, the apps, by notification – and sign an `approval`.
 3. Before the job gets its secrets, the verifier checks (`plk verify deploy --request <id>`):
    - the request is valid and names an environment of the rule set in force;
-   - the commit is on a ref matching `commits`, put there by a valid `ref_update`;
+   - the commit is on a ref matching `commits`, put there by a valid `ref_update` – which, if it names a proposal,
+     brings that and nothing else;
    - `threshold` distinct persons of the group approved this request; with `requester_counts = false` not the person
      behind the run;
    - no approval used is withdrawn, expired or older than `valid_for` – nor, where `valid_for` is set, signed more than
@@ -357,12 +360,12 @@ that needs it to be *detected* does not. This table goes into the user documenta
 - `plk verify log` – every record is well formed and signed by a key valid at that point; chains without forks; no
   commit of the log ref changes or removes a file.
 - `plk verify ref <ref>` – every move of the ref is a valid `ref_update` under the rules in force at the time; the
-  current value is attested.
+  current value is attested; what merges a proposal brings it and nothing else (section 8.2).
 - `plk verify deploy --request <id>` – section 9.
 - `plk verify rules` – which rule set is in force and why.
 
 The verifier is part of `plektaro-core` and of the SDK (MIT), so that other forges and CI systems can use it.
-Exit codes: 0 valid, 1 invalid, 2 not decidable (missing events).
+Exit codes: 0 valid, 1 invalid, 2 not decidable (missing events, or commits – as in a shallow copy).
 
 ## 13. Not gittuf's format
 

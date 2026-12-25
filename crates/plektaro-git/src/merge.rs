@@ -67,6 +67,21 @@ fn text(bytes: &[u8]) -> Result<String, GitError> {
     String::from_utf8(bytes.to_vec()).map_err(|_| GitError::Invalid("git answered with text that is not UTF-8"))
 }
 
+/// How plektaro merges, whatever a repository or a person has set – so that every copy that merges the same commits gets
+/// the same files, and can tell whether a merge brings its proposal and nothing else (RFC 0001, 8.2).
+pub const SETTINGS: [&str; 10] = [
+    "-c",
+    "merge.renames=true",
+    "-c",
+    "merge.directoryRenames=conflict",
+    "-c",
+    "merge.renormalize=false",
+    "-c",
+    "merge.renameLimit=7000",
+    "-c",
+    "diff.algorithm=histogram",
+];
+
 impl Repositories {
     /// The best common ancestor of two commits, if they have one.
     pub async fn merge_base(&self, repo: &Repo, a: &str, b: &str) -> Result<Option<String>, GitError> {
@@ -101,6 +116,7 @@ impl Repositories {
     pub async fn mergeable(&self, repo: &Repo, base: &str, head: &str) -> Result<Mergeable, GitError> {
         let path = self.find(repo)?;
         let mut merge = git(&path);
+        merge.args(SETTINGS);
         merge.args(["merge-tree", "--write-tree", "--name-only", "--no-messages", "--end-of-options"]);
         merge.args([object(base)?, object(head)?]);
         let result = output(merge).await?;
