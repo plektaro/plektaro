@@ -517,7 +517,8 @@ fn a_merge_waits_for_the_jobs_the_rules_ask_for() {
     let new = json!({"title": "Feature", "base": "main", "head": "feature"});
     let pull = world.expect(201, "POST", &world.repo("/pulls"), Some(ada), new)["number"].as_i64().unwrap();
     let at = |rest: &str| world.repo(&format!("/pulls/{pull}{rest}"));
-    let head = || format!("git:{}", ok(git(&work, &["rev-parse", "feature"])).trim());
+    let tip = || ok(git(&work, &["rev-parse", "feature"])).trim().to_owned();
+    let head = || format!("git:{}", tip());
     let proposal = json!({"kind": "proposal", "title": "Feature", "from": "refs/heads/feature",
         "into": "refs/heads/main", "head": head()});
     let record = json!({"record": world.record(ada, proposal)});
@@ -532,7 +533,7 @@ fn a_merge_waits_for_the_jobs_the_rules_ask_for() {
         let rules = world.expect(200, "GET", &at(""), Some(ada), Value::Null)["rules"].clone();
         assert_eq!(rules["checks"], json!([{"name": "test", "state": state}]));
         assert!(rules["refused"].as_str().unwrap().contains(why), "{rules}");
-        let answer = world.expect(409, "POST", &at("/merge"), Some(ada), json!({}));
+        let answer = world.expect(409, "POST", &at("/merge"), Some(ada), json!({"head": tip()}));
         assert!(answer.to_string().contains(why), "{answer}");
     };
     approve();
@@ -565,7 +566,7 @@ fn a_merge_waits_for_the_jobs_the_rules_ask_for() {
     approve();
     world.until(5, "test", "done");
     assert_eq!(signed("done")["rules"]["refused"], Value::Null);
-    world.expect(200, "POST", &at("/merge"), Some(ada), json!({}));
+    world.expect(200, "POST", &at("/merge"), Some(ada), json!({"head": tip()}));
     drop(runner);
     let mirror = world.path("mirror.git");
     let url = ok(git(&work, &["remote", "get-url", "origin"]));

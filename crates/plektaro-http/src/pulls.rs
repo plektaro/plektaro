@@ -357,8 +357,10 @@ pub enum MethodView {
 }
 
 /// A merge.
-#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct MergeRequest {
+    /// The full id of the head one looked at. If the branch is elsewhere by now, nothing is merged.
+    pub head: String,
     /// How; a merge commit if not given.
     #[serde(default)]
     pub method: MethodView,
@@ -756,6 +758,13 @@ pub(crate) async fn merge_pull(
     }
     let base = git.branch(repo, &pull.base).await?.ok_or_else(|| not_found(format!("no branch {}", pull.base)))?;
     let head = git.branch(repo, &pull.head).await?.ok_or_else(|| not_found(format!("no branch {}", pull.head)))?;
+    // One merges what one saw; what is checked here is also what is merged below.
+    if head != request.head {
+        let short = |id: &str| id.chars().take(10).collect::<String>();
+        let (now, seen) = (short(&head), short(&request.head));
+        let why = format!("{} is at {now} by now, not at {seen}: look at it again before you merge it", pull.head);
+        return Err(ApiError(StatusCode::CONFLICT, why));
+    }
     if git.between(repo, &base, &head).await?.1 == 0 {
         return Err(ApiError(StatusCode::CONFLICT, format!("{} has nothing that {} lacks", pull.head, pull.base)));
     }

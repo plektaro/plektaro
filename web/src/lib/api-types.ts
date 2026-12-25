@@ -1428,6 +1428,8 @@ export interface components {
         };
         /** @description A merge. */
         MergeRequest: {
+            /** @description The full id of the head one looked at. If the branch is elsewhere by now, nothing is merged. */
+            head: string;
             /** @description The commit's message; one is written if not given. */
             message?: string | null;
             /** @description How; a merge commit if not given. */

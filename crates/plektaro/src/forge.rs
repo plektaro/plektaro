@@ -215,9 +215,12 @@ pub enum PullCommand {
         #[command(flatten)]
         text: Text,
     },
-    /// Merges a pull request, if the rules allow it.
+    /// Merges the commit you have checked out, if the rules allow it. It must be the head of the pull request.
     Merge {
         number: i64,
+        /// The commit you looked at, if it is not checked out.
+        #[arg(long, default_value = "HEAD")]
+        commit: String,
         /// As one commit with every change, instead of a merge commit.
         #[arg(long)]
         squash: bool,
@@ -385,6 +388,24 @@ fn pushed(remote: &Remote, branch: &str, there: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The commit one looked at, which must be the pull request's head: one answers for what one saw, not for what the
+/// server says the head is by now.
+fn seen(remote: &Remote, detail: &PullDetailView, commit: String) -> anyhow::Result<String> {
+    let (number, head) = (detail.pull.number, &span(detail)?.head_commit);
+    // Its full id, as plk pr view shows it, needs no commit in this clone.
+    if commit == *head {
+        return Ok(commit);
+    }
+    let seen = remote.commit(&commit)?;
+    anyhow::ensure!(
+        seen == *head,
+        "{commit} is {}, but #{number} is at {}: look at that first, with plk pr checkout {number}",
+        short(&seen),
+        short(&line(head))
+    );
+    Ok(seen)
+}
+
 fn show(remote: &Remote, detail: &PullDetailView) {
     let pull = &detail.pull;
     println!("{}", pull_line(pull));
@@ -510,15 +531,7 @@ pub async fn pull(place: &Place, what: PullCommand) -> anyhow::Result<()> {
         }
         PullCommand::Review { number, approve, commit, text, signing, .. } => {
             let detail = detail(number).await?;
-            let head = &span(&detail)?.head_commit;
-            // One answers for what one saw, not for what the server says the head is by now.
-            let seen = remote.commit(&commit)?;
-            anyhow::ensure!(
-                seen == *head,
-                "{commit} is {}, but #{number} is at {}: look at that first, with plk pr checkout {number}",
-                short(&seen),
-                short(&line(head))
-            );
+            let seen = seen(&remote, &detail, commit)?;
             let text = text.read()?.unwrap_or_default().trim().to_owned();
             let verdict = if approve { "approve" } else { "changes" };
             let record = match signs(&remote, signing).await? {
@@ -560,8 +573,10 @@ pub async fn pull(place: &Place, what: PullCommand) -> anyhow::Result<()> {
                 remote.send("POST", &format!("pulls/{number}/comments"), &json!({"body": text})).await?;
             println!("commented on #{number}");
         }
-        PullCommand::Merge { number, squash, message } => {
-            let body = json!({"method": if squash { "squash" } else { "merge" }, "message": message});
+        PullCommand::Merge { number, commit, squash, message } => {
+            let head = seen(&remote, &detail(number).await?, commit)?;
+            let method = if squash { "squash" } else { "merge" };
+            let body = json!({"head": head, "method": method, "message": message});
             let pull: PullView = remote.send("POST", &format!("pulls/{number}/merge"), &body).await?;
             println!("{}", pull_line(&pull));
             println!("as {}", line(pull.merge_commit.as_deref().unwrap_or_default()));

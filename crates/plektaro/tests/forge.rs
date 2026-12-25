@@ -196,7 +196,12 @@ fn a_change_goes_from_issue_to_merge_in_the_terminal() {
     let seen = ok(plektaro(&ada, &["pr", "view", "3"]));
     assert!(seen.contains("proposal signed") && seen.contains("(an earlier commit), signed by lin"), "{seen}");
     assert!(!seen.contains("may not be merged"), "{seen}");
-    let merged = ok(plektaro(&ada, &["pr", "merge", "3", "--squash"]));
+    // She merges the commit she has, too – not an earlier one, nor from another branch, unless she names it.
+    let head = ok(git(&ada, &["rev-parse", "fix"])).trim().to_owned();
+    refused(plektaro(&ada, &["pr", "merge", "3", "--commit", "fix~1"]), "look at that first");
+    ok(git(&ada, &["checkout", "-q", "main"]));
+    refused(plektaro(&ada, &["pr", "merge", "3"]), "plk pr checkout 3");
+    let merged = ok(plektaro(&ada, &["pr", "merge", "3", "--squash", "--commit", &head]));
     assert!(merged.starts_with("#3\tmerged"), "{merged}");
     assert_eq!(ok(plektaro(&ada, &["issue", "list", "--state", "closed"])), "#1\tdone\tIt is wrong\n");
 

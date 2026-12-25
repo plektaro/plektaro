@@ -250,7 +250,9 @@ fn a_server_signs_the_moves_it_lets_through() {
     }
     let merge = |number: u32| {
         let path = format!("/api/v1/repos/ada/notes/pulls/{number}/merge");
-        post(&server.1, &path, Some(&token), r#"{"method":"squash"}"#)
+        let head = ok(git(&work, &["rev-parse", "feature"]));
+        let body = serde_json::json!({"head": head.trim(), "method": "squash"});
+        post(&server.1, &path, Some(&token), &body.to_string())
     };
     let frozen = merge(2);
     assert!(frozen.starts_with("HTTP/1.1 409") && frozen.contains("protected"), "{frozen}");
@@ -394,7 +396,11 @@ fn signed_reviews_let_a_merge_through() {
     );
     assert!(made.starts_with("HTTP/1.1 201"), "{made}");
     let pulls = "/api/v1/repos/ada/notes/pulls/1";
-    let merge = || post(address, &format!("{pulls}/merge"), Some(ada), "{}");
+    let merge = || {
+        let head = ok(git(&work, &["rev-parse", "feature"]));
+        let body = serde_json::json!({"head": head.trim()});
+        post(address, &format!("{pulls}/merge"), Some(ada), &body.to_string())
+    };
     let refused = merge();
     assert!(refused.starts_with("HTTP/1.1 409") && refused.contains("only merges of proposals"), "{refused}");
     let head = |work: &Path| format!("git:{}", ok(git(work, &["rev-parse", "feature"])).trim());
@@ -515,7 +521,9 @@ fn signed_reviews_let_a_merge_through() {
     let review = serde_json::json!({"verdict": "approve", "record": sign_as_browser(address, lin, &lin_seed, review)});
     let approved = post(address, &format!("{pulls}/reviews"), Some(lin), &review.to_string());
     assert!(approved.starts_with("HTTP/1.1 201"), "{approved}");
-    let squashed = post(address, &format!("{pulls}/merge"), Some(ada), r#"{"method":"squash"}"#);
+    let small = ok(git(&work, &["rev-parse", "small"])).trim().to_owned();
+    let squash = serde_json::json!({"head": small, "method": "squash"});
+    let squashed = post(address, &format!("{pulls}/merge"), Some(ada), &squash.to_string());
     assert!(squashed.starts_with("HTTP/1.1 200"), "{squashed}");
     ok(git(&work, &["push", "-q", "origin", ":small"]));
     let served = data.join("ada").join("notes.git");
@@ -532,7 +540,6 @@ fn signed_reviews_let_a_merge_through() {
     assert!(code == Some(0), "{said}");
 
     // Only squashed heads are kept, and no one changes, deletes or adds to them.
-    let small = ok(git(&work, &["rev-parse", "small"])).trim().to_owned();
     let kept = ok(git(&served, &["for-each-ref", "--format=%(refname)", "refs/plektaro/merged"]));
     assert_eq!(kept.trim(), format!("refs/plektaro/merged/{small}"));
     let other = ok(git(&work, &["rev-parse", "other"])).trim().to_owned();

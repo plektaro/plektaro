@@ -37,7 +37,7 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/plekt
 | POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/reviews` | a verdict on its head: `{"verdict": "approve\|changes\|comment", "body"}`, signed with `"record"` |
 | POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/proposal` | links it to its proposal: `{"record"}`, a `proposal` signed by its author |
 | GET | `/api/v1/repos/{owner}/{name}/work` | the work: its id, name, the records of `refs/plektaro/log` and the keys it knows |
-| POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/merge` | merges it: `{"method": "merge\|squash"}` |
+| POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/merge` | merges it: `{"head": "<commit>", "method": "merge\|squash"}` – 409 if the branch is not at `head`, the full id of the commit you looked at |
 | GET, POST | `/api/v1/repos/{owner}/{name}/deployments` | the environments and the deployments asked for; asks for one: `{"record"}` |
 | POST | `/api/v1/repos/{owner}/{name}/deployments/{request}/approvals` | approves it: `{"record"}`, an `approval` |
 | POST | `/api/v1/repos/{owner}/{name}/deployments/{request}/withdrawals` | takes an approval back: `{"record"}`, an `approval_withdrawn` |

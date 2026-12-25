@@ -5886,7 +5886,14 @@
       "MergeRequest": {
         "type": "object",
         "description": "A merge.",
+        "required": [
+          "head"
+        ],
         "properties": {
+          "head": {
+            "type": "string",
+            "description": "The full id of the head one looked at. If the branch is elsewhere by now, nothing is merged."
+          },
           "message": {
             "type": [
               "string",

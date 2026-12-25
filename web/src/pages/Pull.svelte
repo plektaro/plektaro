@@ -40,6 +40,9 @@
   }
   const pull = $derived(detail?.pull);
   const head = $derived(detail?.compare?.head_commit ?? null);
+  /** The head this page showed first: only that is merged, and a newer one only after the person asked to see it. */
+  let seen = $state<string | null>(null);
+  const moved = $derived(pull?.state === "open" && !!head && head !== seen);
   const me = $derived(session.user?.handle ?? null);
   const mine = $derived(!!me && pull?.author === me);
   const writer = $derived(detail?.permission === "write" || detail?.permission === "admin");
@@ -83,7 +86,15 @@
   async function load() {
     const { data, error: problem } = await api.GET("/api/v1/repos/{owner}/{name}/pulls/{number}", at());
     detail = data ?? null;
-    error = problem?.error ?? "";
+    seen ??= head;
+    // An action's error stays: it is shown after this.
+    if (problem) error = problem.error;
+  }
+
+  function showNewer() {
+    seen = head;
+    diff = null;
+    error = "";
   }
 
   async function propose() {
@@ -152,10 +163,11 @@
   }
 
   async function merge() {
+    if (!seen) return;
     busy = true;
     const { error: problem } = await api.POST("/api/v1/repos/{owner}/{name}/pulls/{number}/merge", {
       ...at(),
-      body: { method },
+      body: { head: seen, method },
     });
     busy = false;
     error = problem?.error ?? "";
@@ -207,6 +219,15 @@
     <a href={href([owner, name, "pull", String(number)], { tab: "files" })} class:active={tab === "files"}>Files</a>
   </nav>
   {#if error}<p class="error">{error}</p>{/if}
+  {#if moved && head}
+    <p class="panel row">
+      <span>
+        <span class="mono">{pull.head}</span> moved on to <span class="mono">{short(head)}</span> since you opened this
+        page{seen ? ` at ${short(seen)}` : ""}. Look at it before you review or merge.
+      </span>
+      <button onclick={showNewer}>Show {short(head)}</button>
+    </p>
+  {/if}
 
   {#if tab === "commits"}
     {#if detail.compare}
@@ -287,7 +308,7 @@
               <option value="merge">Merge commit</option>
               <option value="squash">Squash into one commit</option>
             </select>
-            <button onclick={merge} disabled={busy || !!detail.rules?.refused}>{busy ? "Merging…" : "Merge"}</button>
+            <button onclick={merge} disabled={busy || moved || !!detail.rules?.refused}>{busy ? "Merging…" : "Merge"}</button>
           </div>
         {/if}
       </section>
@@ -341,7 +362,7 @@
             {#if signer.signs && pull.proposal}
               <label><input type="checkbox" bind:checked={signing} /> Sign it</label>
             {/if}
-            <button type="submit">Send the review</button>
+            <button type="submit" disabled={moved}>Send the review</button>
           </div>
         </form>
       {/if}

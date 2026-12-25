@@ -694,7 +694,16 @@ async fn pull_requests_are_opened_reviewed_and_merged() {
     assert_eq!(detail["comments"][0]["line"], 1);
 
     // Merged with a merge commit: main moves, and the pull request remembers what it merged.
-    let (status, body) = call(&router, "POST", "/api/v1/repos/ada/notes/pulls/1/merge", Some("{}")).await;
+    // Only the head one saw is merged: not one that is not named, nor another.
+    let merge = "/api/v1/repos/ada/notes/pulls/1/merge";
+    let of = |head: &str, method: &str| format!(r#"{{"head":"{head}","method":"{method}"}}"#);
+    assert_eq!(call(&router, "POST", merge, Some("{}")).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    let earlier = detail["compare"]["base_commit"].as_str().unwrap();
+    let (status, body) = call(&router, "POST", merge, Some(&of(earlier, "merge"))).await;
+    assert!(status == StatusCode::CONFLICT && body.contains("feature is at") && body.contains("by now"), "{body}");
+    let still = json(&call(&router, "GET", "/api/v1/repos/ada/notes/pulls/1", None).await.1);
+    assert_eq!((&still["pull"]["state"], &still["compare"]), (&"open".into(), &detail["compare"]));
+    let (status, body) = call(&router, "POST", merge, Some(&of(&head, "merge"))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let merged = json(&body);
     assert_eq!((merged["state"].as_str(), merged["head_commit"].as_str()), (Some("merged"), Some(head.as_str())));
@@ -714,10 +723,7 @@ async fn pull_requests_are_opened_reviewed_and_merged() {
     // A merged one still shows what it brought.
     let detail = json(&call(&router, "GET", "/api/v1/repos/ada/notes/pulls/1", None).await.1);
     assert_eq!((detail["compare"]["total"].as_u64(), detail["compare"]["mergeable"].is_null()), (Some(1), true));
-    assert_eq!(
-        call(&router, "POST", "/api/v1/repos/ada/notes/pulls/1/merge", Some("{}")).await.0,
-        StatusCode::CONFLICT
-    );
+    assert_eq!(call(&router, "POST", merge, Some(&of(&head, "merge"))).await.0, StatusCode::CONFLICT);
 
     // Two issues, with the next numbers; merging the second pull request into main closes the one it names.
     for number in [4, 5] {
@@ -729,8 +735,9 @@ async fn pull_requests_are_opened_reviewed_and_merged() {
     assert_eq!(call(&router, "PATCH", "/api/v1/repos/ada/notes/pulls/2", Some(names)).await.0, StatusCode::OK);
 
     // Squashed: one commit on main. Then the other changes the same line: it no longer merges.
-    let squash = r#"{"method":"squash"}"#;
-    let (status, body) = call(&router, "POST", "/api/v1/repos/ada/notes/pulls/2/merge", Some(squash)).await;
+    let detail = json(&call(&router, "GET", "/api/v1/repos/ada/notes/pulls/2", None).await.1);
+    let squash = of(detail["compare"]["head_commit"].as_str().unwrap(), "squash");
+    let (status, body) = call(&router, "POST", "/api/v1/repos/ada/notes/pulls/2/merge", Some(&squash)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let open = json(&call(&router, "GET", "/api/v1/repos/ada/notes/issues", None).await.1);
     assert_eq!((open.as_array().unwrap().len(), open[0]["number"].as_i64()), (1, Some(5)));
@@ -739,7 +746,8 @@ async fn pull_requests_are_opened_reviewed_and_merged() {
     let detail = json(&call(&router, "GET", "/api/v1/repos/ada/notes/pulls/3", None).await.1);
     assert_eq!(detail["compare"]["mergeable"]["clean"], false);
     assert_eq!(detail["compare"]["mergeable"]["conflicts"][0], "a.txt");
-    let (status, body) = call(&router, "POST", "/api/v1/repos/ada/notes/pulls/3/merge", Some(squash)).await;
+    let squash = of(detail["compare"]["head_commit"].as_str().unwrap(), "squash");
+    let (status, body) = call(&router, "POST", "/api/v1/repos/ada/notes/pulls/3/merge", Some(&squash)).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(body.contains("a.txt"), "{body}");
 

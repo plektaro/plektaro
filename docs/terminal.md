@@ -20,11 +20,15 @@ plk pr view 8                           # commits, reviews, checks, and what the
 plk pr checkout 8                       # someone else looks at it …
 plk pr diff 8
 plk pr review 8 --approve               # … and answers for the commit they have checked out
-plk pr merge 8 --squash
+plk pr merge 8 --squash                 # merges the commit you have checked out
 ```
 
 `plk issue --help` and `plk pr --help` list the rest. Longer texts come from a file: `--body-file text.md`, or `-` for standard
 input.
+
+`plk pr merge` merges what you looked at: the commit you have checked out, or the one `--commit <id>` names – `plk pr view`
+shows the head's id. If the branch is elsewhere, because someone pushed meanwhile, nothing is merged. The server checks that
+again at the merge itself. In the browser, the page says so when the branch moved on, and merges only after you had it shown.
 
 ## The token
 
