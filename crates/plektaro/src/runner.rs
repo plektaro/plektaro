@@ -347,7 +347,7 @@ mod tests {
             let cache = caches.take("ada/notes", "", name).unwrap();
             let deep = cache.path.join("deep");
             std::fs::create_dir_all(&deep).unwrap();
-            std::fs::write(deep.join("file"), [0; 1000]).unwrap();
+            std::fs::write(deep.join("file"), [0; 100_000]).unwrap();
             std::fs::hard_link(deep.join("file"), deep.join("again")).unwrap();
             #[cfg(unix)]
             std::fs::set_permissions(&deep, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
@@ -360,7 +360,8 @@ mod tests {
             path
         };
         let one = size(&fill(&caches, "measure").path);
-        assert!((1000..2000).contains(&one), "{one}");
+        // The file once, for all its two names, and what the folders themselves take: next to nothing, or 4 KiB each.
+        assert!((100_000..150_000).contains(&one), "{one}");
         caches.limit = 2 * one + one / 2;
         let (old, busy, new) = (fill(&caches, "old"), fill(&caches, "busy"), fill(&caches, "new"));
         let measured = age(caches.take("ada/notes", "", "measure").unwrap(), 400);
