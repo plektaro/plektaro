@@ -1200,6 +1200,8 @@ impl Jobs {
 
     /// Asks for the deployment of a job in the work's log, for the person whose push started it.
     async fn ask(&self, job: &JobRow) -> Result<(), AppError> {
+        // One that lacks the repository cannot ask, and must not keep the others from it.
+        self.git.repositories.find(&job.repo()?)?;
         // Of several instances, one asks; if it stops over it, another does after a while.
         let mine = change!(
             &self.database,
@@ -1271,6 +1273,7 @@ impl Jobs {
 
     /// Signs into the work's log how the deployment of a job ended; one that never ran failed.
     async fn report(&self, job: &JobRow) -> Result<(), AppError> {
+        self.git.repositories.find(&job.repo()?)?;
         let sql = "UPDATE plektaro_jobs SET reported = $2 WHERE id = $1 AND reported <> $2";
         if change!(&self.database, sql, &job.id, true)? == 0 {
             return Ok(());
@@ -1398,7 +1401,7 @@ mod tests {
         let work = root.join("work");
         std::fs::create_dir_all(work.join(".plektaro")).unwrap();
         std::fs::write(work.join(CI_FILE), FILE).unwrap();
-        let run = |args: &[&str]| {
+        let run_git = |args: &[&str]| {
             let mut command = std::process::Command::new("git");
             command.args(["-c", "user.name=T", "-c", "user.email=t@example.org"]).args(args).current_dir(&work);
             let output =
@@ -1406,13 +1409,14 @@ mod tests {
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
             String::from_utf8(output.stdout).unwrap().trim().to_owned()
         };
-        run(&["init", "-q", "--object-format=sha256"]);
-        run(&["add", "."]);
-        run(&["commit", "-q", "-m", "Jobs"]);
-        run(&["push", "-q", git.repositories.find(&repo).unwrap().to_str().unwrap(), "HEAD:refs/heads/main"]);
-        let commit = run(&["rev-parse", "HEAD"]);
+        run_git(&["init", "-q", "--object-format=sha256"]);
+        run_git(&["add", "."]);
+        run_git(&["commit", "-q", "-m", "Jobs"]);
+        let served = git.repositories.find(&repo).unwrap().to_str().unwrap().to_owned();
+        run_git(&["push", "-q", &served, "HEAD:refs/heads/main"]);
+        let commit = run_git(&["rev-parse", "HEAD"]);
 
-        let jobs = Jobs::open(git, database, root).unwrap();
+        let jobs = Jobs::open(git, database.clone(), root).unwrap();
         jobs.set_url("https://code.example.org/");
         assert_eq!(jobs.start(&repo, "refs/tags/v1", &commit, None).await.unwrap(), None);
         assert_eq!(jobs.start(&repo, "refs/heads/main", &commit, Some("ada")).await.unwrap(), Some(1));
@@ -1518,6 +1522,21 @@ mod tests {
         jobs.remove_runner_token(&owner, &made.id).await.unwrap();
         assert_eq!(queue.runner_holding(job.id, &owner).await.unwrap(), None);
         assert!(queue.claim_for_runner(plain, &owner, LEASE).await.is_err());
+
+        // A server on the same database that lacks the repository does not hold up the one that has it.
+        std::fs::write(work.join(CI_FILE), "[job.d]\nrun = 'true'\nenvironment = 'production'").unwrap();
+        run_git(&["commit", "-q", "-a", "-m", "Deploy"]);
+        run_git(&["push", "-q", &served, "HEAD:refs/heads/main"]);
+        let commit = run_git(&["rev-parse", "HEAD"]);
+        let started = jobs.start(&repo, "refs/heads/main", &commit, None).await.unwrap().unwrap();
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let other =
+            Jobs::open(crate::Workspace::open(&elsewhere).unwrap().git().unwrap(), database, &elsewhere).unwrap();
+        other.round().await.unwrap();
+        jobs.round().await.unwrap();
+        // It was asked for: the repository has no work, so it fails at once.
+        assert_eq!(jobs.run(&repo, started).await.unwrap().jobs[0].state, JobState::Failed);
     }
 
     fn folder(name: &str) -> std::path::PathBuf {
