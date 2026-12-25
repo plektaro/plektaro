@@ -34,7 +34,7 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/plekt
 | GET, PATCH | `/api/v1/repos/{owner}/{name}/pulls/{number}` | one with its commits, reviews, comments and what the work's rules say to a merge (`rules`: the checks, `refused`); changes title, text or `state` (`closed`, `open`) |
 | GET | `/api/v1/repos/{owner}/{name}/pulls/{number}/diff` | what it changes |
 | POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/comments` | a comment; on a line with `path`, `line`, `side` (`old`, `new`) and `commit` |
-| POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/reviews` | a verdict on its head: `{"verdict": "approve\|changes\|comment", "body"}`, signed with `"record"` |
+| POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/reviews` | a verdict on its head: `{"head": "<commit>", "verdict": "approve\|changes\|comment", "body"}`, signed with `"record"` – 409 if the branch is not at `head`, as for a merge |
 | POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/proposal` | links it to its proposal: `{"record"}`, a `proposal` signed by its author |
 | GET | `/api/v1/repos/{owner}/{name}/work` | the work: its id, name, the records of `refs/plektaro/log` and the keys it knows |
 | POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/merge` | merges it: `{"head": "<commit>", "method": "merge\|squash"}` – 409 if the branch is not at `head`, the full id of the commit you looked at |

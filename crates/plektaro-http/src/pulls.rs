@@ -383,9 +383,11 @@ pub struct NewComment {
     pub commit: Option<String>,
 }
 
-/// A new review of the pull request's head as it stands.
+/// A new review of the pull request's head.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct NewReview {
+    /// The full id of the head one looked at. If the branch is elsewhere by now, the review is not taken.
+    pub head: String,
     /// The verdict.
     pub verdict: VerdictView,
     /// What it says; needed unless it approves.
@@ -737,6 +739,16 @@ pub(crate) async fn change_pull(
     Ok(Json(pull.into()))
 }
 
+/// Checks that `branch` is still at the commit one has `seen`: one answers for what one looked at.
+fn saw(branch: &str, now: &str, seen: &str) -> Result<(), ApiError> {
+    if now == seen {
+        return Ok(());
+    }
+    let short = |id: &str| id.chars().take(10).collect::<String>();
+    let why = format!("{branch} is at {} by now, not at {}: look at it again first", short(now), short(seen));
+    Err(ApiError(StatusCode::CONFLICT, why))
+}
+
 /// Merges a pull request – for those who may write, and only as the work's rules allow them to move the base.
 #[utoipa::path(post, path = "/api/v1/repos/{owner}/{name}/pulls/{number}/merge", request_body = MergeRequest,
     params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
@@ -759,12 +771,7 @@ pub(crate) async fn merge_pull(
     let base = git.branch(repo, &pull.base).await?.ok_or_else(|| not_found(format!("no branch {}", pull.base)))?;
     let head = git.branch(repo, &pull.head).await?.ok_or_else(|| not_found(format!("no branch {}", pull.head)))?;
     // One merges what one saw; what is checked here is also what is merged below.
-    if head != request.head {
-        let short = |id: &str| id.chars().take(10).collect::<String>();
-        let (now, seen) = (short(&head), short(&request.head));
-        let why = format!("{} is at {now} by now, not at {seen}: look at it again before you merge it", pull.head);
-        return Err(ApiError(StatusCode::CONFLICT, why));
-    }
+    saw(&pull.head, &head, &request.head)?;
     if git.between(repo, &base, &head).await?.1 == 0 {
         return Err(ApiError(StatusCode::CONFLICT, format!("{} has nothing that {} lacks", pull.head, pull.base)));
     }
@@ -847,7 +854,7 @@ pub(crate) async fn comment(
     Ok((StatusCode::CREATED, Json(comment.into())))
 }
 
-/// Reviews a pull request's head as it stands – not one's own.
+/// Reviews a pull request's head – not one's own, and only the head as it stands.
 #[utoipa::path(post, path = "/api/v1/repos/{owner}/{name}/pulls/{number}/reviews", request_body = NewReview,
     params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
     responses((status = 201, body = ReviewView), (status = 401, body = Problem), (status = 404, body = Problem),
@@ -867,6 +874,7 @@ pub(crate) async fn review(
         return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, "one does not approve or reject one's own".into()));
     }
     let head = git.branch(repo, &pull.head).await?.ok_or_else(|| not_found(format!("no branch {}", pull.head)))?;
+    saw(&pull.head, &head, &new.head)?;
     let verdict: Verdict = new.verdict.into();
     let signed = match new.record {
         None => None,

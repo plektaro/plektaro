@@ -40,7 +40,7 @@
   }
   const pull = $derived(detail?.pull);
   const head = $derived(detail?.compare?.head_commit ?? null);
-  /** The head this page showed first: only that is merged, and a newer one only after the person asked to see it. */
+  /** The head this page showed first: only that is reviewed or merged, and a newer one only after the person asked to see it. */
   let seen = $state<string | null>(null);
   const moved = $derived(pull?.state === "open" && !!head && head !== seen);
   const me = $derived(session.user?.handle ?? null);
@@ -142,10 +142,11 @@
 
   async function judge(event: SubmitEvent) {
     event.preventDefault();
+    if (!seen) return;
     let record: string | null = null;
-    if (signer.signs && signing && pull?.proposal && head) {
+    if (signer.signs && signing && pull?.proposal) {
       const text = review.trim();
-      const payload = { kind: "review", proposal: pull.proposal, head: `git:${head}`, verdict, ...(text ? { text } : {}) };
+      const payload = { kind: "review", proposal: pull.proposal, head: `git:${seen}`, verdict, ...(text ? { text } : {}) };
       try {
         record = await signer.sign(payload);
       } catch (problem) {
@@ -155,7 +156,7 @@
     }
     const { error: problem } = await api.POST("/api/v1/repos/{owner}/{name}/pulls/{number}/reviews", {
       ...at(),
-      body: { verdict, body: review, record },
+      body: { head: seen, verdict, body: review, record },
     });
     error = problem?.error ?? "";
     if (!problem) review = "";

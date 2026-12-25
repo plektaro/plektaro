@@ -562,7 +562,7 @@ pub async fn pull(place: &Place, what: PullCommand) -> anyhow::Result<()> {
                 }
             };
             let signed = if record.is_some() { "signed" } else { "not signed" };
-            let body = json!({"verdict": verdict, "body": text, "record": record});
+            let body = json!({"head": seen, "verdict": verdict, "body": text, "record": record});
             let _: serde_json::Value = remote.send("POST", &format!("pulls/{number}/reviews"), &body).await?;
             let done = if approve { "approved" } else { "asked for changes to" };
             println!("{done} #{number} at {}, {signed}", short(&seen));

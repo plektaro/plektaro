@@ -385,7 +385,12 @@ async fn organisations_teams_and_private_repositories() {
     assert_eq!(status(as_("lin", "POST", "/api/v1/repos/falk/site/pulls", page)).await, StatusCode::CREATED);
     assert_eq!(status(as_("sam", "GET", "/api/v1/repos/falk/site/pulls", None)).await, StatusCode::NOT_FOUND);
     assert_eq!(status(as_("", "GET", "/api/v1/repos/falk/site/pulls/1", None)).await, StatusCode::NOT_FOUND);
-    let approve = Some(r#"{"verdict":"approve"}"#);
+    let page = serde_json::from_str::<serde_json::Value>(
+        &body(as_("ada", "GET", "/api/v1/repos/falk/site/pulls/1", None)).await,
+    )
+    .unwrap();
+    let approve = format!(r#"{{"head":{},"verdict":"approve"}}"#, page["compare"]["head_commit"]);
+    let approve = Some(approve.as_str());
     let own = status(as_("lin", "POST", "/api/v1/repos/falk/site/pulls/1/reviews", approve)).await;
     assert_eq!(own, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
@@ -684,12 +689,17 @@ async fn pull_requests_are_opened_reviewed_and_merged() {
         call(&router, "POST", "/api/v1/repos/ada/notes/pulls/1/comments", Some(half)).await.0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    let approve = r#"{"verdict":"approve"}"#;
-    assert_eq!(
-        call(&router, "POST", "/api/v1/repos/ada/notes/pulls/1/reviews", Some(approve)).await.0,
-        StatusCode::CREATED
-    );
+    // Only the head one saw is reviewed: not one that is not named, nor another.
+    let reviews = "/api/v1/repos/ada/notes/pulls/1/reviews";
+    let of = |head: &str| format!(r#"{{"head":"{head}","verdict":"approve"}}"#);
+    let unnamed = r#"{"verdict":"approve"}"#;
+    assert_eq!(call(&router, "POST", reviews, Some(unnamed)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    let earlier = detail["compare"]["base_commit"].as_str().unwrap();
+    let (status, body) = call(&router, "POST", reviews, Some(&of(earlier))).await;
+    assert!(status == StatusCode::CONFLICT && body.contains("feature is at") && body.contains("by now"), "{body}");
+    assert_eq!(call(&router, "POST", reviews, Some(&of(&head))).await.0, StatusCode::CREATED);
     let detail = json(&call(&router, "GET", "/api/v1/repos/ada/notes/pulls/1", None).await.1);
+    assert_eq!(detail["reviews"].as_array().unwrap().len(), 1);
     assert_eq!(detail["reviews"][0]["commit"].as_str(), Some(head.as_str()));
     assert_eq!(detail["comments"][0]["line"], 1);
 

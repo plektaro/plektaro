@@ -3486,7 +3486,7 @@
         "tags": [
           "pulls"
         ],
-        "summary": "Reviews a pull request's head as it stands – not one's own.",
+        "summary": "Reviews a pull request's head – not one's own, and only the head as it stands.",
         "operationId": "review",
         "parameters": [
           {
@@ -6134,14 +6134,19 @@
       },
       "NewReview": {
         "type": "object",
-        "description": "A new review of the pull request's head as it stands.",
+        "description": "A new review of the pull request's head.",
         "required": [
+          "head",
           "verdict"
         ],
         "properties": {
           "body": {
             "type": "string",
             "description": "What it says; needed unless it approves."
+          },
+          "head": {
+            "type": "string",
+            "description": "The full id of the head one looked at. If the branch is elsewhere by now, the review is not taken."
           },
           "record": {
             "type": [

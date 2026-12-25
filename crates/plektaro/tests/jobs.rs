@@ -525,7 +525,7 @@ fn a_merge_waits_for_the_jobs_the_rules_ask_for() {
     let proposal = world.expect(200, "POST", &at("/proposal"), Some(ada), record)["proposal"].clone();
     let approve = || {
         let review = json!({"kind": "review", "proposal": proposal, "head": head(), "verdict": "approve"});
-        let review = json!({"verdict": "approve", "record": world.record(lin, review)});
+        let review = json!({"head": tip(), "verdict": "approve", "record": world.record(lin, review)});
         world.expect(201, "POST", &at("/reviews"), Some(lin), review);
     };
     // What the page shows and what a merge says.

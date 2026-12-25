@@ -647,7 +647,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Reviews a pull request's head as it stands – not one's own. */
+        /** Reviews a pull request's head – not one's own, and only the head as it stands. */
         post: operations["review"];
         delete?: never;
         options?: never;
@@ -1520,10 +1520,12 @@ export interface components {
             /** @description Whether only those with a permission on it see it; a server without accounts has no private repositories. */
             private?: boolean;
         };
-        /** @description A new review of the pull request's head as it stands. */
+        /** @description A new review of the pull request's head. */
         NewReview: {
             /** @description What it says; needed unless it approves. */
             body?: string;
+            /** @description The full id of the head one looked at. If the branch is elsewhere by now, the review is not taken. */
+            head: string;
             /**
              * @description The same review signed: a `review` record of its proposal and head, with this verdict and text (RFC 0001,
              *     7.4), signed by a key of the work – the caller's own on a server with accounts.

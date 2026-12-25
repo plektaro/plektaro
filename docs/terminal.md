@@ -28,7 +28,7 @@ input.
 
 `plk pr merge` merges what you looked at: the commit you have checked out, or the one `--commit <id>` names – `plk pr view`
 shows the head's id. If the branch is elsewhere, because someone pushed meanwhile, nothing is merged. The server checks that
-again at the merge itself. In the browser, the page says so when the branch moved on, and merges only after you had it shown.
+again at the merge itself, and for a review, signed or not. In the browser, the page says so when the branch moved on, and takes a review or a merge only after you had it shown.
 
 ## The token
 

@@ -422,14 +422,14 @@ fn signed_reviews_let_a_merge_through() {
     let id = signed.split(r#""proposal":""#).nth(1).unwrap().split('"').next().unwrap().to_owned();
 
     // Lin approves its head, signed in her browser.
-    let review = |head: String| {
-        let payload = serde_json::json!({"kind": "review", "proposal": id, "head": head, "verdict": "approve"});
+    let review = |signed: String| {
+        let payload = serde_json::json!({"kind": "review", "proposal": id, "head": signed, "verdict": "approve"});
         let record = sign_as_browser(address, lin, &lin_seed, payload);
         post(
             address,
             &format!("{pulls}/reviews"),
             Some(lin),
-            &serde_json::json!({"verdict": "approve", "record": record}).to_string(),
+            &serde_json::json!({"head": head(&work)[4..], "verdict": "approve", "record": record}).to_string(),
         )
     };
     let approved = review(head(&work));
@@ -518,10 +518,11 @@ fn signed_reviews_let_a_merge_through() {
     let signed = post(address, &format!("{pulls}/proposal"), Some(ada), &body(&record));
     let id = signed.split(r#""proposal":""#).nth(1).unwrap().split('"').next().unwrap().to_owned();
     let review = serde_json::json!({"kind": "review", "proposal": id, "head": at("small"), "verdict": "approve"});
-    let review = serde_json::json!({"verdict": "approve", "record": sign_as_browser(address, lin, &lin_seed, review)});
+    let record = sign_as_browser(address, lin, &lin_seed, review);
+    let small = ok(git(&work, &["rev-parse", "small"])).trim().to_owned();
+    let review = serde_json::json!({"head": small, "verdict": "approve", "record": record});
     let approved = post(address, &format!("{pulls}/reviews"), Some(lin), &review.to_string());
     assert!(approved.starts_with("HTTP/1.1 201"), "{approved}");
-    let small = ok(git(&work, &["rev-parse", "small"])).trim().to_owned();
     let squash = serde_json::json!({"head": small, "method": "squash"});
     let squashed = post(address, &format!("{pulls}/merge"), Some(ada), &squash.to_string());
     assert!(squashed.starts_with("HTTP/1.1 200"), "{squashed}");
