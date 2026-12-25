@@ -13,6 +13,8 @@ use crate::GitError;
 
 /// The ref that holds a work's log.
 pub const LOG_REF: &str = "refs/plektaro/log";
+/// Where the commits of squashed proposals stay: `refs/plektaro/merged/<commit>`, at the commit of its name.
+pub const MERGED_REFS: &str = "refs/plektaro/merged/";
 
 fn git(repo: &Path) -> Command {
     let mut command = Command::new("git");
@@ -313,6 +315,17 @@ pub fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Result<bool
 }
 
 /// An object id as git writes it: 40 or 64 lower-case hexadecimal digits – nothing that could be taken for an option.
+/// Keeps `commit` and what it is made of, whatever becomes of the branches that have it ([`MERGED_REFS`]).
+pub fn keep_commit(repo: &Path, commit: &str) -> Result<(), GitError> {
+    let mut command = git(repo);
+    command.args(["update-ref", &format!("{MERGED_REFS}{}", object_id(commit)?), commit]);
+    let output = command.output()?;
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned())),
+    }
+}
+
 fn object_id(text: &str) -> Result<&str, GitError> {
     match (text.len() == 64 || text.len() == 40)
         && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))

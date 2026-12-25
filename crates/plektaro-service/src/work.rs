@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 
 use plektaro_git::{
     GitError,
-    log::{LOG_REF, Merged, append_log, is_ancestor, log_files_at, log_head, log_rewrites_since, merge_log, ref_value},
+    log::{
+        LOG_REF, MERGED_REFS, Merged, append_log, is_ancestor, keep_commit, log_files_at, log_head, log_rewrites_since,
+        merge_log, ref_value,
+    },
     merge,
 };
 use plektaro_sdk::{
@@ -278,7 +281,7 @@ fn server_moves(
         return (log, attested, refused);
     }
     let mut verifier = Verifier::new(&log);
-    for change in changes.iter().filter(|c| c.reference != LOG_REF) {
+    for change in changes.iter().filter(|c| c.reference != LOG_REF && !c.reference.starts_with(MERGED_REFS)) {
         let (from, to) = (RefChange::value(&change.old), RefChange::value(&change.new));
         let same = |m: &&plektaro_sdk::verify::RefMove| m.reference == change.reference && m.from == from && m.to == to;
         if verifier.moves().iter().filter(same).any(|m| m.allowed.is_ok()) {
@@ -358,6 +361,23 @@ pub fn post_receive(repo: &Path, changes: &[RefChange], server: &mut ServerPush)
         }
     }
     Err(AppError::Work("the log kept moving; the push is not recorded".into()))
+}
+
+/// After a push, as a server's post-receive hook, once the moves are in the log: keeps the commits of proposals that
+/// were squashed – no branch may have them for long, and without them no copy can tell what was merged.
+pub fn keep_merged(repo: &Path, changes: &[RefChange]) -> Result<(), AppError> {
+    let work = LocalWork::open(repo)?;
+    for m in work.verifier.moves().iter().filter(|m| m.allowed.is_ok()) {
+        let of_push = |c: &RefChange| {
+            c.reference == m.reference && RefChange::value(&c.old) == m.from && RefChange::value(&c.new) == m.to
+        };
+        let (Some(head), Some(to)) = (&m.merges, &m.to) else { continue };
+        let [head, to] = [head, to].map(|id| id.strip_prefix("git:").unwrap_or(id));
+        if changes.iter().any(of_push) && !is_ancestor(repo, head, to)? {
+            keep_commit(repo, head)?;
+        }
+    }
+    Ok(())
 }
 
 /// A record signed elsewhere – by a person's device, such as a browser's key – as the work takes it.
@@ -461,6 +481,8 @@ pub fn merge_remote_log(repo: &Path, remote: &str) -> Result<String, AppError> {
         .arg("-C")
         .arg(repo)
         .args(["fetch", "--quiet", "--no-tags", remote, &format!("+{LOG_REF}:{fetched}")])
+        // What was squashed, so that this copy can tell what was merged.
+        .arg(format!("{MERGED_REFS}*:{MERGED_REFS}*"))
         .output()
         .map_err(GitError::from)?;
     if !output.status.success() {
@@ -562,6 +584,15 @@ pub fn pre_receive(repo: &Path, changes: &[RefChange], server: Option<&mut Serve
         None => Default::default(),
     };
     for change in changes.iter().filter(|c| c.reference != LOG_REF) {
+        if let Some(name) = change.reference.strip_prefix(MERGED_REFS) {
+            // Copies rely on them. Whoever brings the log of a work to another server brings them, too.
+            let head = RefChange::value(&change.new);
+            let named = head.is_some() && work.verifier.moves().iter().any(|m| m.merges == head);
+            if change.new != name || !named {
+                refused.push(format!("{}: keeps a commit that was merged, and does not change", change.reference));
+            }
+            continue;
+        }
         let server = by_server.contains(&change.reference).then_some(merged.as_deref());
         if let Err(why) = check_move(repo, &work, rules, change, server, why_not.get(&change.reference)) {
             refused.push(format!("{}: {why}", change.reference));
@@ -667,8 +698,9 @@ fn brings_only(repo: &Path, from: Option<&str>, to: Option<&str>, head: &str) ->
         return Err(GitError::Git("the copy is shallow: git fetch --unshallow".into()));
     }
     for commit in [from, to, head] {
-        read(&["cat-file", "-e", &format!("{commit}^{{commit}}")])
-            .map_err(|_| GitError::Git(format!("this copy lacks the commit {commit}")))?;
+        read(&["cat-file", "-e", &format!("{commit}^{{commit}}")]).map_err(|_| {
+            GitError::Git(format!("this copy lacks the commit {commit} – plk log pull brings those that were squashed"))
+        })?;
     }
     let new = read(&["rev-list", "--count", to, &format!("^{from}"), &format!("^{head}"), "--"])?;
     if new != "1" {

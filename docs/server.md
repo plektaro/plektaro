@@ -173,7 +173,7 @@ still closed to them –:
    it, together with the branches it speaks of, before any other push to that repository, approval or merge there:
 
    ```sh
-   git push origin main refs/plektaro/log:refs/plektaro/log
+   git push origin main refs/plektaro/log:refs/plektaro/log 'refs/plektaro/merged/*:refs/plektaro/merged/*'
    ```
 
    `plk log pull` says “withheld or rolled back” on a device that holds more than the server does.

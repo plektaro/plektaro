@@ -55,8 +55,9 @@ proposal – or all of it squashed – and nothing else. If someone slipped some
 lacks commits, it answers `not decidable` (exit code 2) and says which:
 
 - A shallow copy needs `git fetch --unshallow`.
-- After a **squash**, the proposal's own commits are only on its branch. Once that is deleted, no new copy can tell. A
-  work that wants to be checked by others merges with a merge commit, or keeps the branch. **OPEN:** the server keeping them.
+- After a **squash**, the proposal's own commits are on its branch only. A plektaro server therefore keeps them under
+  `refs/plektaro/merged/`, also when the branch is deleted, and `plk log pull` fetches them. No one can change or delete them
+  there. Elsewhere – and for what was squashed before the server did this – keep the branch, or merge with a merge commit.
 
 A server checks the same as a push comes in. What was merged with conflicts resolved in the merge itself, before the
 server checked this, is `invalid`.

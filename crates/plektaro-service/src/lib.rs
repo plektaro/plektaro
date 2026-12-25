@@ -31,8 +31,8 @@ pub use plektaro_sdk::{
 pub use pulls::{Comment, Place, Pull, PullError, PullState, Pulls, Review, Side, Signature, TEXT_MAX, Verdict};
 pub use ssh::{SshRequest, authorized_key, ssh_command};
 pub use work::{
-    LocalWork, RefChange, ServerPush, Taken, default_key_file, load_device, merge_remote_log, new_device, post_receive,
-    pre_receive, server_key_file,
+    LocalWork, RefChange, ServerPush, Taken, default_key_file, keep_merged, load_device, merge_remote_log, new_device,
+    post_receive, pre_receive, server_key_file,
 };
 
 mod access;

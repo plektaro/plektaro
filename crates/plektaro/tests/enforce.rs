@@ -493,6 +493,58 @@ fn signed_reviews_let_a_merge_through() {
     assert!(code == Some(1) && said.contains("not the merge of its proposal"), "{said}");
     let (code, said) = deploy(at("other"));
     assert!(code == Some(1) && said.contains("not the merge of its proposal"), "{said}");
+
+    // Another proposal is squashed, its branch deleted, and the server's repository cleaned up. The server keeps its
+    // commits, so that a new copy can still tell.
+    ok(git(&work, &["checkout", "-q", "-b", "small", "other~1"]));
+    for step in ["one", "two"] {
+        std::fs::write(work.join("small"), step).unwrap();
+        ok(git(&work, &["add", "small"]));
+        ok(git(&work, &["commit", "-q", "-m", step]));
+    }
+    ok(git(&work, &["push", "-q", "origin", "small"]));
+    let new = r#"{"title":"Small","base":"main","head":"small"}"#;
+    assert!(post(address, "/api/v1/repos/ada/notes/pulls", Some(ada), new).starts_with("HTTP/1.1 201"));
+    let pulls = "/api/v1/repos/ada/notes/pulls/2";
+    let proposal = serde_json::json!({"kind": "proposal", "title": "Small", "from": "refs/heads/small",
+        "into": "refs/heads/main", "head": at("small")});
+    let record = sign_as_browser(address, ada, &ada_seed, proposal);
+    let signed = post(address, &format!("{pulls}/proposal"), Some(ada), &body(&record));
+    let id = signed.split(r#""proposal":""#).nth(1).unwrap().split('"').next().unwrap().to_owned();
+    let review = serde_json::json!({"kind": "review", "proposal": id, "head": at("small"), "verdict": "approve"});
+    let review = serde_json::json!({"verdict": "approve", "record": sign_as_browser(address, lin, &lin_seed, review)});
+    let approved = post(address, &format!("{pulls}/reviews"), Some(lin), &review.to_string());
+    assert!(approved.starts_with("HTTP/1.1 201"), "{approved}");
+    let squashed = post(address, &format!("{pulls}/merge"), Some(ada), r#"{"method":"squash"}"#);
+    assert!(squashed.starts_with("HTTP/1.1 200"), "{squashed}");
+    ok(git(&work, &["push", "-q", "origin", ":small"]));
+    let served = data.join("ada").join("notes.git");
+    ok(git(&served, &["reflog", "expire", "--expire=now", "--all"]));
+    ok(git(&served, &["gc", "-q", "--prune=now"]));
+
+    let copy = root.join("copy");
+    ok(git(&root, &["clone", "-q", &url, copy.to_str().unwrap()]));
+    ok(git(&copy, &["fetch", "-q", "origin", "refs/plektaro/log:refs/plektaro/log"]));
+    let (code, said) = verify(&copy);
+    assert!(code == Some(2) && said.contains("plk log pull"), "{said}");
+    ok(plektaro(&copy, &["log", "pull"]));
+    let (code, said) = verify(&copy);
+    assert!(code == Some(0), "{said}");
+
+    // Only squashed heads are kept, and no one changes, deletes or adds to them.
+    let small = ok(git(&work, &["rev-parse", "small"])).trim().to_owned();
+    let kept = ok(git(&served, &["for-each-ref", "--format=%(refname)", "refs/plektaro/merged"]));
+    assert_eq!(kept.trim(), format!("refs/plektaro/merged/{small}"));
+    let other = ok(git(&work, &["rev-parse", "other"])).trim().to_owned();
+    for spec in [
+        format!(":refs/plektaro/merged/{small}"),
+        format!("+other:refs/plektaro/merged/{small}"),
+        format!("other:refs/plektaro/merged/{other}"),
+    ] {
+        let pushed = git(&work, &["push", "origin", &spec]);
+        let said = String::from_utf8_lossy(&pushed.stderr).into_owned();
+        assert!(!pushed.status.success() && said.contains("keeps a commit that was merged"), "{spec}: {said}");
+    }
 }
 
 #[test]

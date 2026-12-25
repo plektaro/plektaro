@@ -136,6 +136,11 @@ The log is kept in two ways; both hold the same signed records, byte for byte.
 It comes with every `git clone` and `git fetch` that asks for it (`git fetch origin refs/plektaro/log`), and every Git
 remote can carry it – which is what local-first needs.
 
+A squashed proposal's head is not among the commits of the ref it was merged into, but a verifier needs it (section 8.2). A
+server therefore keeps it as `refs/plektaro/merged/<commit>`, the commit's id being the last part of the name. It refuses
+to change or delete such a ref, and to make one for a commit that no `ref_update` in the log brought as a proposal's head. They
+are fetched together with the log.
+
 ### 6.2 In a kernoid space
 
 For the relay and for end-to-end encryption, the same records are events of a kernoid space of the domain `plektaro`

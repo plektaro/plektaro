@@ -17,9 +17,9 @@ use kernoid_runner::{Client, Config, Credentials};
 use plektaro_http::{LoginSettings, Mode};
 use plektaro_service::{
     Accounts, Answer, DeployOutcome, DeployRequest, Device, Import, Jobs, LocalWork, Outcome, Payload, RefChange,
-    RuleSet, Run, ServerPush, Workspace, authorized_key, default_key_file, import, load_device, merge_remote_log,
-    new_device, post_receive, pre_receive, report_deployment, request_deployment, server_key_file, ssh_command,
-    start_jobs, wait_for_approval,
+    RuleSet, Run, ServerPush, Workspace, authorized_key, default_key_file, import, keep_merged, load_device,
+    merge_remote_log, new_device, post_receive, pre_receive, report_deployment, request_deployment, server_key_file,
+    ssh_command, start_jobs, wait_for_approval,
 };
 
 use tokio_util::sync::CancellationToken;
@@ -814,6 +814,9 @@ fn main() -> anyhow::Result<()> {
                         Ok(done) => done.iter().for_each(|line| eprintln!("plektaro: {line}")),
                         Err(error) => eprintln!("plektaro: the push is not recorded in the log: {error}"),
                     }
+                }
+                if let Err(error) = keep_merged(&repo, &changes) {
+                    eprintln!("plektaro: what was squashed is not kept: {error}");
                 }
                 // After that: a deployment takes only a commit that the log says was pushed.
                 let pusher = std::env::var("PLEKTARO_PUSHER").ok().filter(|p| !p.is_empty());
