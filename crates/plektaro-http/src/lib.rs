@@ -94,6 +94,7 @@ pub use pulls::{CheckStateView, CompareView, PullDetailView, PullView, StateView
         pulls::review,
         pulls::propose,
         pulls::work,
+        pulls::standing,
         issues::issues,
         issues::create_issue,
         issues::issue,
@@ -1030,6 +1031,7 @@ pub fn router_full(
         .route("/repos/{owner}/{name}/pulls/{number}/reviews", post(pulls::review))
         .route("/repos/{owner}/{name}/pulls/{number}/proposal", post(pulls::propose))
         .route("/repos/{owner}/{name}/work", get(pulls::work))
+        .route("/repos/{owner}/{name}/work/standing", get(pulls::standing))
         .route("/repos/{owner}/{name}/issues", get(issues::issues).post(issues::create_issue))
         .route("/repos/{owner}/{name}/issues/{number}", get(issues::issue).patch(issues::change_issue))
         .route("/repos/{owner}/{name}/issues/{number}/comments", post(issues::comment_issue))

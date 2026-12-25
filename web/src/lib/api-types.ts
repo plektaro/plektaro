@@ -835,6 +835,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repos/{owner}/{name}/work/standing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** How far a work's log accounts for its repository: what a baseline has to confirm. Empty without a work. */
+        get: operations["standing"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/server": {
         parameters: {
             query?: never;
@@ -1781,6 +1798,13 @@ export interface components {
              */
             time: number;
         };
+        /** @description How far a work's log accounts for its repository. */
+        StandingView: {
+            /** @description Whether the repository uses SHA-1: then nothing in it can be verified. */
+            sha1: boolean;
+            /** @description The refs it does not account for, as far as the rules protect them or an environment takes commits from them. */
+            unconfirmed: components["schemas"]["UnconfirmedView"][];
+        };
         /**
          * @description Where a pull request stands.
          * @enum {string}
@@ -1813,6 +1837,25 @@ export interface components {
             title: string;
             /** @description The token – only in the answer that makes it. */
             token?: string | null;
+        };
+        /** @description A ref the rules of a work care for that its log does not account for (RFC 0003). */
+        UnconfirmedView: {
+            /** @description How many persons agree to it. */
+            agreed: number;
+            /** @description The baseline that waits for more persons and says where the ref stands now, `sha256:…`. */
+            baseline?: string | null;
+            /**
+             * @description Whether the log has moves of it: then it was moved past the log, or against the rules. Otherwise it was there
+             *     before them.
+             */
+            recorded: boolean;
+            /** @description Its full name. */
+            ref: string;
+            /**
+             * Format: int32
+             * @description How many must; 0 without one.
+             */
+            threshold: number;
         };
         /** @description Someone's account, as they see it. */
         UserView: {
@@ -4687,6 +4730,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    standing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StandingView"];
                 };
             };
             404: {

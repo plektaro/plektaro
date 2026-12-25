@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use plektaro_git::{
     GitError,
     log::{
-        LOG_REF, MERGED_REFS, Merged, append_log, is_ancestor, keep_commit, log_files_at, log_head, log_rewrites_since,
-        merge_log, ref_value,
+        LOG_REF, MERGED_REFS, Merged, append_log, is_ancestor, is_sha256, keep_commit, log_files_at, log_head,
+        log_rewrites_since, merge_log, ref_value,
     },
     merge,
 };
@@ -196,6 +196,13 @@ impl LocalWork {
         rules: RuleSet,
     ) -> Result<String, AppError> {
         let work = Self::open(repo)?;
+        if !is_sha256(&work.repo)? {
+            return Err(AppError::Work(
+                "the repository uses SHA-1, and a work needs SHA-256: nothing in it could be verified. New ones: git init \
+                 --object-format=sha256"
+                    .into(),
+            ));
+        }
         if !work.log.is_empty() {
             return Err(AppError::Work("the repository has a log already".into()));
         }

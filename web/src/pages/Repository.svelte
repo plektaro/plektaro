@@ -18,6 +18,7 @@
   import Run from "./Run.svelte";
   import Runs from "./Runs.svelte";
   import Settings from "./Settings.svelte";
+  import Standing from "./Standing.svelte";
 
   type Repo = components["schemas"]["RepoView"];
   type Refs = components["schemas"]["RefsView"];
@@ -102,6 +103,11 @@
       </select>
     {/if}
   </nav>
+
+  <!-- Where it matters: what the rules protect, and what may be deployed. -->
+  <div hidden={!(tab === "src" && !path) && !["pulls", "pull", "deployments", "settings"].includes(tab)}>
+    <Standing {owner} {name} />
+  </div>
 
   {#if refs && refs.branches.length === 0 && tab !== "settings" && tab !== "issues"}
     <div class="panel">

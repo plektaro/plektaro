@@ -107,10 +107,46 @@ fn open_refs<'a>(
     })
 }
 
-/// How many refs of this repository that the rules care for have a history the log does not account for.
-pub fn unconfirmed(repo: &Path) -> Result<usize, AppError> {
-    let work = LocalWork::open(repo)?;
-    Ok(open_refs(work.verifier(), &refs_of(repo, None)?, false).count())
+/// A ref the rules care for that the log does not account for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unconfirmed {
+    /// Its full name.
+    pub reference: String,
+    /// Whether the log has allowed moves or baselines of it: then something is wrong with them, or it was moved past the
+    /// log. Otherwise it was there before the rules.
+    pub recorded: bool,
+    /// The baseline that waits and says where it stands now, if there is one.
+    pub waiting: Option<Waiting>,
+}
+
+/// A baseline that waits for more persons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    /// Its event.
+    pub baseline: EventHash,
+    /// How many agree.
+    pub agreed: usize,
+    /// How many must.
+    pub threshold: u32,
+}
+
+/// The refs of this repository that the rules care for and the log does not account for. None without a work.
+pub fn unconfirmed(work: &LocalWork) -> Result<Vec<Unconfirmed>, AppError> {
+    let verifier = work.verifier();
+    let refs = refs_of(work.repo(), None)?;
+    let view = |(name, at): (&String, &String)| {
+        let names_it = |b: &&Baseline| {
+            !b.in_effect && b.refs.get(name).is_some_and(|s| s.at == *at && is_current(verifier, name, s))
+        };
+        // The one most agree to, if there are several.
+        let waiting = verifier.baselines().filter(names_it).max_by_key(|b| b.agreed.len());
+        Unconfirmed {
+            reference: name.clone(),
+            recorded: verifier.follows(name),
+            waiting: waiting.map(|b| Waiting { baseline: b.event, agreed: b.agreed.len(), threshold: b.threshold }),
+        }
+    };
+    Ok(open_refs(verifier, &refs, false).map(view).collect())
 }
 
 /// What there is to confirm: the refs `names` – or, without any, those of [`open_refs`].

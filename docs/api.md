@@ -37,6 +37,7 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/plekt
 | POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/reviews` | a verdict on its head: `{"head": "<commit>", "verdict": "approve\|changes\|comment", "body"}`, signed with `"record"` – 409 if the branch is not at `head`, as for a merge |
 | POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/proposal` | links it to its proposal: `{"record"}`, a `proposal` signed by its author |
 | GET | `/api/v1/repos/{owner}/{name}/work` | the work: its id, name, the records of `refs/plektaro/log` and the keys it knows |
+| GET | `/api/v1/repos/{owner}/{name}/work/standing` | the refs its rules care for and its log does not account for (`unconfirmed`) – what [a baseline](rules.md#a-repository-that-was-there-before) confirms –, and whether the repository uses SHA-1 |
 | POST | `/api/v1/repos/{owner}/{name}/pulls/{number}/merge` | merges it: `{"head": "<commit>", "method": "merge\|squash"}` – 409 if the branch is not at `head`, the full id of the commit you looked at |
 | GET, POST | `/api/v1/repos/{owner}/{name}/deployments` | the environments and the deployments asked for; asks for one: `{"record"}` |
 | POST | `/api/v1/repos/{owner}/{name}/deployments/{request}/approvals` | approves it: `{"record"}`, an `approval` |

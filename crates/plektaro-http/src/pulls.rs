@@ -431,6 +431,32 @@ pub struct WorkView {
     pub keys: Vec<WorkKeyView>,
 }
 
+/// A ref the rules of a work care for that its log does not account for (RFC 0003).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UnconfirmedView {
+    /// Its full name.
+    #[serde(rename = "ref")]
+    pub reference: String,
+    /// Whether the log has moves of it: then it was moved past the log, or against the rules. Otherwise it was there
+    /// before them.
+    pub recorded: bool,
+    /// The baseline that waits for more persons and says where the ref stands now, `sha256:…`.
+    pub baseline: Option<String>,
+    /// How many persons agree to it.
+    pub agreed: usize,
+    /// How many must; 0 without one.
+    pub threshold: u32,
+}
+
+/// How far a work's log accounts for its repository.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StandingView {
+    /// The refs it does not account for, as far as the rules protect them or an environment takes commits from them.
+    pub unconfirmed: Vec<UnconfirmedView>,
+    /// Whether the repository uses SHA-1: then nothing in it can be verified.
+    pub sha1: bool,
+}
+
 fn not_found(text: impl Into<String>) -> ApiError {
     ApiError(StatusCode::NOT_FOUND, text.into())
 }
@@ -987,4 +1013,26 @@ pub(crate) async fn work(
         .map(|k| WorkKeyView { key: k.key.to_string(), handle: k.handle, device: k.device, revoked: k.revoked })
         .collect();
     Ok(Json(WorkView { id, name, records: work.records(), keys }))
+}
+
+/// How far a work's log accounts for its repository: what a baseline has to confirm. Empty without a work.
+#[utoipa::path(get, path = "/api/v1/repos/{owner}/{name}/work/standing",
+    params(("owner" = String, Path), ("name" = String, Path)),
+    responses((status = 200, body = StandingView), (status = 404, body = Problem)))]
+pub(crate) async fn standing(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+) -> Result<Json<StandingView>, ApiError> {
+    let (git, repo) = readable(&shared, &method, &headers, &owner, &name).await?;
+    let (unconfirmed, sha1) = git.unconfirmed(&repo).await?;
+    let view = |u: plektaro_service::Unconfirmed| UnconfirmedView {
+        reference: u.reference,
+        recorded: u.recorded,
+        baseline: u.waiting.as_ref().map(|w| w.baseline.to_string()),
+        agreed: u.waiting.as_ref().map_or(0, |w| w.agreed),
+        threshold: u.waiting.as_ref().map_or(0, |w| w.threshold),
+    };
+    Ok(Json(StandingView { unconfirmed: unconfirmed.into_iter().map(view).collect(), sha1 }))
 }

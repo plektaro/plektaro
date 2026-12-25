@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 pub use access::{Collaborator, Member, Org, Permission, RepoInfo, Role, Team};
 pub use accounts::{Account, AccountError, Accounts, Login, SshKey, TOKEN_PREFIX, Token};
-pub use adopt::{Adoption, Known, Standing, adopt, approve_baseline, pending_baseline, to_adopt, unconfirmed};
+pub use adopt::{
+    Adoption, Known, Standing, Unconfirmed, Waiting, adopt, approve_baseline, pending_baseline, to_adopt, unconfirmed,
+};
 pub use backup::{Backup, BackupError, backup, restore};
 pub use blobs::{BlobError, Blobs, MAX_DIRECT_UPLOAD, UploadLink, valid_oid};
 pub use database::{Database, DatabaseError, database_file, database_url, database_url_file};
@@ -346,6 +348,20 @@ impl Git {
     pub async fn work(&self, repo: &Repo) -> Result<LocalWork, AppError> {
         let path = self.repositories.find(repo)?;
         blocking(move || LocalWork::open(path)).await
+    }
+
+    /// The refs of a repository the rules of its work care for and its log does not account for ([`unconfirmed`]), and
+    /// whether it uses SHA-1, so that nothing in it can be verified. Neither without a work.
+    pub async fn unconfirmed(&self, repo: &Repo) -> Result<(Vec<Unconfirmed>, bool), AppError> {
+        let path = self.repositories.find(repo)?;
+        blocking(move || {
+            let work = LocalWork::open(path)?;
+            if work.work().is_none() {
+                return Ok((Vec::new(), false));
+            }
+            Ok((unconfirmed(&work)?, !plektaro_git::log::is_sha256(work.repo())?))
+        })
+        .await
     }
 
     /// Adds a record signed elsewhere – a person's device, such as a browser's key – to a repository's log, if the

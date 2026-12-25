@@ -791,6 +791,18 @@ fn an_adopted_repository_is_confirmed_and_a_smuggled_commit_shows() {
         ok(plektaro(&work, &["sign", "--key", &ada, &event]));
     }
 
+    // What the server says is not accounted for: ref, whether the log has moves of it, how many agree of how many.
+    let standing = || {
+        let answer = request(&server.1, "GET", "/api/v1/repos/ada/old/work/standing", Some(&token), "");
+        let answer: serde_json::Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(answer["sha1"], false);
+        let view = |u: &serde_json::Value| {
+            format!("{} {} {}/{}", u["ref"].as_str().unwrap(), u["recorded"], u["agreed"], u["threshold"])
+        };
+        answer["unconfirmed"].as_array().unwrap().iter().map(view).collect::<Vec<_>>()
+    };
+    assert!(standing().is_empty(), "the server has no work yet");
+
     // Nobody is asked here, so nothing is signed without --yes.
     let unasked = plektaro(&work, &["adopt", "--key", &ada]);
     assert!(!unasked.status.success() && text(&unasked).contains("--yes"), "{}", text(&unasked));
@@ -799,6 +811,7 @@ fn an_adopted_repository_is_confirmed_and_a_smuggled_commit_shows() {
     assert!(!stated.contains("topic") && stated.contains("Test: Second"), "{stated}");
     assert!(stated.contains("1 of 2 persons agree"), "{stated}");
     let id = stated.trim().rsplit(' ').next().unwrap().to_owned();
+    assert_eq!(standing(), ["refs/heads/main false 1/2", "refs/tags/v1 false 1/2"]);
     // Asked again, it names the one that waits instead of another.
     assert!(ok(plektaro(&work, &["adopt", "--key", &ada, "--yes"])).contains(&format!("--approve {id}")));
 
@@ -813,6 +826,8 @@ fn an_adopted_repository_is_confirmed_and_a_smuggled_commit_shows() {
     let valid = ok(verify(&hers));
     assert!(valid.contains("\nvalid\n") && valid.contains("agreed by ada and lin"), "{valid}");
     assert!(ok(plektaro(&hers, &["verify", "log"])).contains("\nvalid\n"));
+
+    assert!(standing().is_empty());
 
     // From there on, the server's moves continue the chain.
     commit("Third");
@@ -831,6 +846,8 @@ fn an_adopted_repository_is_confirmed_and_a_smuggled_commit_shows() {
     ok(plektaro(&work, &["log", "pull"]));
     let gap = verify(&work);
     assert!(gap.status.code() == Some(1) && text(&gap).contains("a gap"), "{}", text(&gap));
+
+    assert_eq!(standing(), ["refs/heads/main true 0/0"]);
 
     // The server takes no baseline that says something else than what is there.
     let line = text(&gap).lines().find(|l| l.contains(": a gap")).unwrap().trim().to_owned();
@@ -867,4 +884,19 @@ fn an_adopted_repository_is_confirmed_and_a_smuggled_commit_shows() {
     ok(plektaro(&hers, &["log", "pull"]));
     ok(git(&hers, &["pull", "-q", "origin", "main"]));
     assert!(ok(verify(&hers)).contains("\nvalid\n"));
+}
+
+/// Object ids of a work are SHA-256: in a repository with SHA-1, nothing could be verified.
+#[test]
+fn no_work_is_founded_in_a_repository_with_sha1() {
+    let root = scratch("sha1");
+    ok(plektaro(&root, &["key", "new", "--key", "ada.key"]));
+    std::fs::write(root.join("rules.json"), r#"{"rules": {"group": "m"}, "members": {"group": "m"}}"#).unwrap();
+    ok(git(&root, &["init", "-q", "--object-format=sha1"]));
+    let init = ["init", "--key", "ada.key", "--name", "old", "--handle", "ada", "--rules", "rules.json"];
+    let refused = plektaro(&root, &init);
+    assert!(!refused.status.success());
+    let why = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(why.contains("a work needs SHA-256"), "{why}");
+    assert!(!git(&root, &["rev-parse", "--verify", "refs/plektaro/log"]).status.success(), "nothing was written");
 }

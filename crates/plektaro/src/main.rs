@@ -747,7 +747,7 @@ fn main() -> anyhow::Result<()> {
             let rules: RuleSet = serde_json::from_slice(&std::fs::read(&rules)?).context("the rule set")?;
             let id = LocalWork::init(&repo, &mut device(key)?, &name, &handle, &device_name, rules)?;
             println!("work {name} ({id})");
-            let open = plektaro_service::unconfirmed(&repo)?;
+            let open = plektaro_service::unconfirmed(&LocalWork::open(&repo)?)?.len();
             if open > 0 {
                 println!("{open} refs were here before the rules, and count as invalid until confirmed: plk adopt");
             }

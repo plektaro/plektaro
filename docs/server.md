@@ -339,7 +339,7 @@ there; `--private` and `--public` decide otherwise. `--api https://<host>/api/v3
   whose account a login is: that account can then change it, as its author. Nothing imported is signed, and no imported
   review counts for a work's [rules](rules.md).
 - **Commits keep their ids.** Repositories on GitHub are SHA-1, and stay so here; new ones are SHA-256. A work with
-  [rules](rules.md) needs SHA-256: in a SHA-1 repository, nothing can be verified.
+  [rules](rules.md) needs SHA-256: `plk init` refuses a SHA-1 repository.
 - **Open pull requests from forks** get their branch here, `github-pull-<number>`. The commits of closed and merged
   ones are kept as `refs/pull/<number>/head`.
 - **Not imported:** files in Git LFS – the import says so if there are any –, wikis, releases, milestones, assignees,

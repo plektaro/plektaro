@@ -286,6 +286,13 @@ fn tempfile_path(repo: &Path) -> Result<std::path::PathBuf, GitError> {
     Ok(Path::new(&dir).join(format!("plektaro-index-{}-{nanos}", std::process::id())))
 }
 
+/// Whether the repository names its objects by SHA-256 – what a work needs (RFC 0001, 3).
+pub fn is_sha256(repo: &Path) -> Result<bool, GitError> {
+    let mut command = git(repo);
+    command.args(["rev-parse", "--show-object-format"]);
+    Ok(run(command, None)?.trim_ascii() == b"sha256")
+}
+
 /// Where a ref stands, as events write it: `git:` and the object id. `None` if the repository has no such ref.
 pub fn ref_value(repo: &Path, reference: &str) -> Result<Option<String>, GitError> {
     if !reference.starts_with("refs/") || reference.contains("..") || reference.starts_with('-') {

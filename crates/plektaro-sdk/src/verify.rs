@@ -971,6 +971,11 @@ impl Verifier {
         self.standings.get(reference)?.last
     }
 
+    /// Whether the log has an allowed move of `reference`, or a baseline in effect.
+    pub fn follows(&self, reference: &str) -> bool {
+        self.standings.get(reference).is_some_and(|s| s.last.is_some() || s.start.is_some())
+    }
+
     /// Whether the log follows `reference` without a gap, but to another place than `at`.
     pub fn stands_elsewhere(&self, reference: &str, at: Option<&str>) -> bool {
         self.standings.get(reference).is_some_and(|s| !s.broken && s.at.as_deref() != at)

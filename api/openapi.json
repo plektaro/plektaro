@@ -4310,6 +4310,53 @@
         }
       }
     },
+    "/api/v1/repos/{owner}/{name}/work/standing": {
+      "get": {
+        "tags": [
+          "pulls"
+        ],
+        "summary": "How far a work's log accounts for its repository: what a baseline has to confirm. Empty without a work.",
+        "operationId": "standing",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandingView"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/server": {
       "get": {
         "tags": [],
@@ -6816,6 +6863,27 @@
           }
         }
       },
+      "StandingView": {
+        "type": "object",
+        "description": "How far a work's log accounts for its repository.",
+        "required": [
+          "unconfirmed",
+          "sha1"
+        ],
+        "properties": {
+          "sha1": {
+            "type": "boolean",
+            "description": "Whether the repository uses SHA-1: then nothing in it can be verified."
+          },
+          "unconfirmed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnconfirmedView"
+            },
+            "description": "The refs it does not account for, as far as the rules protect them or an environment takes commits from them."
+          }
+        }
+      },
       "StateView": {
         "type": "string",
         "description": "Where a pull request stands.",
@@ -6907,6 +6975,44 @@
               "null"
             ],
             "description": "The token – only in the answer that makes it."
+          }
+        }
+      },
+      "UnconfirmedView": {
+        "type": "object",
+        "description": "A ref the rules of a work care for that its log does not account for (RFC 0003).",
+        "required": [
+          "ref",
+          "recorded",
+          "agreed",
+          "threshold"
+        ],
+        "properties": {
+          "agreed": {
+            "type": "integer",
+            "description": "How many persons agree to it.",
+            "minimum": 0
+          },
+          "baseline": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The baseline that waits for more persons and says where the ref stands now, `sha256:…`."
+          },
+          "recorded": {
+            "type": "boolean",
+            "description": "Whether the log has moves of it: then it was moved past the log, or against the rules. Otherwise it was there\nbefore them."
+          },
+          "ref": {
+            "type": "string",
+            "description": "Its full name."
+          },
+          "threshold": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many must; 0 without one.",
+            "minimum": 0
           }
         }
       },

@@ -53,7 +53,7 @@ can exchange it unnoticed afterwards.
 From there on, every move of a ref must start where the one before it ended. If it does not, somebody moved the ref
 past the log – on the server's disk, or in a Git remote that checks nothing – and `plk verify ref` answers `invalid`
 and names the gap. `plk verify deploy` then refuses what came after it, too. Find out what happened first. If the ref
-stands where it should, `plk adopt` confirms that. The gap stays in the log and is counted in the answer.
+stands where it should, `plk adopt` confirms that. A plektaro server shows both – what is not confirmed, and gaps – on the repository's pages. The gap stays in the log and is counted in the answer.
 
 A move signed with `plk sign-ref` and never pushed leaves a gap as well. Where the server signs the moves ([the
 server's key](server.md#the-servers-key)), that does not happen.

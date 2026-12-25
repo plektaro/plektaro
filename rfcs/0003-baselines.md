@@ -2,7 +2,8 @@
 # RFC 0003 – Baselines: where the rules begin
 
 - **Status:** accepted by the maintainer on 2026-12-25, with all four points of section 9 as proposed. Implemented:
-  the verifier (`crates/plektaro-sdk`), the server's check and `plk adopt`; not yet the hint on the work's page.
+  the verifier (`crates/plektaro-sdk`), the server's check and `plk adopt`; and the hint on the repository's
+  pages (2026-12-26).
 - **Scope:** how a work confirms the commits a repository already had when the work was founded in it, and how a
   verifier tells a confirmed starting point from a gap. Extends [RFC 0001](0001-events-and-rules.md), sections 7, 8, 9
   and 12.
@@ -143,7 +144,7 @@ event that did not count. A baseline forgives nothing silently.
 - **A server** refuses a log that brings a `baseline` naming a ref at another commit than it stands at, unless the log
   has later moves of that ref. This is a help for the signer; a verifier does not depend on it. It does not refuse
   moves of a ref without a baseline, or an adopted repository could not be worked with until everyone has agreed. The
-  work's page says that a baseline is missing (**OPEN**: not built).
+  work's pages say that a baseline is missing, or that a ref does not stand where the log leads.
 - **Works that exist already** need one `baseline` for each protected ref whose log does not reach back to its
   beginning, naming where the ref stands now.
 
@@ -188,10 +189,9 @@ By the maintainer on 2026-12-25, as proposed:
 
 ## 11. Open
 
-- **SHA-1.** Repositories imported from GitHub keep SHA-1, and RFC 0001 takes SHA-256 only. `plk init` founds a work
-  in one without a warning, and nothing in it can then be verified (reproduced as in section 1). A baseline does not
-  change that: it needs a repository converted to SHA-256. Whether `plk init` refuses, and whether the import
-  converts, is a question of its own.
+- **SHA-1.** Repositories imported from GitHub keep SHA-1, and RFC 0001 takes SHA-256 only. `plk init` refuses them
+  since 2026-12-26; before, it founded a work in which nothing could be verified. A baseline does not change that: it
+  needs a repository converted to SHA-256. Whether the import converts is a question of its own.
 - Whether a baseline should carry evidence of where the commits came from – the address and ids of the old repository,
   or a time stamp (KPR 0015) – rather than only a `note`.
 - `plk verify deploy` looks at the commits of the merge that put the commit in place, not at those of the merges
