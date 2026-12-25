@@ -9,7 +9,7 @@ plektaro keeps the agreements about a work – who belongs to it, which rules ho
 approved which deployment – as signed events inside the work, under the ref `refs/plektaro/log`. They come with
 every clone, and anyone can check them with `plk verify`.
 
-Built so far: signing and verifying (`plk key`, `init`, `sign`, `sign-ref`, `verify`, `log pull`), and a server that
+Built so far: signing and verifying (`plk key`, `init`, `adopt`, `sign`, `sign-ref`, `verify`, `log pull`), and a server that
 refuses pushes that break the rules and signs a `ref_update` for every push it accepts ([Running a
 server](server.md#the-servers-key)); reviews signed in the web app or [in the
 terminal](terminal.md), and deployments signed in the web app. The specification is
@@ -25,6 +25,42 @@ terminal](terminal.md), and deployments signed in the web app. The specification
 
 Signatures in a repository are not access control. A work that needs a push to be *impossible* needs a server; a work
 that needs it to be *detected* does not.
+
+## A repository that was there before
+
+When `plk init` founds a work in a repository with a history, nobody has signed what is there, so `plk verify ref`
+answers `invalid`. Say where the rules begin:
+
+```sh
+plk adopt
+```
+
+It shows each ref the rules care for – what it stands at, its last commit, how many there are, and whether your copy
+knew them – asks, and signs a **baseline** into the log. That does **not** say that anyone reviewed the old commits.
+It says: this is what was there, and from here on the rules hold. As the commit's id covers the whole history, nobody
+can exchange it unnoticed afterwards.
+
+- As many persons must agree as for a change of the rules (`rules` in the rule set). The others run `plk adopt
+  --approve <id>`; the first one prints the id.
+- If a ref moves before enough have agreed, the baseline lapses for it. Sign a new one.
+- `plk adopt refs/heads/old` names refs itself, `--all` takes every branch and tag, `--local` works without a server,
+  and `--note` keeps a word on where the repository came from.
+- An environment takes a baseline's commit – for a rollback to a release from before – with the approvals it always
+  needs.
+
+### Gaps
+
+From there on, every move of a ref must start where the one before it ended. If it does not, somebody moved the ref
+past the log – on the server's disk, or in a Git remote that checks nothing – and `plk verify ref` answers `invalid`
+and names the gap. `plk verify deploy` then refuses what came after it, too. Find out what happened first. If the ref
+stands where it should, `plk adopt` confirms that. The gap stays in the log and is counted in the answer.
+
+A move signed with `plk sign-ref` and never pushed leaves a gap as well. Where the server signs the moves ([the
+server's key](server.md#the-servers-key)), that does not happen.
+
+**After an update** from a version before 2026-12-26: works founded in a repository with a history turn from `valid`
+to `invalid`, and their deployments are refused, until a baseline confirms them. The version before overlooked gaps.
+Everyone who verifies needs the new one.
 
 ## Checks before a merge
 

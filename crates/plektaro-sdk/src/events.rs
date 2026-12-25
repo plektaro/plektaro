@@ -5,6 +5,8 @@
 //! Members a later version adds are kept by the log as they are (it stores the canonical bytes) and ignored here;
 //! kinds this version does not know are skipped by the verifier.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::rules::RuleSet;
@@ -207,6 +209,20 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run: Option<Run>,
     },
+    /// The refs stand at these commits, and the rules begin here (RFC 0003) – not that anyone reviewed what came before.
+    /// It takes effect once as many persons agree as a change of the rules needs; the signer counts as one.
+    Baseline {
+        /// Where each ref stands, by its full name.
+        refs: BTreeMap<String, Stand>,
+        /// Shown – such as where the repository came from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    /// The signer agrees to a baseline.
+    BaselineApproval {
+        /// The id of the `baseline` event.
+        baseline: String,
+    },
     /// What the signer has of the log, now (KPR 0013, 3): a checkpoint of the log as it was before this
     /// event – a server writes one with every push. A copy that lacks what a head names is not complete, and a device
     /// that holds a head finds out when it is shown an older copy.
@@ -217,8 +233,18 @@ pub enum Payload {
         /// The root of the Merkle tree over the events' ids (RFC 9162), `sha256:…`.
         root: String,
         /// The last event of each device's chain: device → `{"seq": …, "event": "sha256:…"}`.
-        heads: std::collections::BTreeMap<String, ChainEnd>,
+        heads: BTreeMap<String, ChainEnd>,
     },
+}
+
+/// Where a ref stands, as a baseline says it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stand {
+    /// What it stands at, `git:…`: a commit, or a tag's object.
+    pub at: String,
+    /// The last allowed `ref_update` of the ref in the log the signer had, or `null` if there is none. If another came
+    /// before the baseline takes effect, it lapses for this ref.
+    pub after: Option<String>,
 }
 
 /// The last event of a device's chain, as a head names it.
@@ -282,6 +308,13 @@ pub enum Outcome {
 pub fn valid_handle(handle: &str) -> bool {
     (1..=64).contains(&handle.len())
         && handle.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Whether a baseline may name this ref: a full name, and none of plektaro's own.
+pub fn valid_baseline_ref(name: &str) -> bool {
+    name.strip_prefix("refs/").is_some_and(|rest| !rest.is_empty() && !rest.starts_with("plektaro/"))
+        && !name.contains("..")
+        && !name.contains(|c: char| c.is_whitespace() || c.is_control())
 }
 
 /// Whether text is a Git object id in SHA-256 as events write it: `git:` and 64 lower-case hexadecimal digits.

@@ -2,7 +2,7 @@
 //! The example of RFC 0001, 15, and what must not pass.
 
 use crate::{
-    events::{Founder, Outcome as Reported, Payload, Revocation, Verdict},
+    events::{Founder, Outcome as Reported, Payload, Revocation, Stand, Verdict},
     log::{Device, LogError, WorkLog, id_of_path, path_of},
     rules::RuleSet,
     verify::{Outcome, Verifier},
@@ -467,4 +467,145 @@ fn a_direct_move_needs_the_checks_of_its_commit() {
     assert!(push(&mut world).unwrap_err().contains("the check test has no result"));
     world.by("runner", check("test", C, Reported::Done));
     assert_eq!(push(&mut world), Ok(()));
+}
+
+/// A move of `reference`, signed by the runner for ada.
+fn move_of(reference: &str, from: Option<&str>, to: Option<&str>) -> Payload {
+    let [from, to] = [from, to].map(|id| id.map(str::to_owned));
+    Payload::RefUpdate { reference: reference.into(), from, to, by: Some("ada".into()), proposal: None }
+}
+
+fn baseline(reference: &str, at: &str, after: Option<EventHash>) -> Payload {
+    let stand = Stand { at: at.into(), after: after.map(|a| a.to_string()) };
+    Payload::Baseline { refs: [(reference.to_owned(), stand)].into(), note: None }
+}
+
+fn agree(baseline: EventHash) -> Payload {
+    Payload::BaselineApproval { baseline: baseline.to_string() }
+}
+
+const E: &str = "git:9f3c000000000000000000000000000000000000000000000000000000000003";
+const MAIN: &str = "refs/heads/main";
+
+#[test]
+fn a_move_from_elsewhere_is_a_gap_until_a_baseline() {
+    let mut world = World::new();
+    let main = |world: &World, at: &str| Verifier::new(&world.log).reference(MAIN, Some(at));
+    // The repository had C before the work was founded.
+    let adopted = main(&world, C);
+    assert!(adopted.outcome == Outcome::Invalid && adopted.reasons.iter().any(|r| r.contains("plk adopt")));
+    // An allowed move from there does not hide that.
+    let moved = world.by("runner", move_of(MAIN, Some(C), Some(D)));
+    let gap = main(&world, D);
+    assert!(gap.outcome == Outcome::Invalid && gap.reasons[0].contains("a gap"), "{:?}", gap.reasons);
+
+    // Two persons agree to rule sets here, so two to a baseline. The runner's word counts for nothing.
+    let stated = world.by("ada", baseline(MAIN, D, Some(moved)));
+    let waits = main(&world, D);
+    assert!(waits.outcome == Outcome::Invalid && waits.reasons.iter().any(|r| r.contains("1 of 2")));
+    world.by("ada", agree(stated));
+    assert_eq!(main(&world, D).outcome, Outcome::Invalid, "one person, twice");
+    world.by("lin", agree(stated));
+    let valid = main(&world, D);
+    assert_eq!(valid.outcome, Outcome::Valid, "{:?}", valid.reasons);
+    assert!(valid.reasons[0].contains("agreed by ada and lin"), "{:?}", valid.reasons);
+    assert!(valid.reasons.iter().any(|r| r.contains("0 moves that were not allowed, 1 gaps")), "{:?}", valid.reasons);
+    assert_eq!(Verifier::new(&world.log).log().outcome, Outcome::Valid);
+
+    // From there on the chain holds, and a commit put there past the log shows again.
+    world.by("runner", move_of(MAIN, Some(D), Some(E)));
+    assert_eq!(main(&world, E).outcome, Outcome::Valid);
+    assert_eq!(main(&world, D).outcome, Outcome::Invalid, "set back past the log");
+    world.by("runner", move_of(MAIN, Some(C), Some(D)));
+    assert_eq!(main(&world, D).outcome, Outcome::Invalid);
+}
+
+#[test]
+fn a_baseline_lapses_when_the_ref_moved_first() {
+    let mut world = World::new();
+    let stated = world.by("ada", baseline(MAIN, C, None));
+    let moved = world.by("runner", move_of(MAIN, Some(C), Some(D)));
+    world.by("lin", agree(stated));
+    let verifier = Verifier::new(&world.log);
+    let answer = verifier.reference(MAIN, Some(D));
+    assert_eq!(answer.outcome, Outcome::Invalid);
+    assert!(answer.reasons.iter().any(|r| r.contains("lapsed")), "{:?}", answer.reasons);
+    assert_eq!(verifier.log().outcome, Outcome::Valid, "coming too late is nothing wrong");
+    // Another one, of what is there now.
+    let again = world.by("lin", baseline(MAIN, D, Some(moved)));
+    world.by("ada", agree(again));
+    assert_eq!(Verifier::new(&world.log).reference(MAIN, Some(D)).outcome, Outcome::Valid);
+    // One that follows an event the copy does not have: it cannot be told.
+    let mut world = World::new();
+    let stated = world.by("ada", baseline(MAIN, C, Some(moved)));
+    world.by("lin", agree(stated));
+    assert_eq!(Verifier::new(&world.log).reference(MAIN, Some(C)).outcome, Outcome::Undecidable);
+}
+
+#[test]
+fn a_baseline_needs_who_may_change_the_rules() {
+    let mut world = World::new();
+    // Sam and kim are not of the group, nor is the work's own key: together with ada, still one person.
+    let stated = world.by("runner", baseline(MAIN, C, None));
+    world.by("ada", agree(stated));
+    let refused = world.by("sam", agree(stated));
+    let verifier = Verifier::new(&world.log);
+    assert!(verifier.problems().iter().any(|p| p.event == Some(refused) && p.text.contains("may not approve")));
+    assert_eq!(verifier.reference(MAIN, Some(C)).outcome, Outcome::Invalid);
+    world.by("lin", agree(stated));
+    assert_eq!(Verifier::new(&world.log).reference(MAIN, Some(C)).outcome, Outcome::Valid);
+    // A compromised key's word is taken back.
+    let key = world.lin.key_id().to_string();
+    world.by("ada", Payload::KeyRevoked { key, reason: Revocation::Compromised, from: None });
+    assert_eq!(Verifier::new(&world.log).reference(MAIN, Some(C)).outcome, Outcome::Invalid);
+
+    for (reference, at) in [("refs/plektaro/log", C), ("main", C), ("refs/heads/a b", C), (MAIN, "git:12")] {
+        let mut world = World::new();
+        let wrong = world.by("ada", baseline(reference, at, None));
+        let verifier = Verifier::new(&world.log);
+        assert!(verifier.problems().iter().any(|p| p.event == Some(wrong)), "{reference} {at}");
+    }
+}
+
+#[test]
+fn a_deployment_rests_on_an_unbroken_chain_or_a_baseline() {
+    let tag = "refs/tags/v1.2.0";
+    // Smuggled: the tag stood at D by the log, and is moved from E.
+    let mut world = World::new();
+    world.review("lin", D, Verdict::Approve);
+    world.review("lin", C, Verdict::Approve);
+    world.by("runner", move_of(tag, None, Some(D)));
+    let moved = world.by("runner", move_of(tag, Some(E), Some(C)));
+    let request = world.request();
+    world.approve("kim", request);
+    let deploy = |world: &World| Verifier::new(&world.log).deploy(&request, world.now + 1_000);
+    let refused = deploy(&world);
+    assert!(refused.outcome == Outcome::Invalid && refused.reasons[0].contains("after a gap"), "{:?}", refused.reasons);
+    assert!(Verifier::new(&world.log).deployable("production", C).is_err());
+    // A baseline puts it there – the approvals are needed as before.
+    let stated = world.by("ada", baseline(tag, C, Some(moved)));
+    world.by("lin", agree(stated));
+    let allowed = deploy(&world);
+    assert_eq!(allowed.outcome, Outcome::Valid, "{:?}", allowed.reasons);
+    assert!(allowed.reasons[1].contains("comes from the baseline"), "{:?}", allowed.reasons);
+    assert!(Verifier::new(&world.log).rests_on_baseline(&request));
+}
+
+#[test]
+fn a_branch_may_come_and_go() {
+    let mut world = World::new();
+    let topic = "refs/heads/topic";
+    world.by("runner", move_of(topic, None, Some(C)));
+    world.by("runner", move_of(topic, Some(C), None));
+    world.by("runner", move_of(topic, None, Some(D)));
+    world.by("runner", move_of(topic, Some(D), Some(E)));
+    let verifier = Verifier::new(&world.log);
+    assert_eq!(verifier.log().outcome, Outcome::Valid, "{:?}", verifier.log().reasons);
+    assert_eq!(verifier.reference(topic, Some(E)).outcome, Outcome::Valid);
+    assert_eq!(verifier.way(topic, None, Some(E)).map(|w| w.len()), Some(2));
+    assert!(verifier.way(topic, Some("git:0"), Some(E)).is_none() && verifier.way(topic, None, Some(D)).is_none());
+    // Two moves from the same place still contradict each other.
+    world.by("runner", move_of(topic, Some(D), Some(C)));
+    let verifier = Verifier::new(&world.log);
+    assert!(verifier.problems().iter().any(|p| p.text.contains("diverges")));
 }

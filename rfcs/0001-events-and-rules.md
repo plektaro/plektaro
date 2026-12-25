@@ -192,7 +192,8 @@ first use) and the id is shown.
 
 A server writes a `ref_update` for every accepted push, signed by a key of the work, and names the pushing person in
 `by`. A device in local-first mode writes its own. The `ref_update`s of a ref, in the order of their
-`from` and `to`, are its history; a ref whose current value is not the `to` of a valid `ref_update` is **unattested**.
+`from` and `to`, are its history: each starts where the one before it ended, the first from nothing or from a baseline (RFC
+0003). A ref whose current value is not where this leads is **unattested**.
 
 ### 7.4 Proposals and reviews
 
@@ -238,6 +239,11 @@ An approval names a request, not only a commit: it holds for that environment, t
 A `check` signed by a person's key does not count. A job that never ran or was stopped `failed`. Of several results of the
 same name on the same commit the last one counts. (Added 2026-12-25; a verifier from before skips the kind and does not
 know `protect.checks`.)
+
+### 7.8 Baselines
+
+`baseline` and `baseline_approval` say where refs stood when the rules began, or after a gap: RFC 0003. (Added
+2026-12-25; a verifier from before skips both.)
 
 ## 8. Rule sets
 
@@ -319,7 +325,7 @@ use `*` (within one segment) and `**` (any number of segments).
 3. Before the job gets its secrets, the verifier checks (`plk verify deploy --request <id>`):
    - the request is valid and names an environment of the rule set in force;
    - the commit is on a ref matching `commits`, put there by a valid `ref_update` – which, if it names a proposal,
-     brings that and nothing else;
+     brings that and nothing else, and before which the ref's moves have no gap – or by a baseline (RFC 0003);
    - `threshold` distinct persons of the group approved this request; with `requester_counts = false` not the person
      behind the run;
    - no approval used is withdrawn, expired or older than `valid_for` – nor, where `valid_for` is set, signed more than
@@ -364,8 +370,8 @@ that needs it to be *detected* does not. This table goes into the user documenta
 
 - `plk verify log` – every record is well formed and signed by a key valid at that point; chains without forks; no
   commit of the log ref changes or removes a file.
-- `plk verify ref <ref>` – every move of the ref is a valid `ref_update` under the rules in force at the time; the
-  current value is attested; what merges a proposal brings it and nothing else (section 8.2).
+- `plk verify ref <ref>` – since the ref's last baseline, or the beginning, every move of the ref is a valid `ref_update`
+  under the rules in force at the time and starts where the one before it ended; the current value is attested; what merges a proposal brings it and nothing else (section 8.2).
 - `plk verify deploy --request <id>` – section 9.
 - `plk verify rules` – which rule set is in force and why.
 

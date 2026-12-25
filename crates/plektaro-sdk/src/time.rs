@@ -47,6 +47,22 @@ pub fn rfc3339_ms(text: &str) -> Option<u64> {
     Some(((days * 24 + hour) * 60 + minute) * 60_000 + second * 1000 + millis)
 }
 
+/// The day of a time in milliseconds since 1970-01-01 UTC, as `YYYY-MM-DD`.
+pub fn day(ms: u64) -> String {
+    // Howard Hinnant's civil_from_days.
+    let days = ms / 86_400_000 + 719_468;
+    let (era, day_of_era) = (days / 146_097, days % 146_097);
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month + 2) / 5 + 1;
+    let (year, month) = match month < 10 {
+        true => (year_of_era + era * 400, month + 3),
+        false => (year_of_era + era * 400 + 1, month - 9),
+    };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 /// Milliseconds of an ISO 8601 duration of days and time: `P1D`, `PT1H`, `PT30M`, `P1DT12H`, `PT90S`. Years, months
 /// and weeks are refused: their length depends on the calendar.
 pub fn duration_ms(text: &str) -> Option<u64> {
@@ -93,6 +109,14 @@ mod tests {
         for bad in ["2023-02-29T00:00:00Z", "2026-12-19T12:00:00+01:00", "2026-12-19 12:00:00Z", "2026-13-01T00:00:00Z"]
         {
             assert_eq!(rfc3339_ms(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn days_are_written() {
+        for text in ["1970-01-01", "2024-02-29", "2024-03-01", "2026-12-25", "2026-12-31", "2100-02-28"] {
+            let ms = rfc3339_ms(&format!("{text}T23:59:59Z")).unwrap();
+            assert_eq!(day(ms), text);
         }
     }
 

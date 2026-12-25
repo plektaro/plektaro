@@ -125,6 +125,8 @@ fn a_change_goes_from_issue_to_merge_in_the_terminal() {
     let sign = |event: serde_json::Value| ok(plektaro(&ada, &["sign", "--key", &ada_key, &event.to_string()]));
     sign(serde_json::json!({"kind": "key_added", "handle": "work", "device": "server", "public": server_public}));
     sign(serde_json::json!({"kind": "person", "handle": "lin"}));
+    // main was there before: Ada confirms where it stands.
+    ok(plektaro(&ada, &["adopt", "--key", &ada_key, "--local", "--yes"]));
     ok(git(&ada, &["push", "-q", "origin", "refs/plektaro/log:refs/plektaro/log"]));
 
     let lin = root.join("lin");

@@ -24,6 +24,7 @@ use plektaro_service::{
 
 use tokio_util::sync::CancellationToken;
 
+mod adopt;
 mod forge;
 mod runner;
 
@@ -234,6 +235,9 @@ enum Command {
         #[arg(long)]
         from: Option<String>,
     },
+    /// Confirms where refs stand that the log does not account for: what a repository had before its work was founded, or
+    /// after a gap (RFC 0003). It says that the rules begin here, not that anyone reviewed what came before.
+    Adopt(adopt::Adopt),
     /// Issues on the server this clone came from.
     Issue {
         #[command(flatten)]
@@ -741,8 +745,12 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Init { repo, key, name, handle, device: device_name, rules } => {
             let rules: RuleSet = serde_json::from_slice(&std::fs::read(&rules)?).context("the rule set")?;
-            let id = LocalWork::init(repo, &mut device(key)?, &name, &handle, &device_name, rules)?;
+            let id = LocalWork::init(&repo, &mut device(key)?, &name, &handle, &device_name, rules)?;
             println!("work {name} ({id})");
+            let open = plektaro_service::unconfirmed(&repo)?;
+            if open > 0 {
+                println!("{open} refs were here before the rules, and count as invalid until confirmed: plk adopt");
+            }
         }
         Command::Sign { repo, key, event } => {
             let payload: Payload = serde_json::from_str(&event).context("the event")?;
@@ -751,6 +759,7 @@ fn main() -> anyhow::Result<()> {
         Command::SignRef { repo, key, reference, from } => {
             println!("{}", LocalWork::sign_ref(repo, &mut device(key)?, &reference, from.as_deref())?);
         }
+        Command::Adopt(what) => adopt::run(what)?,
         Command::Issue { place, what } => tokio::runtime::Runtime::new()?.block_on(forge::issue(&place, what))?,
         Command::Pr { place, what } => tokio::runtime::Runtime::new()?.block_on(forge::pull(&place, what))?,
         Command::Log { repo, what } => match what {

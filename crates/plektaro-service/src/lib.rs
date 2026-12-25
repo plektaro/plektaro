@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub use access::{Collaborator, Member, Org, Permission, RepoInfo, Role, Team};
 pub use accounts::{Account, AccountError, Accounts, Login, SshKey, TOKEN_PREFIX, Token};
+pub use adopt::{Adoption, Known, Standing, adopt, approve_baseline, pending_baseline, to_adopt, unconfirmed};
 pub use backup::{Backup, BackupError, backup, restore};
 pub use blobs::{BlobError, Blobs, MAX_DIRECT_UPLOAD, UploadLink, valid_oid};
 pub use database::{Database, DatabaseError, database_file, database_url, database_url_file};
@@ -38,6 +39,7 @@ pub use work::{
 
 mod access;
 mod accounts;
+mod adopt;
 mod backup;
 mod blobs;
 mod ci;

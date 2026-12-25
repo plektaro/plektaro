@@ -143,7 +143,7 @@ impl LocalWork {
     pub fn verify_ref(&self, reference: &str) -> Result<Answer, AppError> {
         let current = ref_value(&self.repo, reference)?;
         let mut answer = self.verifier.reference(reference, current.as_deref());
-        for m in self.verifier.moves().iter().filter(|m| m.reference == reference && m.allowed.is_ok()) {
+        for m in self.verifier.moves_since(reference).filter(|m| m.allowed.is_ok()) {
             if let Err((outcome, why)) = self.merge_holds(m) {
                 answer.reasons.push(why);
                 if outcome == Outcome::Invalid || answer.outcome == Outcome::Valid {
@@ -160,7 +160,7 @@ impl LocalWork {
         let mut answer = self.verifier.deploy(&id, now_ms);
         // One move that holds is enough; if none does, one that may hold leaves it open.
         let moves: Vec<_> = self.verifier.moves_behind(&id).into_iter().map(|m| self.merge_holds(m)).collect();
-        if !moves.is_empty() && moves.iter().all(Result::is_err) {
+        if !moves.is_empty() && moves.iter().all(Result::is_err) && !self.verifier.rests_on_baseline(&id) {
             let failed: Vec<_> = moves.into_iter().filter_map(Result::err).collect();
             let open = failed.iter().any(|(outcome, _)| *outcome == Outcome::Undecidable);
             answer.outcome = match (answer.outcome, open) {
@@ -285,8 +285,7 @@ fn server_moves(
     let mut verifier = Verifier::new(&log);
     for change in changes.iter().filter(|c| c.reference != LOG_REF && !c.reference.starts_with(MERGED_REFS)) {
         let (from, to) = (RefChange::value(&change.old), RefChange::value(&change.new));
-        let same = |m: &&plektaro_sdk::verify::RefMove| m.reference == change.reference && m.from == from && m.to == to;
-        if verifier.moves().iter().filter(same).any(|m| m.allowed.is_ok()) {
+        if verifier.way(&change.reference, from.as_deref(), to.as_deref()).is_some() {
             continue;
         }
         let mut whom = vec![server.pusher.clone()];
@@ -340,6 +339,20 @@ fn with_head(mut log: WorkLog, server: &mut ServerPush) -> Option<WorkLog> {
 /// `refs/plektaro/log` (RFC 0001, 7.3), and a head of the log as it now is (RFC 0001, 10). What it wrote, to tell the
 /// pusher.
 pub fn post_receive(repo: &Path, changes: &[RefChange], server: &mut ServerPush) -> Result<Vec<String>, AppError> {
+    // Of two pushes of one ref right after each other, the second may get here first; signed before the first, it would
+    // leave a gap in the ref's moves. If the first does not come, there is a gap.
+    for _ in 0..20 {
+        let work = LocalWork::open(repo)?;
+        let early = |c: &RefChange| {
+            let (from, to) = (RefChange::value(&c.old), RefChange::value(&c.new));
+            work.verifier.stands_elsewhere(&c.reference, from.as_deref())
+                && work.verifier.way(&c.reference, from.as_deref(), to.as_deref()).is_none()
+        };
+        if !changes.iter().any(early) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     // Another push may move the log at the same time; then the moves are signed again on top of it.
     for _ in 0..5 {
         let work = LocalWork::open(repo)?;
@@ -600,6 +613,7 @@ pub fn pre_receive(repo: &Path, changes: &[RefChange], server: Option<&mut Serve
     let work = LocalWork::at(repo.to_owned(), Some(&commit), since).map_err(fail)?;
     if changes.iter().any(|c| c.reference == LOG_REF) {
         refused.extend(work.broken());
+        refused.extend(wrong_baselines(repo, &work, current.as_deref(), changes).map_err(fail)?);
     }
     let Some((_, rules)) = work.verifier.rules() else {
         return match refused.is_empty() {
@@ -638,6 +652,41 @@ pub fn pre_receive(repo: &Path, changes: &[RefChange], server: Option<&mut Serve
     }
 }
 
+/// What is wrong with the baselines a push brings (RFC 0003, 8): one names a ref at another commit than it stands at,
+/// before or after the push – unless the log has later moves of the ref. A help for who signed it: a copy finds out
+/// anyway.
+fn wrong_baselines(
+    repo: &Path,
+    work: &LocalWork,
+    before: Option<&str>,
+    changes: &[RefChange],
+) -> Result<Vec<String>, AppError> {
+    let mut wrong = Vec::new();
+    if work.verifier.baselines().next().is_none() {
+        return Ok(wrong);
+    }
+    let before = LocalWork::at(repo.to_owned(), before, before)?;
+    for baseline in work.verifier.baselines().filter(|b| !before.has(&b.event.to_string())) {
+        for (reference, stand) in &baseline.refs {
+            if stand.after.as_ref().and_then(|a| a.parse().ok()) != work.verifier.last_move(reference) {
+                continue;
+            }
+            let stands = match changes.iter().find(|c| c.reference == *reference) {
+                Some(change) => vec![RefChange::value(&change.old), RefChange::value(&change.new)],
+                None => vec![ref_value(repo, reference)?],
+            };
+            if !stands.iter().any(|s| s.as_ref() == Some(&stand.at)) {
+                let stands = stands.last().cloned().flatten().unwrap_or_else(|| "nothing".into());
+                wrong.push(format!(
+                    "the baseline {} says {reference} stands at {}, but it stands at {stands}",
+                    baseline.event, stand.at
+                ));
+            }
+        }
+    }
+    Ok(wrong)
+}
+
 fn check_move(
     repo: &Path,
     work: &LocalWork,
@@ -652,20 +701,33 @@ fn check_move(
     let mut reasons = Vec::new();
     let mut allowed = false;
     // A merge is allowed for what its proposal is: it brings that and nothing else.
-    let holds = |merges: Option<&str>| match merges.map(|head| brings_only(repo, from.as_deref(), to.as_deref(), head))
+    let holds = |from: Option<&str>, to: Option<&str>, merges: Option<&str>| match merges
+        .map(|head| brings_only(repo, from, to, head))
     {
         None | Some(Ok(true)) => Ok(()),
         Some(Ok(false)) => Err(NOT_ITS_MERGE.to_owned()),
         Some(Err(error)) => Err(error.to_string()),
     };
+    let move_holds = |m: &RefMove| holds(m.from.as_deref(), m.to.as_deref(), m.merges.as_deref());
     for m in work.verifier.moves().iter().filter(|m| m.reference == change.reference && m.from == from && m.to == to) {
-        match m.allowed.clone().and_then(|()| holds(m.merges.as_deref())) {
+        match m.allowed.clone().and_then(|()| move_holds(m)) {
             Ok(()) => allowed = true,
             Err(why) => reasons.push(why),
         }
     }
+    // Or several moves, signed one by one and pushed at once.
+    if !allowed && let Some(way) = work.verifier.way(&change.reference, from.as_deref(), to.as_deref()) {
+        allowed = way.len() > 1
+            && way.iter().all(|m| match move_holds(m) {
+                Ok(()) => true,
+                Err(why) => {
+                    reasons.push(why);
+                    false
+                }
+            });
+    }
     if !allowed && let Some(merges) = by_server {
-        match holds(merges) {
+        match holds(from.as_deref(), to.as_deref(), merges) {
             Ok(()) => allowed = true,
             Err(why) => reasons.push(why),
         }

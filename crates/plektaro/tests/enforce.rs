@@ -382,6 +382,7 @@ fn signed_reviews_let_a_merge_through() {
         lin_device["public"].as_str().unwrap()
     );
     ok(plektaro(&work, &["sign", "--key", key, &lin_key]));
+    ok(plektaro(&work, &["adopt", "--key", key, "--local", "--yes"]));
     ok(git(&work, &["push", "-q", "origin", "refs/plektaro/log:refs/plektaro/log"]));
 
     // Ada asks to bring feature into main.
@@ -734,4 +735,136 @@ fn a_deployment_waits_for_an_approval_signed_in_the_browser() {
     ok(git(&root, &["clone", "-q", "--mirror", &url, mirror.to_str().unwrap()]));
     let log = ok(plektaro(&mirror, &["verify", "log"]));
     assert!(log.contains("\nvalid\n"), "{log}");
+}
+
+/// RFC 0003: a repository that was there before its work, two persons who confirm it, and a commit put there past the log.
+#[test]
+fn an_adopted_repository_is_confirmed_and_a_smuggled_commit_shows() {
+    let root = scratch("adopt");
+    let data = root.join("data");
+    let data_arg = data.to_str().unwrap();
+    ok(plektaro(&root, &["account", "--data", data_arg, "add", "ada"]));
+    let token = ok(plektaro(&root, &["account", "--data", data_arg, "token", "ada"])).trim().to_owned();
+    let server = serve(&data, false);
+    let made = post(&server.1, "/api/v1/repos", Some(&token), r#"{"owner":"ada","name":"old"}"#);
+    assert!(made.starts_with("HTTP/1.1 201"), "{made}");
+    let url = format!("http://ada:{token}@{}/ada/old.git", server.1);
+    let public = |output: String| output.lines().find_map(|l| l.strip_prefix("public ")).unwrap().to_owned();
+    let server_key = public(ok(plektaro(&root, &["server-key", "--data", data_arg])));
+    let key_of = |who: &str| root.join(format!("{who}.key")).to_str().unwrap().to_owned();
+    let (ada, lin) = (key_of("ada"), key_of("lin"));
+    ok(plektaro(&root, &["key", "new", "--key", &ada]));
+    let lin_public = public(ok(plektaro(&root, &["key", "new", "--key", &lin])));
+    let text = |output: &Output| {
+        format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+    };
+    let rules = root.join("rules.json");
+    std::fs::write(
+        &rules,
+        r#"{"rules": {"group": "maintainers", "threshold": 2}, "members": {"group": "maintainers"},
+            "groups": {"maintainers": ["ada", "lin"]},
+            "protect": [{"refs": "refs/heads/main", "push": {"group": "maintainers"}}],
+            "environment": [{"name": "production", "commits": "refs/tags/v*", "approvals": {"group": "maintainers"}}]}"#,
+    )
+    .unwrap();
+
+    // Years of work, a release, and a branch no rule cares for – then the rules.
+    let work = root.join("work");
+    std::fs::create_dir(&work).unwrap();
+    ok(git(&work, &["init", "-q", "--object-format=sha256"]));
+    ok(git(&work, &["remote", "add", "origin", &url]));
+    let commit = |message: &str| ok(git(&work, &["commit", "-q", "--allow-empty", "-m", message]));
+    commit("First");
+    ok(git(&work, &["tag", "-a", "-m", "One", "v1"]));
+    commit("Second");
+    ok(git(&work, &["push", "-q", "origin", "main", "v1", "main:refs/heads/topic"]));
+    let founded = ok(plektaro(
+        &work,
+        &["init", "--key", &ada, "--name", "old", "--handle", "ada", "--rules", rules.to_str().unwrap()],
+    ));
+    assert!(founded.contains("2 refs were here before the rules"), "{founded}");
+    for event in [
+        format!(r#"{{"kind":"key_added","handle":"work","device":"server","public":"{server_key}"}}"#),
+        r#"{"kind":"person","handle":"lin"}"#.to_owned(),
+        format!(r#"{{"kind":"key_added","handle":"lin","device":"laptop","public":"{lin_public}"}}"#),
+    ] {
+        ok(plektaro(&work, &["sign", "--key", &ada, &event]));
+    }
+
+    // Nobody is asked here, so nothing is signed without --yes.
+    let unasked = plektaro(&work, &["adopt", "--key", &ada]);
+    assert!(!unasked.status.success() && text(&unasked).contains("--yes"), "{}", text(&unasked));
+    let stated = ok(plektaro(&work, &["adopt", "--key", &ada, "--yes", "--note", "from the old server"]));
+    assert!(stated.contains("refs/heads/main\n") && stated.contains("refs/tags/v1\n"), "{stated}");
+    assert!(!stated.contains("topic") && stated.contains("Test: Second"), "{stated}");
+    assert!(stated.contains("1 of 2 persons agree"), "{stated}");
+    let id = stated.trim().rsplit(' ').next().unwrap().to_owned();
+    // Asked again, it names the one that waits instead of another.
+    assert!(ok(plektaro(&work, &["adopt", "--key", &ada, "--yes"])).contains(&format!("--approve {id}")));
+
+    let hers = root.join("hers");
+    ok(git(&root, &["clone", "-q", &url, hers.to_str().unwrap()]));
+    let verify = |place: &Path| plektaro(place, &["verify", "ref", "refs/heads/main"]);
+    ok(plektaro(&hers, &["log", "pull"]));
+    let waits = verify(&hers);
+    assert!(waits.status.code() == Some(1) && text(&waits).contains("waits: 1 of 2"), "{}", text(&waits));
+    let agreed = ok(plektaro(&hers, &["adopt", "--key", &lin, "--yes", "--approve", &id]));
+    assert!(agreed.contains("from the old server") && agreed.contains("in effect"), "{agreed}");
+    let valid = ok(verify(&hers));
+    assert!(valid.contains("\nvalid\n") && valid.contains("agreed by ada and lin"), "{valid}");
+    assert!(ok(plektaro(&hers, &["verify", "log"])).contains("\nvalid\n"));
+
+    // From there on, the server's moves continue the chain.
+    commit("Third");
+    ok(git(&work, &["push", "-q", "origin", "main"]));
+    ok(plektaro(&work, &["log", "pull"]));
+    assert!(ok(verify(&work)).contains("\nvalid\n"));
+
+    // Someone with access to the server's disk puts a commit on main; Ada's next push builds on it.
+    let served = data.join("ada").join("old.git");
+    commit("Smuggled");
+    let smuggled = ok(git(&work, &["rev-parse", "HEAD"])).trim().to_owned();
+    ok(git(&work, &["push", "-q", "origin", "HEAD:refs/heads/elsewhere"]));
+    ok(git(&served, &["update-ref", "refs/heads/main", &smuggled]));
+    commit("Fourth");
+    ok(git(&work, &["push", "-q", "origin", "main"]));
+    ok(plektaro(&work, &["log", "pull"]));
+    let gap = verify(&work);
+    assert!(gap.status.code() == Some(1) && text(&gap).contains("a gap"), "{}", text(&gap));
+
+    // The server takes no baseline that says something else than what is there.
+    let line = text(&gap).lines().find(|l| l.contains(": a gap")).unwrap().trim().to_owned();
+    let after = line.split(": a gap").next().unwrap();
+    let wrong =
+        format!(r#"{{"kind":"baseline","refs":{{"refs/heads/main":{{"at":"git:{smuggled}","after":"{after}"}}}}}}"#);
+    let apart = root.join("apart");
+    ok(git(&root, &["clone", "-q", &url, apart.to_str().unwrap()]));
+    ok(plektaro(&apart, &["log", "pull"]));
+    ok(plektaro(&apart, &["sign", "--key", &ada, &wrong]));
+    let refused = git(&apart, &["push", "origin", "refs/plektaro/log:refs/plektaro/log"]);
+    assert!(!refused.status.success() && text(&refused).contains("but it stands at"), "{}", text(&refused));
+
+    // Lin's copy never had the commit: she is not made to sign blindly. Ada's has it.
+    let blind = plektaro(&hers, &["adopt", "--key", &lin, "--yes"]);
+    assert!(!blind.status.success() && text(&blind).contains("did not know"), "{}", text(&blind));
+    let again = ok(plektaro(&work, &["adopt", "--key", &ada, "--yes"]));
+    assert!(again.contains("refs/heads/main\n") && !again.contains("refs/tags/v1\n"), "{again}");
+    let id = again.trim().rsplit(' ').next().unwrap().to_owned();
+    ok(git(&hers, &["pull", "-q", "origin", "main"]));
+    ok(plektaro(&hers, &["adopt", "--key", &lin, "--yes", "--approve", &id]));
+    let healed = ok(verify(&hers));
+    assert!(healed.contains("\nvalid\n") && healed.contains("1 gaps"), "{healed}");
+    assert!(ok(plektaro(&hers, &["adopt", "--key", &lin, "--yes"])).contains("nothing to confirm"));
+
+    // Two moves signed one by one and pushed at once are one push, and leave no gap.
+    ok(plektaro(&work, &["log", "pull"]));
+    for (message, from) in [("Fifth", "refs/remotes/origin/main"), ("Sixth", "refs/before")] {
+        ok(git(&work, &["update-ref", "refs/before", "HEAD"]));
+        commit(message);
+        ok(plektaro(&work, &["sign-ref", "--key", &ada, "refs/heads/main", "--from", from]));
+    }
+    ok(git(&work, &["push", "-q", "origin", "main", "refs/plektaro/log:refs/plektaro/log"]));
+    ok(plektaro(&hers, &["log", "pull"]));
+    ok(git(&hers, &["pull", "-q", "origin", "main"]));
+    assert!(ok(verify(&hers)).contains("\nvalid\n"));
 }

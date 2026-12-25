@@ -13,10 +13,10 @@ use kernoid_base::log::{ChainProblem, DeviceId, EventHash, checkpoint::Checkpoin
 use kernoid_crypt::pq::HybridVerifyingKey;
 
 use crate::{
-    events::{self, Payload, Revocation, Run, Verdict, valid_git_id, valid_handle},
+    events::{self, Payload, Revocation, Run, Stand, Verdict, valid_baseline_ref, valid_git_id, valid_handle},
     log::{PLEKTARO, WorkLog, verifying_key},
     rules::{Approvals, Environment, RuleSet, glob},
-    time::{duration_ms, rfc3339_ms},
+    time::{day, duration_ms, rfc3339_ms},
 };
 
 /// The handle of the work's own devices: a server, a runner.
@@ -147,6 +147,63 @@ pub struct RefMove {
     pub allowed: Result<(), String>,
 }
 
+/// What bears on the chains of the refs (RFC 0003), in the order of the log.
+#[derive(Debug, Clone)]
+enum Step {
+    /// A `ref_update`: its place in the moves.
+    Move(usize),
+    /// Someone agrees to a baseline – its signer, too – under the rules in force then.
+    Agree {
+        baseline: EventHash,
+        handle: String,
+        key: Sha256Hash,
+        wall_ms: u64,
+        group: BTreeSet<String>,
+        threshold: u32,
+    },
+}
+
+/// Where a ref stands by the log.
+#[derive(Debug, Clone, Default)]
+struct Standing {
+    at: Option<String>,
+    /// The last allowed move.
+    last: Option<EventHash>,
+    /// Whether a move started elsewhere than where the ref stood, since the last baseline.
+    broken: bool,
+    /// Where its chain begins: the last baseline in effect.
+    start: Option<Start>,
+}
+
+#[derive(Debug, Clone)]
+struct Start {
+    baseline: EventHash,
+    at: String,
+    wall_ms: u64,
+    by: Vec<String>,
+    /// How many moves came before it.
+    place: usize,
+}
+
+/// A baseline (RFC 0003), as the log has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Baseline {
+    /// The `baseline` event – what approvals name.
+    pub event: EventHash,
+    /// Where each ref stands by it.
+    pub refs: BTreeMap<String, Stand>,
+    /// What its signer notes.
+    pub note: Option<String>,
+    /// Who agrees and counts so far.
+    pub agreed: BTreeSet<String>,
+    /// How many must.
+    pub threshold: u32,
+    /// Whether enough did.
+    pub in_effect: bool,
+    /// The refs that moved before it took effect: it says nothing of them.
+    pub lapsed: BTreeSet<String>,
+}
+
 /// A deployment someone asked for (RFC 0001, 7.6), as the log has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deployment {
@@ -220,6 +277,16 @@ pub struct Verifier {
     approvals: BTreeMap<EventHash, Approval>,
     /// How each check of a commit ended last, by commit and name.
     checks: BTreeMap<(String, String), events::Outcome>,
+    /// The moves and baselines, in order.
+    steps: Vec<Step>,
+    baselines: BTreeMap<EventHash, Baseline>,
+    standings: BTreeMap<String, Standing>,
+    /// The allowed moves up to which the chain of their ref is unbroken.
+    unbroken: BTreeSet<EventHash>,
+    /// The allowed moves that did not start where the ref stood, and where it did.
+    gaps: BTreeMap<EventHash, Option<String>>,
+    /// Every commit a baseline in effect puts on a ref: the ref, the commit, the baseline.
+    based: Vec<(String, String, EventHash)>,
     /// Every event that counts.
     counted: BTreeSet<EventHash>,
     /// Every event in the log.
@@ -277,6 +344,12 @@ impl Verifier {
             requests: BTreeMap::new(),
             approvals: BTreeMap::new(),
             checks: BTreeMap::new(),
+            steps: Vec::new(),
+            baselines: BTreeMap::new(),
+            standings: BTreeMap::new(),
+            unbroken: BTreeSet::new(),
+            gaps: BTreeMap::new(),
+            based: Vec::new(),
             counted: BTreeSet::new(),
             present: log.records().map(|(id, _)| *id).collect(),
             problems: Vec::new(),
@@ -321,7 +394,65 @@ impl Verifier {
         // A copy that lacks what one of its own heads names is not complete: something was left out.
         let lacking: Vec<String> = verifier.heads.iter().flat_map(|head| head.lacking(log)).collect();
         verifier.missing.extend(lacking);
+        verifier.follow();
         verifier
+    }
+
+    /// Follows every ref through the log (RFC 0003, 6): each allowed move starts where the one before it ended, the first
+    /// from nothing or from a baseline. After the replay, as a key may turn out compromised later.
+    fn follow(&mut self) {
+        let mut seen = 0;
+        for step in std::mem::take(&mut self.steps) {
+            match step {
+                Step::Move(place) => {
+                    seen = place + 1;
+                    let m = &self.moves[place];
+                    if m.allowed.is_err() {
+                        continue;
+                    }
+                    let standing = self.standings.entry(m.reference.clone()).or_default();
+                    if m.from != standing.at {
+                        self.gaps.insert(m.event, standing.at.clone());
+                        standing.broken = true;
+                    }
+                    if !standing.broken {
+                        self.unbroken.insert(m.event);
+                    }
+                    (standing.at, standing.last) = (m.to.clone(), Some(m.event));
+                }
+                Step::Agree { baseline: id, handle, key, wall_ms, group, threshold } => {
+                    if self.compromised(&key) {
+                        continue;
+                    }
+                    let baseline = self.baselines.get_mut(&id).expect("agreed to only if known");
+                    if baseline.in_effect {
+                        continue;
+                    }
+                    baseline.agreed.insert(handle);
+                    baseline.agreed.retain(|handle| group.contains(handle));
+                    baseline.threshold = threshold;
+                    if (baseline.agreed.len() as u32) < threshold.max(1) {
+                        continue;
+                    }
+                    baseline.in_effect = true;
+                    for (reference, stand) in &baseline.refs {
+                        let standing = self.standings.entry(reference.clone()).or_default();
+                        let after = stand.after.as_ref().and_then(|a| a.parse::<EventHash>().ok());
+                        if after != standing.last {
+                            baseline.lapsed.insert(reference.clone());
+                            if let Some(after) = after.filter(|after| !self.present.contains(after)) {
+                                self.missing.push(format!("{after}, which the baseline {id} follows, is missing"));
+                            }
+                            continue;
+                        }
+                        let by = baseline.agreed.iter().cloned().collect();
+                        let start = Start { baseline: id, at: stand.at.clone(), wall_ms, by, place: seen };
+                        (standing.at, standing.broken, standing.start) = (Some(stand.at.clone()), false, Some(start));
+                        self.based.push((reference.clone(), stand.at.clone(), id));
+                    }
+                }
+            }
+        }
     }
 
     fn problem(&mut self, event: Option<EventHash>, text: impl Into<String>) {
@@ -496,11 +627,10 @@ impl Verifier {
                     None => None,
                 };
                 let allowed = self.allowed_move(&rules, &reference, to.as_deref(), &actor, proposal.as_ref(), None);
-                if let Some(other) = self
-                    .moves
-                    .iter()
-                    .find(|m| m.allowed.is_ok() && m.reference == reference && m.from == from && m.to != to)
-                {
+                // Back where it stood once – a branch made anew, say –, it may move from there again.
+                let mut before = self.moves.iter().rev().filter(|m| m.allowed.is_ok() && m.reference == reference);
+                let returned = before.clone().next().is_some_and(|last| last.to == from);
+                if let Some(other) = before.find(|m| m.from == from && m.to != to).filter(|_| !returned) {
                     let other = other.event;
                     self.problem(Some(id), format!("{reference} diverges: {other} moved it from the same place"));
                 }
@@ -509,6 +639,7 @@ impl Verifier {
                 }
                 let merges = proposal.filter(|_| rules.protection(&reference).is_some());
                 let merges = merges.and_then(|p| self.proposals.get(&p)).map(|p| p.head.clone());
+                self.steps.push(Step::Move(self.moves.len()));
                 self.moves.push(RefMove { event: id, reference, from, to, by: actor, merges, allowed });
             }
             Payload::Proposal { into, head, .. } => {
@@ -597,12 +728,57 @@ impl Verifier {
                 }
                 self.checks.insert((commit, name), result);
             }
+            Payload::Baseline { refs, note } => {
+                if refs.is_empty() {
+                    return self.problem(Some(id), "a baseline without refs");
+                }
+                for (reference, stand) in &refs {
+                    if !valid_baseline_ref(reference) {
+                        return self.problem(Some(id), format!("a baseline cannot name {reference:?}"));
+                    }
+                    if !valid_git_id(&stand.at) {
+                        return self.problem(Some(id), "at is not a Git object id in SHA-256");
+                    }
+                    if stand.after.as_ref().is_some_and(|after| after.parse::<EventHash>().is_err()) {
+                        return self.problem(Some(id), "after: not an event id");
+                    }
+                }
+                let baseline = Baseline {
+                    event: id,
+                    refs,
+                    note,
+                    agreed: BTreeSet::new(),
+                    threshold: rules.rules.threshold,
+                    in_effect: false,
+                    lapsed: BTreeSet::new(),
+                };
+                self.baselines.insert(id, baseline);
+                self.agree(id, signer, *record.key(), wall_ms, &rules);
+            }
+            Payload::BaselineApproval { baseline } => {
+                let Some(baseline) = baseline.parse().ok().filter(|b: &EventHash| self.baselines.contains_key(b))
+                else {
+                    return self.problem(Some(id), "approves no baseline the log knows");
+                };
+                if !rules.in_group(&rules.rules.group, &signer) {
+                    return self.problem(Some(id), format!("{signer} may not approve baselines"));
+                }
+                self.agree(baseline, signer, *record.key(), wall_ms, &rules);
+            }
             Payload::Head { .. } => match Checkpoint::from_event(record.event()) {
                 Ok(checkpoint) => self.heads.push(SignedHead { event: id, by: signer.clone(), wall_ms, checkpoint }),
                 Err(error) => return self.problem(Some(id), format!("a malformed kernoid_head: {error}")),
             },
         }
         self.counted.insert(id);
+    }
+
+    /// The persons a change of the rules needs agree to a baseline: `handle` counts if one of them. A key of the work
+    /// counts for no one.
+    fn agree(&mut self, baseline: EventHash, handle: String, key: Sha256Hash, wall_ms: u64, rules: &RuleSet) {
+        let group =
+            rules.groups.get(&rules.rules.group).into_iter().flatten().filter(|h| *h != WORK).cloned().collect();
+        self.steps.push(Step::Agree { baseline, handle, key, wall_ms, group, threshold: rules.rules.threshold });
     }
 
     /// Whether the rules allow `actor` to move `reference` to `to` – directly, or by merging `proposal`, which stands
@@ -775,6 +951,51 @@ impl Verifier {
         &self.moves
     }
 
+    /// The moves of `reference` the answer about it rests on: those since its last baseline, or all.
+    pub fn moves_since(&self, reference: &str) -> impl Iterator<Item = &RefMove> {
+        let from = self.start(reference).map_or(0, |start| start.place);
+        self.moves[from..].iter().filter(move |m| m.reference == reference)
+    }
+
+    fn start(&self, reference: &str) -> Option<&Start> {
+        self.standings.get(reference)?.start.as_ref()
+    }
+
+    /// The baselines, in no order.
+    pub fn baselines(&self) -> impl Iterator<Item = &Baseline> {
+        self.baselines.values()
+    }
+
+    /// The last allowed move of `reference` – what a baseline names as `after`.
+    pub fn last_move(&self, reference: &str) -> Option<EventHash> {
+        self.standings.get(reference)?.last
+    }
+
+    /// Whether the log follows `reference` without a gap, but to another place than `at`.
+    pub fn stands_elsewhere(&self, reference: &str, at: Option<&str>) -> bool {
+        self.standings.get(reference).is_some_and(|s| !s.broken && s.at.as_deref() != at)
+    }
+
+    /// The last allowed moves of `reference` that bring it from `from` to `to`, where it stands by the log – the latest
+    /// first. `None` if they do not.
+    pub fn way(&self, reference: &str, from: Option<&str>, to: Option<&str>) -> Option<Vec<&RefMove>> {
+        if self.standings.get(reference)?.at.as_deref() != to {
+            return None;
+        }
+        let (mut way, mut at) = (Vec::new(), to);
+        for m in self.moves.iter().rev().filter(|m| m.reference == reference && m.allowed.is_ok()) {
+            if m.to.as_deref() != at {
+                return None;
+            }
+            way.push(m);
+            at = m.from.as_deref();
+            if at == from {
+                return Some(way);
+            }
+        }
+        None
+    }
+
     /// The keys the work knows, revoked ones included.
     pub fn keys(&self) -> Vec<KnownKey> {
         let view = |(id, k): (&Sha256Hash, &Key)| KnownKey {
@@ -823,14 +1044,24 @@ impl Verifier {
         Answer::new(outcome, reasons)
     }
 
-    /// `plk verify ref`: every move of the ref allowed, and its current value – `None` if it does not exist – the
-    /// result of an allowed move.
+    /// `plk verify ref`: since its last baseline, or since the beginning, every move of the ref allowed and starting where
+    /// the one before it ended, and its current value – `None` if it does not exist – where they lead.
     pub fn reference(&self, reference: &str, current: Option<&str>) -> Answer {
-        let moves: Vec<&RefMove> = self.moves.iter().filter(|m| m.reference == reference).collect();
-        let mut reasons: Vec<String> =
-            moves.iter().filter_map(|m| m.allowed.as_ref().err().map(|why| format!("{}: {why}", m.event))).collect();
-        let attested = moves.iter().rev().find(|m| m.allowed.is_ok()).is_some_and(|m| m.to.as_deref() == current);
-        if !attested && (current.is_some() || !moves.is_empty()) {
+        let mut reasons = Vec::new();
+        for m in self.moves_since(reference) {
+            if let Err(why) = &m.allowed {
+                reasons.push(format!("{}: {why}", m.event));
+            } else if let Some(stood) = self.gaps.get(&m.event) {
+                reasons.push(format!(
+                    "{}: a gap – it moves the ref from {}, but by the log it stood at {}",
+                    m.event,
+                    m.from.as_deref().unwrap_or("nothing"),
+                    stood.as_deref().unwrap_or("nothing"),
+                ));
+            }
+        }
+        let at = self.standings.get(reference).and_then(|s| s.at.as_deref());
+        if at != current {
             reasons.push(format!("its value {} is not the result of an allowed move", current.unwrap_or("(none)")));
         }
         let outcome = match (reasons.is_empty(), self.missing.is_empty()) {
@@ -838,19 +1069,105 @@ impl Verifier {
             (false, false) => Outcome::Undecidable,
             (false, true) => Outcome::Invalid,
         };
+        if outcome != Outcome::Valid {
+            reasons.extend(self.baseline_news(reference));
+        }
+        if let Some(start) = self.start(reference) {
+            reasons.extend(self.describe_start(reference, start));
+        }
         reasons.extend(self.missing.iter().cloned());
         Answer::new(outcome, reasons)
     }
 
-    /// The allowed moves that put `commit` on a ref the environment takes commits from.
+    /// Where the chain of a ref begins, and what is left out by that.
+    fn describe_start(&self, reference: &str, start: &Start) -> Vec<String> {
+        let earlier = self.moves[..start.place].iter().filter(|m| m.reference == reference);
+        let (mut refused, mut gaps) = (0, 0);
+        for m in earlier {
+            refused += usize::from(m.allowed.is_err());
+            gaps += usize::from(self.gaps.contains_key(&m.event));
+        }
+        let mut lines = vec![
+            format!(
+                "since the baseline of {} at {}, agreed by {} ({})",
+                day(start.wall_ms),
+                start.at,
+                start.by.join(" and "),
+                start.baseline
+            ),
+            "what came before it is not attested".to_owned(),
+        ];
+        if refused + gaps > 0 {
+            lines.push(format!("before it: {refused} moves that were not allowed, {gaps} gaps"));
+        }
+        lines
+    }
+
+    /// What became of the baselines that could make up for what is wrong with a ref – or that there is none.
+    fn baseline_news(&self, reference: &str) -> Vec<String> {
+        let last = self.last_move(reference);
+        let current = |b: &&Baseline| {
+            b.refs.get(reference).is_some_and(|s| s.after.as_ref().and_then(|a| a.parse().ok()) == last)
+        };
+        let of_ref = || self.baselines.values().filter(|b| b.refs.contains_key(reference));
+        let waiting: Vec<String> = of_ref()
+            .filter(|b| !b.in_effect)
+            .filter(current)
+            .map(|b| format!("the baseline {} waits: {} of {} persons agree", b.event, b.agreed.len(), b.threshold))
+            .collect();
+        if !waiting.is_empty() {
+            return waiting;
+        }
+        let mut news: Vec<String> = of_ref()
+            .filter(|b| b.lapsed.contains(reference))
+            .map(|b| format!("the baseline {} lapsed: the ref moved before it took effect", b.event))
+            .collect();
+        news.push("if it stands where it should, a baseline confirms that: plk adopt".into());
+        news
+    }
+
+    /// The allowed moves that put `commit` on a ref the environment takes commits from, on an unbroken chain.
     fn placing<'a>(&'a self, environment: &'a Environment, commit: &'a str) -> impl Iterator<Item = &'a RefMove> {
         self.moves.iter().filter(move |m| {
-            m.allowed.is_ok() && m.to.as_deref() == Some(commit) && glob(&environment.commits, &m.reference)
+            self.unbroken.contains(&m.event)
+                && m.to.as_deref() == Some(commit)
+                && glob(&environment.commits, &m.reference)
         })
     }
 
-    fn placed(&self, environment: &Environment, commit: &str) -> bool {
-        self.placing(environment, commit).next().is_some()
+    /// The baselines that put `commit` on a ref the environment takes commits from.
+    fn basing<'a>(&'a self, environment: &'a Environment, commit: &'a str) -> impl Iterator<Item = &'a EventHash> {
+        self.based
+            .iter()
+            .filter(move |(reference, at, _)| at == commit && glob(&environment.commits, reference))
+            .map(|(_, _, baseline)| baseline)
+    }
+
+    /// Why no move puts `commit` where the environment takes it, if none does.
+    fn misplaced(&self, environment: &Environment, commit: &str) -> Option<String> {
+        if self.placing(environment, commit).next().is_some() || self.basing(environment, commit).next().is_some() {
+            return None;
+        }
+        let after_gap = self
+            .moves
+            .iter()
+            .find(|m| m.allowed.is_ok() && m.to.as_deref() == Some(commit) && glob(&environment.commits, &m.reference));
+        Some(match after_gap {
+            Some(m) => format!(
+                "{commit} was put on {} after a gap in its moves: plk verify ref says where, plk adopt confirms where it stands",
+                m.reference
+            ),
+            None => format!("{commit} was not put on a ref matching {} by an allowed move", environment.commits),
+        })
+    }
+
+    /// Whether a baseline puts the commit of the deployment `request` where its environment takes it.
+    pub fn rests_on_baseline(&self, request: &EventHash) -> bool {
+        self.requests
+            .get(request)
+            .zip(self.rules())
+            .and_then(|(found, (_, rules))| Some((found, rules.environment(&found.environment)?)))
+            .is_some_and(|(found, environment)| self.basing(environment, &found.commit).next().is_some())
     }
 
     /// The allowed moves the deployment `request` rests on: those that put its commit where its environment takes it.
@@ -901,10 +1218,7 @@ impl Verifier {
         let Some(found) = rules.environment(environment) else {
             return Err(format!("no environment {environment:?} in the rules in force"));
         };
-        match self.placed(found, commit) {
-            true => Ok(()),
-            false => Err(format!("{commit} was not put on a ref matching {} by an allowed move", found.commits)),
-        }
+        self.misplaced(found, commit).map_or(Ok(()), Err)
     }
 
     /// Whether an approval by `handle` counts for the deployment `request`, as far as that depends on the person.
@@ -932,14 +1246,8 @@ impl Verifier {
         let Some(environment) = rules.environment(&found.environment) else {
             return invalid(format!("no environment {:?} in the rules in force", found.environment));
         };
-        let placed = self.placed(environment, &found.commit);
-        let mut reasons = Vec::new();
-        if !placed {
-            reasons.push(format!(
-                "{} was not put on a ref matching {} by an allowed move",
-                found.commit, environment.commits
-            ));
-        }
+        let mut reasons: Vec<String> = self.misplaced(environment, &found.commit).into_iter().collect();
+        let placed = reasons.is_empty();
         let rule = &environment.approvals;
         let valid_for = match environment.valid_for.as_deref().map(duration_ms) {
             Some(None) => return invalid("valid_for of the environment is not a duration".into()),
@@ -972,7 +1280,15 @@ impl Verifier {
         match (placed && persons.len() as u32 >= rule.threshold, self.missing.is_empty()) {
             (true, _) => {
                 let names: Vec<&str> = persons.into_iter().collect();
-                Answer::new(Outcome::Valid, vec![format!("approved by {}", names.join(", "))])
+                let mut reasons = vec![format!("approved by {}", names.join(", "))];
+                if let (None, Some(baseline)) =
+                    (self.placing(environment, &found.commit).next(), self.basing(environment, &found.commit).next())
+                {
+                    reasons.push(format!(
+                        "its commit comes from the baseline {baseline}: what came before is not attested"
+                    ));
+                }
+                Answer::new(Outcome::Valid, reasons)
             }
             (false, false) => {
                 reasons.extend(self.missing.iter().cloned());
@@ -999,8 +1315,8 @@ pub const MERGES: &str = "whether a merge brings its proposal and nothing else";
 /// How far a signer's clock may be ahead of the verifier's, where the age of an event matters: five minutes.
 const CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 
-/// The kinds of RFC 0001; others are of a later version and skipped.
-const KINDS: [&str; 20] = [
+/// The kinds of RFC 0001 and 0003; others are of a later version and skipped.
+const KINDS: [&str; 22] = [
     "person",
     "key_added",
     "key_revoked",
@@ -1020,6 +1336,8 @@ const KINDS: [&str; 20] = [
     "approval_withdrawn",
     "deployed",
     "check",
+    "baseline",
+    "baseline_approval",
     "kernoid_head",
 ];
 

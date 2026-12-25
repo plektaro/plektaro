@@ -54,7 +54,7 @@ pub(crate) fn commit_id(repo: &Path, revision: &str) -> Result<String, AppError>
 
 /// Signs `payload` on top of the remote's log and pushes it. If another event got there first, this one is dropped and
 /// signed again on top of it: jobs that share a key and run at once must not fork its chain (RFC 0001, 10).
-fn sign_and_push(
+pub(crate) fn sign_and_push(
     repo: &Path,
     remote: &str,
     device: &mut Device,
