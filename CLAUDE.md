@@ -23,6 +23,7 @@ plektaro – where every work comes together: branches, merges and signed approv
 | `rfcs/` | how plektaro works, decided before it is built – CC BY 4.0; 0001: events and rules; 0002: jobs and secrets; 0003: baselines, which confirm what an adopted repository had, and moves without gaps |
 | `brand/` | the design tokens: `tokens.toml` (the one source of colours, lengths, type of every interface; `[palette]` a copy of plektaro/brand's `palette.toml`), `tokens.py` writes `crates/plektaro-tui/src/brand.rs`, `web/src/tokens.css`, `docs/_sass/color_schemes/plektaro.scss`, `brand/tokens.typ` and a copy in `../whitepaper/template/tokens.typ` – never edit those; CI runs `--check` |
 | `setup/` | what a Linux machine needs to run a server: systemd units with a nightly backup, sshd, Caddy – described in `docs/server.md` |
+| `Dockerfile`, `deploy/` | the server as a container image with a git of its own (built from source: keep `GIT_VERSION` at or above `GIT_MIN`) and Docker Compose's file; `scripts/image-check.sh` starts and uses it once, in CI before it is pushed |
 | `flake.nix`, `nix/` | for Nix: the program (`package.nix`; `pnpmDeps`' hash changes with `web/pnpm-lock.yaml`), the NixOS module, its tests in virtual machines (`test.nix`; `test-login.nix` with a kernoid – the flake's input, kept at the version of its crates in `Cargo.toml` – and a browser) – Nix cannot open this repository, as it is SHA-256: build from a plain copy, `path:…` |
 | `docs/` | plektaro.dev – Jekyll, Just the Docs, published by GitHub Actions |
 
@@ -68,7 +69,7 @@ cargo fmt --check && cargo clippy --all-targets && cargo test && cargo deny chec
 1. In one commit: the version in `Cargo.toml` (`workspace.package`), `Cargo.lock`, `api/openapi.json`, and the
    changelog's `[Unreleased]` renamed to `[X.Y.Z] – YYYY-MM-DD`. `scripts/release-check.sh X.Y.Z` says what is missing.
 2. Push it to main and let CI pass; then tag it `vX.Y.Z` and push the tag.
-3. `.github/workflows/release.yml` checks, waits once for a maintainer's approval and makes the release on GitHub from
-   the changelog. It publishes no crates: whether they go to crates.io is **OPEN**.
+3. `.github/workflows/release.yml` checks, waits once for a maintainer's approval, gives the image main's run pushed
+   its version and makes the release on GitHub from the changelog. It publishes no crates: whether they go to crates.io is **OPEN**.
 
 Before the first tag the environment `release` needs a reviewer (falkoss/starterpack, `docs/setup.md`, step 10).

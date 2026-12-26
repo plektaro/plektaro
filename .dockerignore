@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# What the image is not built from.
+.git
+target
+plektaro-data
+docs
+nix
+rfcs
+setup
+web/node_modules
+web/dist
+web/src/lib/plektaro.wasm
+**/.DS_Store
+**/._*

@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # A release, from a tag `vX.Y.Z` on a commit of main. The checks do not run again: the commit passed main's run of
 # ci.yml. `candidate` waits for that run and checks versions and changelog (scripts/release-check.sh). Then `approve`
-# waits for a maintainer, once for everything that follows – the environment `release`. Last, `announce` makes the
-# release on GitHub from the changelog. What else a release brings becomes a job between the two. OPEN: whether the
-# crates go to crates.io – until then they are `publish = false`, and nothing here publishes them –, and the server as a
-# container image. Actions are pinned by commit, with the version as a comment.
+# waits for a maintainer, once for everything that follows – the environment `release`. `image` gives
+# the image main's run built and checked its version, and last, `announce` makes the release on GitHub from the changelog.
+# What else a release brings becomes a job between the two. OPEN: whether the crates go to crates.io – until then they
+# are `publish = false`, and nothing here publishes them. Actions are pinned by commit, with the version as a comment.
 name: Release
 
 on:
@@ -69,9 +69,32 @@ jobs:
     steps:
       - run: echo "$GITHUB_REF_NAME may be published"
 
+  # The version's names for the image `sha-<commit>`, which main's run built, used once and pushed (ci.yml): nothing is
+  # built again.
+  image:
+    needs: approve
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: The version's tags
+        run: |
+          image=ghcr.io/plektaro/plektaro
+          version="${GITHUB_REF_NAME#v}"
+          tags=(-t "$image:$version")
+          case "$version" in *-*) ;; *) tags+=(-t "$image:${version%.*}") ;; esac
+          docker buildx imagetools create "${tags[@]}" "$image:sha-$GITHUB_SHA"
+          docker buildx imagetools inspect "$image:$version"
+
   # The release on GitHub, last: the changelog's section of the version. A pre-release before 1.0.
   announce:
-    needs: approve
+    needs: image
     runs-on: ubuntu-latest
     permissions:
       contents: write

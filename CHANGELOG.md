@@ -6,6 +6,11 @@ What changes from release to release, newest first. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The server as a container image, `ghcr.io/plektaro/plektaro`, for x86-64 and ARM64, with `deploy/compose.yaml`
+  ([In a container](docs/server.md#in-a-container)).
+
 ### Changed
 
 - On kernoid 0.11: `kernoid-core` in place of `kernoid-base`. To Rust its types are others than those of `kernoid-base`: a

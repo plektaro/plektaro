@@ -63,6 +63,25 @@ These steps were gone through on Debian 13 (ARM64, systemd in a container, git a
 Caddy's own certificate: pushes over HTTPS and SSH, the backup's unit, a restore after a loss, a restart. **OPEN:**
 x86-64, a certificate from Let's Encrypt, the login and S3 in this setup.
 
+## In a container
+
+The image `ghcr.io/plektaro/plektaro` has the server, the web app and the git it needs, for x86-64 and ARM64.
+[`deploy/compose.yaml`](https://github.com/plektaro/plektaro/tree/main/deploy/compose.yaml) runs it with Docker Compose:
+
+```sh
+PLEKTARO_PUBLIC_URL=https://code.example.org docker compose up -d
+docker compose exec plektaro plektaro account add ada
+docker compose exec plektaro plektaro account token ada
+docker compose exec plektaro plektaro backup --to /backups --keep 14
+```
+
+The server listens on `127.0.0.1:18100` and speaks plain HTTP: a proxy with TLS belongs in front of it (step 4 above). It
+runs as uid 65532, keeps everything in the volume `/data` and its backups in `/backups`; the rest of the container is
+read-only. Copy the backups to another machine ([Backup and restore](#backup-and-restore)). `main` is the newest state
+that passed every check, `sha-<commit>` one of them, `X.Y.Z` a release.
+
+**OPEN:** Git over SSH – the container has no sshd, so people push and clone over HTTPS with a token.
+
 ## On NixOS
 
 The flake has the program and a module that does all of the above but the proxy:
@@ -100,7 +119,7 @@ them in CI; S3; in the second the machines have private addresses, so both serve
 
 ## Two ways to run it
 
-- **One program on one machine** – no container, no database server: everything is in the folder, the accounts and
+- **One program on one machine** – in a container or not, without a database server: everything is in the folder, the accounts and
   sessions in SQLite. This is what the commands on this page set up.
 - **In production** – the accounts and sessions in PostgreSQL: `--database postgres://…`, or better
   `PLEKTARO_DATABASE_URL`, which keeps the password out of the process list; `plektaro account` and `plektaro ssh`

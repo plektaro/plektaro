@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# plektaro in a container (docs/server.md, "In a container"): accounts and sessions in SQLite, everything in one volume,
+# backups in another.
+#
+#   PLEKTARO_PUBLIC_URL=https://code.example.org docker compose up -d
+#   docker compose exec plektaro plektaro account add ada
+#   docker compose exec plektaro plektaro account token ada
+#   docker compose exec plektaro plektaro backup --to /backups --keep 14
+#
+# It listens on this machine only and speaks plain HTTP: put a proxy with TLS in front of it (setup/Caddyfile).
+services:
+  plektaro:
+    image: ${PLEKTARO_IMAGE:-ghcr.io/plektaro/plektaro:main}
+    environment:
+      PLEKTARO_PUBLIC_URL: ${PLEKTARO_PUBLIC_URL:?where people reach the server, e.g. https://code.example.org}
+      # The OpenID provider people log in with, e.g. a kernoid. Without it, only accounts the operator makes, with
+      # tokens. A provider that gave the application a secret: mount it as a file and name it in
+      # PLEKTARO_OIDC_CLIENT_SECRET_FILE; uid 65532 has to be able to read it.
+      # PLEKTARO_OIDC_ISSUER: https://id.example.org
+      # PLEKTARO_OIDC_CLIENT_ID: plektaro
+      # Instead of SQLite:
+      # PLEKTARO_DATABASE_URL: postgres://plektaro:…@db/plektaro
+    ports:
+      - "127.0.0.1:18100:18100"
+    volumes:
+      - plektaro:/data
+      - backups:/backups
+    restart: unless-stopped
+    # git leaves processes behind that nobody waits for: an init takes them.
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # On SIGTERM the server finishes the requests it has: a large push may take a while.
+    stop_grace_period: 120s
+
+volumes:
+  plektaro:
+  backups:
