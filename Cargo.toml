@@ -14,7 +14,6 @@ publish = false
 # Exact versions, each the newest that is at least 14 days old (scripts/check-age.py).
 [workspace.dependencies]
 plektaro-core = { path = "crates/plektaro-core" }
-plektaro-ffi = { path = "crates/plektaro-ffi" }
 plektaro-git = { path = "crates/plektaro-git" }
 plektaro-http = { path = "crates/plektaro-http" }
 plektaro-sdk = { path = "crates/plektaro-sdk" }

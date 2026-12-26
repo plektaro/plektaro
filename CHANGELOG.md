@@ -15,3 +15,4 @@ What changes from release to release, newest first. The format follows
 
 - The provisional items: `/api/v1/items` and `/api/v1/items/{id}`, `Item` in `plektaro-core`, and the crate `plektaro-store`,
   which kept nothing else. They stood in for the domain until there was one.
+- The crate `plektaro-ffi`, which was empty. A C interface comes back when the Flutter apps need it.

@@ -2327,13 +2327,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "plektaro-ffi"
-version = "0.0.0"
-dependencies = [
- "plektaro-sdk",
-]
-
-[[package]]
 name = "plektaro-git"
 version = "0.0.0"
 dependencies = [
