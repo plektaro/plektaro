@@ -19,9 +19,6 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/plekt
 
 | Method | Path | What |
 |---|---|---|
-| GET | `/api/v1/items` | every item |
-| POST | `/api/v1/items` | adds an item: `{"title": "…"}` |
-| DELETE | `/api/v1/items/{id}` | removes an item |
 | GET | `/api/v1/server` | what the server offers: accounts, where to log in |
 | GET, POST | `/api/v1/repos` | every repository; makes one: `{"owner": "…", "name": "…"}` |
 | GET | `/api/v1/repos/{owner}/{name}/refs` | its branches and tags, and the default branch |

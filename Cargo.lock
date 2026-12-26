@@ -2397,7 +2397,6 @@ dependencies = [
  "plektaro-core",
  "plektaro-git",
  "plektaro-sdk",
- "plektaro-store",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -2407,14 +2406,6 @@ dependencies = [
  "tokio-util",
  "toml 1.2.3+spec-1.1.0",
  "uuid",
-]
-
-[[package]]
-name = "plektaro-store"
-version = "0.0.0"
-dependencies = [
- "plektaro-core",
- "thiserror 2.0.21",
 ]
 
 [[package]]

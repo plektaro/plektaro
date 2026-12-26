@@ -14,7 +14,7 @@
 
 use std::{
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 use axum::{
@@ -54,9 +54,6 @@ pub use pulls::{CheckStateView, CompareView, PullDetailView, PullView, StateView
         description = "The open API of plektaro – where every work comes together: branches, merges and signed approvals for any kind of work."
     ),
     paths(
-        items,
-        add_item,
-        remove_item,
         repos,
         create_repo,
         access::repo_view,
@@ -139,28 +136,6 @@ pub fn openapi() -> String {
     ApiDoc::openapi().to_pretty_json().expect("the description in JSON")
 }
 
-/// An item as the API shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-pub struct ItemView {
-    /// Unique within the workspace.
-    pub id: u64,
-    /// What the item is called.
-    pub title: String,
-}
-
-impl From<&plektaro_core::Item> for ItemView {
-    fn from(item: &plektaro_core::Item) -> Self {
-        ItemView { id: item.id, title: item.title.clone() }
-    }
-}
-
-/// A new item.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct NewItem {
-    /// What it is called: not empty, at most 200 characters.
-    pub title: String,
-}
-
 /// A repository as the API shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RepoView {
@@ -217,11 +192,9 @@ impl From<AppError> for ApiError {
     fn from(error: AppError) -> Self {
         use plektaro_service::GitError;
         let status = match &error {
-            AppError::Invalid(_) | AppError::Name(_) | AppError::Id(_) | AppError::Record(_) => {
-                StatusCode::UNPROCESSABLE_ENTITY
-            }
+            AppError::Name(_) | AppError::Id(_) | AppError::Record(_) => StatusCode::UNPROCESSABLE_ENTITY,
             AppError::NoWork => StatusCode::CONFLICT,
-            AppError::Store(_) | AppError::Git(GitError::NotFound(..)) => StatusCode::NOT_FOUND,
+            AppError::Git(GitError::NotFound(..)) => StatusCode::NOT_FOUND,
             AppError::Git(GitError::Exists(..)) => StatusCode::CONFLICT,
             AppError::Git(GitError::Invalid(_)) => StatusCode::BAD_REQUEST,
             AppError::Git(GitError::Refused(_)) => StatusCode::CONFLICT,
@@ -303,7 +276,7 @@ impl Mode {
 /// The state of the server: one workspace, and its repositories if it has them.
 #[derive(Debug, Clone)]
 struct Shared {
-    workspace: Arc<Mutex<Workspace>>,
+    workspace: Arc<Workspace>,
     git: Option<Git>,
     /// The accounts, unless the server is open.
     accounts: Option<Accounts>,
@@ -341,14 +314,6 @@ impl Caller {
             Caller::Nobody => Err(unauthorized()),
         }
     }
-
-    /// Whether the caller may change something that belongs to everyone (the items, say).
-    fn may_change(&self) -> Result<(), ApiError> {
-        match self {
-            Caller::Open | Caller::Person(_) => Ok(()),
-            _ => Err(unauthorized()),
-        }
-    }
 }
 
 fn unauthorized() -> ApiError {
@@ -370,10 +335,6 @@ fn token(headers: &HeaderMap) -> Option<String> {
 }
 
 impl Shared {
-    fn workspace(&self) -> std::sync::MutexGuard<'_, Workspace> {
-        self.workspace.lock().expect("the workspace")
-    }
-
     fn git(&self) -> Result<&Git, AppError> {
         self.git.as_ref().ok_or(AppError::NoRepositories)
     }
@@ -425,40 +386,6 @@ impl Shared {
     fn accounts(&self) -> Result<&Accounts, ApiError> {
         self.accounts.as_ref().ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "this server has no accounts".into()))
     }
-}
-
-/// Every item.
-#[utoipa::path(get, path = "/api/v1/items", responses((status = 200, body = Vec<ItemView>)))]
-async fn items(State(shared): State<Shared>) -> Json<Vec<ItemView>> {
-    Json(shared.workspace().items().iter().map(ItemView::from).collect())
-}
-
-/// Adds an item.
-#[utoipa::path(post, path = "/api/v1/items", request_body = NewItem,
-    responses((status = 201, body = ItemView), (status = 401, body = Problem), (status = 422, body = Problem)))]
-async fn add_item(
-    State(shared): State<Shared>,
-    method: axum::http::Method,
-    headers: HeaderMap,
-    Json(new): Json<NewItem>,
-) -> Result<(StatusCode, Json<ItemView>), ApiError> {
-    shared.caller(&method, &headers).await?.may_change()?;
-    let item = shared.workspace().add_item(&new.title)?;
-    Ok((StatusCode::CREATED, Json(ItemView::from(&item))))
-}
-
-/// Removes an item.
-#[utoipa::path(delete, path = "/api/v1/items/{id}", params(("id" = u64, Path, description = "the item")),
-    responses((status = 200, body = ItemView), (status = 401, body = Problem), (status = 404, body = Problem)))]
-async fn remove_item(
-    State(shared): State<Shared>,
-    method: axum::http::Method,
-    headers: HeaderMap,
-    Path(id): Path<u64>,
-) -> Result<Json<ItemView>, ApiError> {
-    shared.caller(&method, &headers).await?.may_change()?;
-    let item = shared.workspace().remove_item(id)?;
-    Ok(Json(ItemView::from(&item)))
 }
 
 /// Every repository the caller may see.
@@ -625,7 +552,7 @@ async fn server(State(shared): State<Shared>) -> Json<ServerView> {
     Json(ServerView {
         accounts: shared.accounts.is_some(),
         login: shared.login.as_ref().map(|_| "/auth/login".to_owned()),
-        key: shared.workspace().server_device().map(|device| device.public()),
+        key: shared.workspace.server_device().map(|device| device.public()),
     })
 }
 
@@ -1008,8 +935,6 @@ pub fn router_full(
         .route("/user/keys/{id}", delete(remove_key))
         .route("/user/tokens", get(tokens).post(add_token))
         .route("/user/tokens/{id}", delete(remove_token))
-        .route("/items", get(items).post(add_item))
-        .route("/items/{id}", delete(remove_item))
         .route("/repos", get(repos).post(create_repo))
         .route("/repos/{owner}/{name}", get(access::repo_view).patch(access::change_repo))
         .route("/repos/{owner}/{name}/collaborators", get(access::collaborators))
@@ -1088,16 +1013,8 @@ pub fn router_full(
         Mode::Accounts { accounts, login } => (Some(accounts), login),
     };
     let queue = jobs.as_ref().map(jobs::queue_routes);
-    let shared = Shared {
-        queue,
-        git: workspace.git().ok(),
-        accounts,
-        login,
-        lfs,
-        pulls,
-        jobs,
-        workspace: Arc::new(Mutex::new(workspace)),
-    };
+    let shared =
+        Shared { queue, git: workspace.git().ok(), accounts, login, lfs, pulls, jobs, workspace: Arc::new(workspace) };
     let logging_in = match shared.login.clone() {
         Some(login) => Login::routes::<Login>().with_state(login),
         None => Router::new(),

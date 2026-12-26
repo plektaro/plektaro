@@ -9,7 +9,7 @@ The documentation is at [plektaro.dev](https://plektaro.dev).
 
 | Path | What |
 |---|---|
-| [crates/](crates/) | the Rust core: `plektaro-core` (the domain), `-store`, `-service` (the one layer every interface uses), `-http` (HTTP/JSON), `-tui` (terminal), `plektaro` (the command line); `-sdk`, `-ffi` and `-wasm` – what other programs and the apps embed, under MIT |
+| [crates/](crates/) | the Rust core: `plektaro-core` (the domain), `-service` (the one layer every interface uses), `-http` (HTTP/JSON), `-tui` (terminal), `plektaro` (the command line); `-sdk`, `-ffi` and `-wasm` – what other programs and the apps embed, under MIT |
 | [web/](web/) | the web app – Svelte and TypeScript, embedded into the binary |
 | [api/](api/) | the API description in OpenAPI, generated from the code |
 | [rfcs/](rfcs/) | how plektaro works, decided before it is built – [0001](rfcs/0001-events-and-rules.md): events and rules |
@@ -22,8 +22,8 @@ The brand kit lives in its own repository, [plektaro/brand](https://github.com/p
 
 ```sh
 (cd web && pnpm install && pnpm wasm && pnpm build)   # the web app the binary embeds
-cargo run -- tui                         # the terminal interface
 cargo run -- serve                       # the API and the web app on http://127.0.0.1:18100
+cargo run -- tui                         # the terminal interface: the repositories in ./plektaro-data
 ```
 
 ## The name

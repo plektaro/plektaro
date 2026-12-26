@@ -19,7 +19,6 @@ plektaro-git = { path = "crates/plektaro-git" }
 plektaro-http = { path = "crates/plektaro-http" }
 plektaro-sdk = { path = "crates/plektaro-sdk" }
 plektaro-service = { path = "crates/plektaro-service" }
-plektaro-store = { path = "crates/plektaro-store" }
 plektaro-tui = { path = "crates/plektaro-tui" }
 plektaro-wasm = { path = "crates/plektaro-wasm" }
 anyhow = "=1.0.104"

@@ -21,41 +21,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/items": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Every item. */
-        get: operations["items"];
-        put?: never;
-        /** Adds an item. */
-        post: operations["add_item"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/items/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /** Removes an item. */
-        delete: operations["remove_item"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/orgs": {
         parameters: {
             query?: never;
@@ -1293,16 +1258,6 @@ export interface components {
              */
             updated: number;
         };
-        /** @description An item as the API shows it. */
-        ItemView: {
-            /**
-             * Format: int64
-             * @description Unique within the workspace.
-             */
-            id: number;
-            /** @description What the item is called. */
-            title: string;
-        };
         /** @description What a push or a pull request started. */
         JobRunView: {
             /** @description The full name of the ref that pull request is to be brought into. */
@@ -1501,11 +1456,6 @@ export interface components {
         NewIssueComment: {
             /** @description What it says. */
             body: string;
-        };
-        /** @description A new item. */
-        NewItem: {
-            /** @description What it is called: not empty, at most 200 characters. */
-            title: string;
         };
         /** @description A new SSH key. */
         NewKey: {
@@ -1923,102 +1873,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-        };
-    };
-    items: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ItemView"][];
-                };
-            };
-        };
-    };
-    add_item: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["NewItem"];
-            };
-        };
-        responses: {
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ItemView"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    remove_item: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description the item */
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ItemView"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
             };
         };
     };

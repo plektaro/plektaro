@@ -22,120 +22,6 @@
         }
       }
     },
-    "/api/v1/items": {
-      "get": {
-        "tags": [],
-        "summary": "Every item.",
-        "operationId": "items",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ItemView"
-                  }
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "tags": [],
-        "summary": "Adds an item.",
-        "operationId": "add_item",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/NewItem"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ItemView"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/items/{id}": {
-      "delete": {
-        "tags": [],
-        "summary": "Removes an item.",
-        "operationId": "remove_item",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "description": "the item",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64",
-              "minimum": 0
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ItemView"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/orgs": {
       "post": {
         "tags": [
@@ -5591,26 +5477,6 @@
           }
         }
       },
-      "ItemView": {
-        "type": "object",
-        "description": "An item as the API shows it.",
-        "required": [
-          "id",
-          "title"
-        ],
-        "properties": {
-          "id": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Unique within the workspace.",
-            "minimum": 0
-          },
-          "title": {
-            "type": "string",
-            "description": "What the item is called."
-          }
-        }
-      },
       "JobRunView": {
         "type": "object",
         "description": "What a push or a pull request started.",
@@ -6083,19 +5949,6 @@
           "body": {
             "type": "string",
             "description": "What it says."
-          }
-        }
-      },
-      "NewItem": {
-        "type": "object",
-        "description": "A new item.",
-        "required": [
-          "title"
-        ],
-        "properties": {
-          "title": {
-            "type": "string",
-            "description": "What it is called: not empty, at most 200 characters."
           }
         }
       },

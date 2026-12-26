@@ -25,16 +25,8 @@ async fn call(router: &Router, method: &str, uri: &str, body: Option<&str>) -> (
 }
 
 #[tokio::test]
-async fn items_through_the_api() {
+async fn health_and_unknown_paths() {
     let router = router(Workspace::new(), Mode::Open);
-    let (status, body) = call(&router, "POST", "/api/v1/items", Some(r#"{"title":" tea "}"#)).await;
-    assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(body, r#"{"id":1,"title":"tea"}"#);
-    let (status, _) = call(&router, "POST", "/api/v1/items", Some(r#"{"title":""}"#)).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(call(&router, "GET", "/api/v1/items", None).await.1, r#"[{"id":1,"title":"tea"}]"#);
-    assert_eq!(call(&router, "DELETE", "/api/v1/items/1", None).await.0, StatusCode::OK);
-    assert_eq!(call(&router, "DELETE", "/api/v1/items/1", None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(call(&router, "GET", "/api/v1/nothing", None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(call(&router, "GET", "/api/v1/health", None).await.0, StatusCode::NO_CONTENT);
     assert_eq!(call(&router, "GET", "/api/v1/ready", None).await.0, StatusCode::NO_CONTENT);
@@ -43,7 +35,7 @@ async fn items_through_the_api() {
 #[test]
 fn the_description_names_every_route() {
     let description = openapi();
-    for path in ["/api/v1/items", "/api/v1/items/{id}", "/api/v1/repos"] {
+    for path in ["/api/v1/repos", "/api/v1/repos/{owner}/{name}", "/api/v1/server"] {
         assert!(description.contains(path), "{path}");
     }
 }
@@ -200,8 +192,6 @@ async fn accounts_push_with_their_tokens_only_to_their_own() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let (_, _, body) = send(&router, json_request("GET", "/api/v1/user", as_ada, None)).await;
     assert_eq!(body, r#"{"handle":"ada","name":"Ada"}"#);
-    let items = Some(r#"{"title":"tea"}"#);
-    assert_eq!(send(&router, json_request("POST", "/api/v1/items", None, items)).await.0, StatusCode::UNAUTHORIZED);
     let (_, _, body) = send(&router, json_request("GET", "/api/v1/server", None, None)).await;
     assert_eq!(body, r#"{"accounts":true,"login":null,"key":null}"#);
 

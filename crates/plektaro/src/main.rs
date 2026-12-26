@@ -38,8 +38,12 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// The terminal interface.
-    Tui,
+    /// The terminal interface: the repositories in a server's folder.
+    Tui {
+        /// The folder of the repositories.
+        #[arg(long, default_value = "plektaro-data")]
+        data: PathBuf,
+    },
     /// The API, Git's smart HTTP protocol and the web app. With accounts unless --open; plain HTTP – put a proxy with
     /// TLS in front of a server others reach (OPEN: TLS of its own).
     Serve {
@@ -518,7 +522,11 @@ fn report(work: &LocalWork, answer: Answer, log_only: bool) -> i32 {
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
-        Command::Tui => plektaro_tui::run(&mut Workspace::new())?,
+        Command::Tui { data } => {
+            // Only looks: a folder that is missing is not made.
+            let workspace = if data.is_dir() { Workspace::open(&data)? } else { Workspace::new() };
+            plektaro_tui::run(&workspace)?;
+        }
         Command::Serve {
             host,
             port,
