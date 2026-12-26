@@ -74,7 +74,9 @@ jobs:
           fi
           hash -r
           git --version
+      # Not on a Mac of our own: it clears ~/.cargo afterwards, which all runners there share and build from.
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        if: runner.environment == 'github-hosted'
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets
       # The sessions' tests in PostgreSQL too: the runner's own, on Linux (on macOS they run in SQLite only).
