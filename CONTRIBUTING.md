@@ -25,3 +25,4 @@ scripts/check-age.py                                                  # after ch
   days old – `scripts/check-age.py` for Cargo, `minimumReleaseAge` in `web/pnpm-workspace.yaml` for pnpm; a fix for
   a security advisory may be younger.
 - **The TUI** can be used with the keyboard alone and with the mouse: a click does what the key does.
+- **Changelog:** what users notice goes into `CHANGELOG.md` under `[Unreleased]`, in the same commit.

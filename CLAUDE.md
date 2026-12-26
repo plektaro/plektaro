@@ -53,6 +53,7 @@ plektaro – where every work comes together: branches, merges and signed approv
 - No externally loaded fonts or scripts in anything web-based.
 - Dependencies exact and at least 14 days old (CONTRIBUTING.md); Rust edition 2024, the toolchain in
   `rust-toolchain.toml`; TypeScript 6 until Svelte supports 7, Node 26, pnpm.
+- What users notice goes into `CHANGELOG.md` under `[Unreleased]`, in the commit that changes it.
 - After changing the API: `cargo run -q -- openapi > api/openapi.json` and `pnpm --dir web api`.
 
 ## Checks
@@ -61,3 +62,13 @@ plektaro – where every work comes together: branches, merges and signed approv
 cargo fmt --check && cargo clippy --all-targets && cargo test && cargo deny check
 (cd web && pnpm wasm && pnpm check && pnpm build)
 ```
+
+## Releases
+
+1. In one commit: the version in `Cargo.toml` (`workspace.package`), `Cargo.lock`, `api/openapi.json`, and the
+   changelog's `[Unreleased]` renamed to `[X.Y.Z] – YYYY-MM-DD`. `scripts/release-check.sh X.Y.Z` says what is missing.
+2. Push it to main and let CI pass; then tag it `vX.Y.Z` and push the tag.
+3. `.github/workflows/release.yml` checks, waits once for a maintainer's approval and makes the release on GitHub from
+   the changelog. It publishes no crates: whether they go to crates.io is **OPEN**.
+
+Before the first tag the environment `release` needs a reviewer (falkoss/starterpack, `docs/setup.md`, step 10).
