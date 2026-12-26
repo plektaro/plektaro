@@ -50,7 +50,7 @@ plektaro is under [AGPL-3.0-or-later](LICENSE). What other programs embed – `c
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Every commit is signed off under the
+See [CONTRIBUTING.md](CONTRIBUTING.md); what changed is in [CHANGELOG.md](CHANGELOG.md). Every commit is signed off under the
 [Developer Certificate of Origin](https://developercertificate.org) (`git commit -s`); there is no CLA.
 
 ## Licence
