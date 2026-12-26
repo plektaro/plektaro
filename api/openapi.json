@@ -4,8 +4,8 @@
     "title": "plektaro",
     "description": "The open API of plektaro – where every work comes together: branches, merges and signed approvals for any kind of work.",
     "license": {
-      "name": "AGPL-3.0-or-later",
-      "identifier": "AGPL-3.0-or-later"
+      "name": "MIT",
+      "identifier": "MIT"
     },
     "version": "0.0.0"
   },

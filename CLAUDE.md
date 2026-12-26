@@ -41,6 +41,7 @@ plektaro – where every work comes together: branches, merges and signed approv
 - `docs/assets/`
   and `web/public/favicon.svg`
   are copies from `plektaro/brand` under CC BY-ND 4.0 – update them by copying, never edit them here.
+- `api/openapi.json`: **MIT**, in `REUSE.toml` and its own `info.license`, so that every client may generate code from it.
 - `rfcs/` and the text of `docs/` (`docs/**/*.md`): **CC BY 4.0**, like the whitepaper.
 - Code taken over from elsewhere keeps its licence and names its origin.
 

@@ -8,6 +8,8 @@ What changes from release to release, newest first. The format follows
 
 ### Changed
 
+- The API's description (`api/openapi.json`) is under MIT, so that every client may generate code from it; the
+  documentation's text is under CC BY 4.0.
 - The crate `plektaro-sdk` is called `plektaro-core`, still under MIT, and holds what `plektaro-core` held under the AGPL:
   `Repo` and the rules for names, which are under MIT now. In a program that uses it, write `plektaro_core` for `plektaro_sdk`.
 - The crate `plektaro-http` is called `plektaro-api`.

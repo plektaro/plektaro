@@ -51,7 +51,8 @@ pub use pulls::{CheckStateView, CompareView, PullDetailView, PullView, StateView
 #[openapi(
     info(
         title = "plektaro",
-        description = "The open API of plektaro – where every work comes together: branches, merges and signed approvals for any kind of work."
+        description = "The open API of plektaro – where every work comes together: branches, merges and signed approvals for any kind of work.",
+        license(name = "MIT", identifier = "MIT")
     ),
     paths(
         repos,
