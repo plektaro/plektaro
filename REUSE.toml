@@ -16,6 +16,13 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the plektaro contributors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
+# The documentation's text, free to move into whitepapers and specifications.
+[[annotations]]
+path = "docs/**/*.md"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the plektaro contributors"
+SPDX-License-Identifier = "CC-BY-4.0"
+
 # Copies of the artwork from plektaro/brand – kept as they are, under its licence.
 [[annotations]]
 path = ["docs/assets/**", "web/public/favicon.svg"]

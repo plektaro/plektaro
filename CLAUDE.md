@@ -41,7 +41,7 @@ plektaro – where every work comes together: branches, merges and signed approv
 - `docs/assets/`
   and `web/public/favicon.svg`
   are copies from `plektaro/brand` under CC BY-ND 4.0 – update them by copying, never edit them here.
-- `rfcs/`: **CC BY 4.0**, like the whitepaper.
+- `rfcs/` and the text of `docs/` (`docs/**/*.md`): **CC BY 4.0**, like the whitepaper.
 - Code taken over from elsewhere keeps its licence and names its origin.
 
 ## Rules
