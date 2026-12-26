@@ -4,7 +4,7 @@
 # [palette] is a copy of plektaro/brand's palette.toml (the artwork's colours): change a colour there first.
 #
 # Change a value here, then run `python3 brand/tokens.py` (Python 3.11+, nothing else) – it writes
-# crates/plektaro-sdk/src/brand.rs, web/src/tokens.css, docs/_sass/color_schemes/plektaro.scss and brand/tokens.typ
+# crates/plektaro-tui/src/brand.rs, web/src/tokens.css, docs/_sass/color_schemes/plektaro.scss and brand/tokens.typ
 # (copied into plektaro/whitepaper's template when it is checked out beside this repository).
 # `python3 brand/tokens.py --check` fails when they are out of date (CI runs it).
 

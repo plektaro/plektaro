@@ -2406,7 +2406,6 @@ name = "plektaro-tui"
 version = "0.0.0"
 dependencies = [
  "plektaro-core",
- "plektaro-sdk",
  "plektaro-service",
  "ratatui",
  "thiserror 2.0.21",

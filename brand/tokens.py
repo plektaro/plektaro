@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Generates plektaro's design tokens from brand/tokens.toml:
 
-    crates/plektaro-sdk/src/brand.rs              Rust, no dependencies (MIT, part of the SDK)
+    crates/plektaro-tui/src/brand.rs              Rust, for the terminal interface
     web/src/tokens.css                            CSS custom properties, light and dark
     docs/_sass/color_schemes/plektaro.scss        Just the Docs' dark scheme in plektaro's colours
     brand/tokens.typ                              Typst: the colours on paper (light) and on dark
@@ -18,7 +18,7 @@ import os, re, sys, tomllib
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SOURCE = os.path.join(HERE, "tokens.toml")
-RUST = os.path.join(ROOT, "crates", "plektaro-sdk", "src", "brand.rs")
+RUST = os.path.join(ROOT, "crates", "plektaro-tui", "src", "brand.rs")
 CSS = os.path.join(ROOT, "web", "src", "tokens.css")
 SCSS = os.path.join(ROOT, "docs", "_sass", "color_schemes", "plektaro.scss")
 TYPST = os.path.join(HERE, "tokens.typ")
@@ -55,9 +55,8 @@ def rgb(h):
 
 
 def rust(t):
-    out = [f"// {SPDX}: MIT", f"// {NOTE}", "",
-           "//! plektaro's design tokens (`brand/tokens.toml`): colours, lengths and type for every interface that is",
-           "//! written in Rust – the terminal interface, and the apps through the SDK.", "",
+    out = [f"// {SPDX}: AGPL-3.0-or-later", f"// {NOTE}", "",
+           "//! plektaro's design tokens (`brand/tokens.toml`): colours, lengths and type for the terminal interface.", "",
            "/// A colour: its value as `#RRGGBB` and as red, green and blue.",
            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]",
            "pub struct Color {", "    /// `#RRGGBB`.", "    pub hex: &'static str,",

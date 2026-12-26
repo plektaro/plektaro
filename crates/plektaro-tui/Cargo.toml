@@ -12,7 +12,6 @@ publish.workspace = true
 [dependencies]
 plektaro-service.workspace = true
 plektaro-core.workspace = true
-plektaro-sdk.workspace = true
 ratatui.workspace = true
 thiserror.workspace = true
 

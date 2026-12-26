@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The design tokens (`plektaro_sdk::brand`, generated from `brand/tokens.toml`) as terminal styles: truecolor where
+//! The design tokens ([`crate::brand`], generated from `brand/tokens.toml`) as terminal styles: truecolor where
 //! the terminal says it has it (`COLORTERM=truecolor|24bit`), else the nearest of the 256 xterm colours; none at all
 //! with `NO_COLOR` (no-color.org) – then only bold, dim and reverse tell things apart. The terminal's own background
 //! and text colour stay; the tokens' colours on dark are used, as most terminals are dark.
 
-use plektaro_sdk::brand::{Color as BrandColor, Pair, color};
+use crate::brand::{Color as BrandColor, Pair, color};
 use ratatui::style::{Color, Modifier, Style};
 
 /// How many colours the terminal shows.

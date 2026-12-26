@@ -4,6 +4,7 @@
 //! text). It shows the repositories of a workspace – OPEN: what is in them. It works through the workspace of
 //! `plektaro-service` only, like every other interface. Its colours are the design tokens' ([`theme`]).
 
+pub mod brand;
 mod theme;
 
 pub use theme::{ColorMode, Theme};

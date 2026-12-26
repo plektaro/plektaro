@@ -5,10 +5,8 @@
 //!
 //! - [`events`] – the kinds of events (RFC 0001, 7), [`rules`] – rule sets (8);
 //! - [`log`] – a device's key, signed records (KPR 0013) and the log as a set of them (4–6);
-//! - [`verify`] – the verifier (9–12);
-//! - [`brand`] – the design tokens (generated from `brand/tokens.toml`).
+//! - [`verify`] – the verifier (9–12).
 
-pub mod brand;
 pub mod events;
 pub mod log;
 pub mod rules;
