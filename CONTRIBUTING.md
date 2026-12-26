@@ -23,6 +23,6 @@ scripts/check-age.py                                                  # after ch
   only; the web app and the apps use the API.
 - **Dependencies:** exact versions (`=` in `Cargo.toml`, no `^` in `package.json`), the newest that is at least 14
   days old – `scripts/check-age.py` for Cargo, `minimumReleaseAge` in `web/pnpm-workspace.yaml` for pnpm; a fix for
-  a security advisory may be younger.
+  a security advisory and falkOSS's own packages may be younger.
 - **The TUI** can be used with the keyboard alone and with the mouse: a click does what the key does.
 - **Changelog:** what users notice goes into `CHANGELOG.md` under `[Unreleased]`, in the same commit.

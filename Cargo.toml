@@ -31,8 +31,7 @@ getrandom = "=0.4.3"
 http = "=1.5.0"
 http-body-util = "=0.1.5"
 jiff = "=1.1.0"
-# kernoid 0.10.0 (2026-12-23): an exception to the 14 days, allowed by the maintainer on 2026-12-23
-# (scripts/check-age.py). The login for other programs' servers: KPR 0009, 2; signed events, checkpoints and
+# kernoid 0.10.0: falkOSS's own crates may be younger than 14 days (scripts/check-age.py). The login for other programs' servers: KPR 0009, 2; signed events, checkpoints and
 # heads: KPR 0013.
 kernoid-auth = { version = "=0.10.0", default-features = false, features = ["axum", "postgres", "sqlite"] }
 kernoid-base = { version = "=0.10.0", features = ["log"] }
