@@ -2308,7 +2308,7 @@ dependencies = [
  "anyhow",
  "clap",
  "kernoid-runner",
- "plektaro-http",
+ "plektaro-api",
  "plektaro-service",
  "plektaro-tui",
  "plektaro-wasm",
@@ -2319,28 +2319,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "plektaro-core"
-version = "0.0.0"
-dependencies = [
- "kernoid-base",
- "kernoid-crypt",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "plektaro-git"
-version = "0.0.0"
-dependencies = [
- "flate2",
- "plektaro-core",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
-name = "plektaro-http"
+name = "plektaro-api"
 version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
@@ -2363,6 +2342,27 @@ dependencies = [
  "url",
  "utoipa",
  "uuid",
+]
+
+[[package]]
+name = "plektaro-core"
+version = "0.0.0"
+dependencies = [
+ "kernoid-base",
+ "kernoid-crypt",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "plektaro-git"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "plektaro-core",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

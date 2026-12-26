@@ -9,7 +9,7 @@ The documentation is at [plektaro.dev](https://plektaro.dev).
 
 | Path | What |
 |---|---|
-| [crates/](crates/) | the Rust core: `plektaro-core` (the domain: events, rules, the verifier), `-service` (the one layer every interface uses), `-http` (HTTP/JSON), `-tui` (terminal), `plektaro` (the command line); `-wasm` (`-core` for the web) – `-core` and `-wasm` are what other programs and the apps embed, under MIT |
+| [crates/](crates/) | the Rust core: `plektaro-core` (the domain: events, rules, the verifier), `-service` (the one layer every interface uses), `-api` (HTTP/JSON), `-tui` (terminal), `plektaro` (the command line); `-wasm` (`-core` for the web) – `-core` and `-wasm` are what other programs and the apps embed, under MIT |
 | [web/](web/) | the web app – Svelte and TypeScript, embedded into the binary |
 | [api/](api/) | the API description in OpenAPI, generated from the code |
 | [rfcs/](rfcs/) | how plektaro works, decided before it is built – [0001](rfcs/0001-events-and-rules.md): events and rules |

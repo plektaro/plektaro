@@ -6,7 +6,7 @@ use std::{io::Read, path::PathBuf};
 
 use anyhow::Context;
 use clap::{Args, Subcommand, ValueEnum};
-use plektaro_http::{
+use plektaro_api::{
     CheckStateView, CompareView, IssueDetailView, IssueStateView, IssueView, PullDetailView, PullView, RefsView,
     StateView, VerdictView,
 };

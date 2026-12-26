@@ -57,7 +57,7 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn repositories_are_pushed_and_cloned_over_http() {
-    let folder = std::env::temp_dir().join(format!("plektaro-http-test-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("plektaro-api-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let router = router(Workspace::open(folder.join("data")).unwrap(), Mode::Open);
@@ -165,7 +165,7 @@ fn json_request(method: &str, uri: &str, auth: Option<(&str, &str)>, body: Optio
 
 #[tokio::test(flavor = "multi_thread")]
 async fn accounts_push_with_their_tokens_only_to_their_own() {
-    let folder = std::env::temp_dir().join(format!("plektaro-http-accounts-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("plektaro-api-accounts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let workspace = Workspace::open(folder.join("data")).unwrap();
@@ -266,7 +266,7 @@ async fn accounts_push_with_their_tokens_only_to_their_own() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn organisations_teams_and_private_repositories() {
-    let folder = std::env::temp_dir().join(format!("plektaro-http-orgs-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("plektaro-api-orgs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let workspace = Workspace::open(folder.join("data")).unwrap();
@@ -516,7 +516,7 @@ fn query(url: &str, name: &str) -> String {
 #[tokio::test]
 async fn people_log_in_with_their_provider_and_choose_a_handle() {
     let provider = provider::start().await;
-    let folder = std::env::temp_dir().join(format!("plektaro-http-login-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("plektaro-api-login-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let settings = LoginSettings {
         issuer: provider.issuer.clone(),
@@ -598,7 +598,7 @@ async fn people_log_in_with_their_provider_and_choose_a_handle() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn pull_requests_are_opened_reviewed_and_merged() {
-    let folder = std::env::temp_dir().join(format!("plektaro-http-pulls-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("plektaro-api-pulls-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let data = folder.join("data");
@@ -773,7 +773,7 @@ async fn pull_requests_are_opened_reviewed_and_merged() {
 #[tokio::test(flavor = "multi_thread")]
 async fn issues_are_for_readers_and_their_state_for_authors_and_writers() {
     use serde_json::json;
-    let folder = std::env::temp_dir().join(format!("plektaro-http-issues-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("plektaro-api-issues-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let workspace = Workspace::open(folder.join("data")).unwrap();

@@ -14,7 +14,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 
 use kernoid_runner::{Client, Config, Credentials};
-use plektaro_http::{LoginSettings, Mode};
+use plektaro_api::{LoginSettings, Mode};
 use plektaro_service::{
     Accounts, Answer, DeployOutcome, DeployRequest, Device, Import, Jobs, LocalWork, Outcome, Payload, RefChange,
     RuleSet, Run, ServerPush, Workspace, authorized_key, default_key_file, import, keep_merged, load_device,
@@ -582,7 +582,7 @@ fn main() -> anyhow::Result<()> {
                         None => None,
                     };
                     let sessions = runtime
-                        .block_on(plektaro_http::sessions::open(accounts.database()))
+                        .block_on(plektaro_api::sessions::open(accounts.database()))
                         .map_err(anyhow::Error::msg)?;
                     Mode::with_login(
                         accounts,
@@ -605,7 +605,7 @@ fn main() -> anyhow::Result<()> {
                 eprintln!("plektaro: plain HTTP – put a proxy with TLS in front of it");
             }
             let ready = |address: std::net::SocketAddr| println!("plektaro at http://{address} – Ctrl-C ends");
-            runtime.block_on(plektaro_http::serve(workspace, mode, Some(lfs), Some(pulls), jobs, host, port, ready))?;
+            runtime.block_on(plektaro_api::serve(workspace, mode, Some(lfs), Some(pulls), jobs, host, port, ready))?;
         }
         Command::Account { data, database, what } => {
             let runtime = tokio::runtime::Runtime::new()?;
@@ -727,7 +727,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        Command::Openapi => println!("{}", plektaro_http::openapi()),
+        Command::Openapi => println!("{}", plektaro_api::openapi()),
         Command::Verify { repo, what } => {
             let work = LocalWork::open(repo)?;
             let log_only = matches!(what, Verify::Log);
@@ -828,7 +828,7 @@ fn main() -> anyhow::Result<()> {
             tokio::runtime::Runtime::new()?.block_on(async {
                 let stopping = stop.clone();
                 tokio::spawn(async move {
-                    plektaro_http::stopped().await;
+                    plektaro_api::stopped().await;
                     stopping.cancel();
                 });
                 println!("plektaro runner for {server} – Ctrl-C ends");
