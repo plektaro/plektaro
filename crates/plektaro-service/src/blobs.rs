@@ -13,8 +13,8 @@ use std::{path::Path, pin::Pin, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
-use kernoid_base::Sha256Hash;
 use kernoid_blob::{Blobs as _, FolderBlobs, ObjectBlobs, S3Config, put_stream_verified};
+use kernoid_core::Sha256Hash;
 use tokio::sync::mpsc;
 
 /// Why an object could not be kept or read.

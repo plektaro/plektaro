@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use kernoid_base::log::EventHash;
+use kernoid_core::log::EventHash;
 use plektaro_core::{
     events::{Payload, Stand, valid_baseline_ref},
     log::Device,

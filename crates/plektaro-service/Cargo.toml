@@ -21,7 +21,7 @@ sha2.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 sqlx.workspace = true
-kernoid-base.workspace = true
+kernoid-core.workspace = true
 kernoid-blob.workspace = true
 kernoid-crypt = { workspace = true, features = ["seal", "secret"] }
 jiff = { workspace = true, features = ["serde"] }

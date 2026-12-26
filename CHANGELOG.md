@@ -8,6 +8,9 @@ What changes from release to release, newest first. The format follows
 
 ### Changed
 
+- On kernoid 0.11: `kernoid-core` in place of `kernoid-base`. To Rust its types are others than those of `kernoid-base`: a
+  program that uses `plektaro-core` and names kernoid's crates itself changes them together with it. Events, their ids and
+  signatures, and a server's database stay as they are.
 - The API's description (`api/openapi.json`) is under MIT, so that every client may generate code from it; the
   documentation's text is under CC BY 4.0.
 - The crate `plektaro-sdk` is called `plektaro-core`, still under MIT, and holds what `plektaro-core` held under the AGPL:

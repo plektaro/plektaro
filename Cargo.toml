@@ -31,17 +31,17 @@ getrandom = "=0.4.3"
 http = "=1.5.0"
 http-body-util = "=0.1.5"
 jiff = "=1.1.0"
-# kernoid 0.10.0: falkOSS's own crates may be younger than 14 days (scripts/check-age.py). The login for other programs' servers: KPR 0009, 2; signed events, checkpoints and
+# kernoid 0.11.0: falkOSS's own crates may be younger than 14 days (scripts/check-age.py). The login for other programs' servers: KPR 0009, 2; signed events, checkpoints and
 # heads: KPR 0013.
-kernoid-auth = { version = "=0.10.0", default-features = false, features = ["axum", "postgres", "sqlite"] }
-kernoid-base = { version = "=0.10.0", features = ["log"] }
-kernoid-blob = { version = "=0.10.0", features = ["s3"] }
-kernoid-crypt = "=0.10.0"
-kernoid-http = "=0.10.0"
+kernoid-auth = { version = "=0.11.0", default-features = false, features = ["axum", "postgres", "sqlite"] }
+kernoid-core = { version = "=0.11.0", features = ["log"] }
+kernoid-blob = { version = "=0.11.0", features = ["s3"] }
+kernoid-crypt = "=0.11.0"
+kernoid-http = "=0.11.0"
 # The queue of jobs and the runners' protocol (KPR 0018, 3 and 4), in either database.
-kernoid-platform = { version = "=0.10.0", default-features = false, features = ["jobs", "sqlite"] }
+kernoid-platform = { version = "=0.11.0", default-features = false, features = ["jobs", "sqlite"] }
 # Runs the jobs of a work on another machine (KPR 0018, 4) – `plektaro runner`.
-kernoid-runner = "=0.10.0"
+kernoid-runner = "=0.11.0"
 ratatui = "=0.30.2"
 rust-embed = { version = "=8.13.0", features = ["mime-guess"] }
 serde = { version = "=1.0.230", features = ["derive"] }

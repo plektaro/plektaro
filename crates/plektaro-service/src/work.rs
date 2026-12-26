@@ -20,7 +20,7 @@ use plektaro_git::{
     merge,
 };
 
-use kernoid_base::log::EventHash;
+use kernoid_core::log::EventHash;
 
 use crate::AppError;
 

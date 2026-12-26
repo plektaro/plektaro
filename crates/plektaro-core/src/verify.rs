@@ -8,8 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernoid_base::Sha256Hash;
-use kernoid_base::log::{ChainProblem, DeviceId, EventHash, checkpoint::Checkpoint};
+use kernoid_core::Sha256Hash;
+use kernoid_core::log::{ChainProblem, DeviceId, EventHash, checkpoint::Checkpoint};
 use kernoid_crypt::pq::HybridVerifyingKey;
 
 use crate::{

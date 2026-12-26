@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use kernoid_base::log::{Clock, EventError, EventHash, Log};
-use kernoid_base::{Sha256Hash, base64url, from_base64url};
+use kernoid_core::log::{Clock, EventError, EventHash, Log};
+use kernoid_core::{Sha256Hash, base64url, from_base64url};
 use kernoid_crypt::{
     Domain,
     pq::{HybridKeys, HybridVerifyingKey, VERIFYING_KEY_LEN},

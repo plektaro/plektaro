@@ -7,7 +7,7 @@ use crate::{
     rules::RuleSet,
     verify::{Outcome, Verifier},
 };
-use kernoid_base::log::EventHash;
+use kernoid_core::log::EventHash;
 
 const C: &str = "git:9f3c000000000000000000000000000000000000000000000000000000000001";
 const D: &str = "git:9f3c000000000000000000000000000000000000000000000000000000000002";

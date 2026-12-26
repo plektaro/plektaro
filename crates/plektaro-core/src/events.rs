@@ -263,8 +263,8 @@ pub struct ChainEnd {
 
 impl Payload {
     /// The head of what `log` holds.
-    pub fn head_of(log: &kernoid_base::log::Log) -> Self {
-        let checkpoint = kernoid_base::log::checkpoint::Checkpoint::of(log);
+    pub fn head_of(log: &kernoid_core::log::Log) -> Self {
+        let checkpoint = kernoid_core::log::checkpoint::Checkpoint::of(log);
         let heads = checkpoint
             .heads
             .iter()

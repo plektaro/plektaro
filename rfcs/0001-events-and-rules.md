@@ -57,7 +57,7 @@ keeps issues and patches as events in a branch. plektaro takes ideas from both a
 
 ## 4. Encoding
 
-An event is an **event of kernoid's log** (KPR 0013, `kernoid_base::log`): a JSON object with the frame
+An event is an **event of kernoid's log** (KPR 0013, `kernoid_core::log`): a JSON object with the frame
 
 | Member | Content |
 |---|---|
@@ -68,7 +68,7 @@ An event is an **event of kernoid's log** (KPR 0013, `kernoid_base::log`): a JSO
 | `prev` | the hash of the device's previous event, `null` for `seq` 1 |
 
 and the members of its kind beside them – never with a name of the frame, which kernoid's log refuses. The **canonical encoding** is JSON Canonicalization (RFC 8785) as
-`kernoid-base` implements it. An event's **id** is `sha256:` and the lowercase hex of SHA-256 over its canonical
+`kernoid-core` implements it. An event's **id** is `sha256:` and the lowercase hex of SHA-256 over its canonical
 encoding. Hashes of Git objects are written `git:` and the 64 hex digits of the object id. Times that people read
 (`expires`) are RFC 3339 in UTC; durations are ISO 8601 (`PT1H`).
 
