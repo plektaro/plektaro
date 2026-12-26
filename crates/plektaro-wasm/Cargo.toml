@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 [package]
 name = "plektaro-wasm"
-description = "plektaro-sdk for the web: WebAssembly for the web app, the TypeScript SDK and demo pages"
+description = "plektaro-core for the web: WebAssembly for the web app, the TypeScript SDK and demo pages"
 license = "MIT"
 version.workspace = true
 edition.workspace = true
@@ -14,7 +14,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-plektaro-sdk.workspace = true
+plektaro-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

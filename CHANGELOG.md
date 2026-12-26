@@ -8,6 +8,9 @@ What changes from release to release, newest first. The format follows
 
 ### Changed
 
+- The crate `plektaro-sdk` is called `plektaro-core`, still under MIT, and holds what `plektaro-core` held under the AGPL:
+  `Repo` and the rules for names, which are under MIT now. In a program that uses it, write `plektaro_core` for `plektaro_sdk`.
+- The design tokens for Rust (`brand`) are part of `plektaro-tui`, the only crate that uses them.
 - `plektaro tui` shows the repositories in a server's folder (`--data`, as for `plektaro serve`) instead of the provisional
   list of items; `r` reads them again.
 

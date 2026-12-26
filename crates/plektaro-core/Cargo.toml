@@ -1,16 +1,19 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 [package]
 name = "plektaro-core"
-description = "The domain of plektaro: its types and rules, without I/O"
+description = "The domain of plektaro, without I/O: the events of a work and its rules, signed and verified (RFC 0001), and repositories"
+license = "MIT"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+kernoid-base.workspace = true
+kernoid-crypt.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [lints]

@@ -2,7 +2,7 @@
 # RFC 0003 – Baselines: where the rules begin
 
 - **Status:** accepted by the maintainer on 2026-12-25, with all four points of section 9 as proposed. Implemented:
-  the verifier (`crates/plektaro-sdk`), the server's check and `plk adopt`; and the hint on the repository's
+  the verifier (`crates/plektaro-core`), the server's check and `plk adopt`; and the hint on the repository's
   pages (2026-12-26).
 - **Scope:** how a work confirms the commits a repository already had when the work was founded in it, and how a
   verifier tells a confirmed starting point from a gap. Extends [RFC 0001](0001-events-and-rules.md), sections 7, 8, 9

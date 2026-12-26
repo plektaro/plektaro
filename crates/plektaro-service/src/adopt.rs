@@ -7,15 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use kernoid_base::log::EventHash;
-use plektaro_git::{
-    GitError,
-    log::{LOG_REF, is_ancestor},
-};
-use plektaro_sdk::{
+use plektaro_core::{
     events::{Payload, Stand, valid_baseline_ref},
     log::Device,
     rules::glob,
     verify::{Baseline, Outcome, Verifier},
+};
+use plektaro_git::{
+    GitError,
+    log::{LOG_REF, is_ancestor},
 };
 
 use crate::{

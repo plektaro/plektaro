@@ -95,7 +95,7 @@ own key (422 otherwise). It adds the record to `refs/plektaro/log`. A server who
 (`key_added` with handle `work`) cannot sign the proposal's head and its end: then merges of protected branches go only
 through keys of persons.
 
-The web app signs with a key kept in the browser (the SDK as WebAssembly, `crates/plektaro-wasm`): it makes one on
+The web app signs with a key kept in the browser (plektaro-core as WebAssembly, `crates/plektaro-wasm`): it makes one on
 request and keeps its seed in the browser's storage for the server – it never leaves the browser. The key becomes a
 key of the work like any device's: the page shows the `plektaro sign` command with its `key_added`, which a member
 signs for a person's first key, or the person from a device the work knows. **OPEN:** a key that cannot be read out

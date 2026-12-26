@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The SDK as WebAssembly (crates/plektaro-wasm, built by `pnpm wasm`): this browser's key and what it signs. The key's
+// plektaro-core as WebAssembly (crates/plektaro-wasm, built by `pnpm wasm`): this browser's key and what it signs. The key's
 // seed stays in this browser's storage for this server and is never sent; only signed records leave it.
 //
 // The module's interface: JSON in, JSON out through its memory – plk_alloc for a request, a call, an answer of four

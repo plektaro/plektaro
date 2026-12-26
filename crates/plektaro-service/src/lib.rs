@@ -20,17 +20,17 @@ pub use issues::{
 pub use jobs::{JOB_TOKEN, Job, JobError, JobLine, JobRun, JobState, Jobs, LEASE, PullOf, RunnerInfo, RunnerToken};
 pub use lfs::{Lfs, LfsError};
 use plektaro_core::NameError;
-pub use plektaro_core::Repo;
-use plektaro_git::Repositories;
-pub use plektaro_git::{GitError, Service, browse, merge};
 #[cfg(test)]
-use plektaro_sdk::log::WorkLog;
-pub use plektaro_sdk::{
+use plektaro_core::log::WorkLog;
+pub use plektaro_core::{
+    Repo,
     events::{Outcome as DeployOutcome, Payload, Run},
     log::Device,
     rules::{Environment, RuleSet},
     verify::{Answer, Deployment, GivenApproval, KnownKey, Outcome, Proposal, Verifier},
 };
+use plektaro_git::Repositories;
+pub use plektaro_git::{GitError, Service, browse, merge};
 pub use pulls::{Comment, Place, Pull, PullError, PullState, Pulls, Review, Side, Signature, TEXT_MAX, Verdict};
 pub use remote::{Access, Remote, day, printable};
 pub use ssh::{SshRequest, authorized_key, ssh_command};
@@ -446,11 +446,11 @@ mod tests {
 
     #[test]
     fn a_work_is_verified_from_its_git_repository() {
-        use plektaro_git::log::{LOG_REF, append_log};
-        use plektaro_sdk::{
+        use plektaro_core::{
             events::{Founder, Payload, Verdict},
             log::Device,
         };
+        use plektaro_git::log::{LOG_REF, append_log};
 
         let repo = std::env::temp_dir().join(format!("plektaro-service-work-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&repo);

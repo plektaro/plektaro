@@ -30,8 +30,8 @@ use kernoid_platform::jobs::{
     runner::{Handed, Registration},
 };
 use plektaro_core::Repo;
+use plektaro_core::events::{Outcome as DeployOutcome, Payload, Run as CiRun};
 use plektaro_git::{browse::Content, log::log_head};
-use plektaro_sdk::events::{Outcome as DeployOutcome, Payload, Run as CiRun};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -1336,7 +1336,7 @@ impl Jobs {
         &self,
         repo: &Repo,
         payload: Payload,
-        check: impl Fn(&plektaro_sdk::verify::Verifier) -> Result<(), String> + Send + 'static,
+        check: impl Fn(&plektaro_core::verify::Verifier) -> Result<(), String> + Send + 'static,
     ) -> Result<String, AppError> {
         let path = self.git.repositories.find(repo)?;
         let Some(key) = self.git.repositories.server_key().map(Path::to_owned) else {

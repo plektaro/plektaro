@@ -2322,7 +2322,10 @@ dependencies = [
 name = "plektaro-core"
 version = "0.0.0"
 dependencies = [
+ "kernoid-base",
+ "kernoid-crypt",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -2363,17 +2366,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "plektaro-sdk"
-version = "0.0.0"
-dependencies = [
- "kernoid-base",
- "kernoid-crypt",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "plektaro-service"
 version = "0.0.0"
 dependencies = [
@@ -2389,7 +2381,6 @@ dependencies = [
  "kernoid-platform",
  "plektaro-core",
  "plektaro-git",
- "plektaro-sdk",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -2416,7 +2407,7 @@ name = "plektaro-wasm"
 version = "0.0.0"
 dependencies = [
  "getrandom 0.4.3",
- "plektaro-sdk",
+ "plektaro-core",
  "serde",
  "serde_json",
 ]

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! `plektaro-sdk` for the web, as WebAssembly: what the web app uses to sign a work's events with a key that stays in
+//! `plektaro-core` for the web, as WebAssembly: what the web app uses to sign a work's events with a key that stays in
 //! the browser – and later the TypeScript package (`packages/ts`) and demo pages.
 //!
 //! Its interface is JSON in, JSON out, through the module's memory, without wasm-bindgen: the page writes a request
@@ -8,9 +8,9 @@
 //! back with `plk_free`. Randomness comes from the page: the module imports `env.random_fill(ptr, len)`, which fills
 //! memory from `crypto.getRandomValues` (getrandom's custom backend). `web/src/lib/sdk.ts` is that page side.
 
-use plektaro_sdk::events::Payload;
-use plektaro_sdk::log::{Device, WorkLog};
-use plektaro_sdk::verify::Verifier;
+use plektaro_core::events::Payload;
+use plektaro_core::log::{Device, WorkLog};
+use plektaro_core::verify::Verifier;
 use serde::{Deserialize, Serialize};
 
 /// A device's key, as `device` answers it.

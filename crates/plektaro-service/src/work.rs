@@ -5,6 +5,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use plektaro_core::{
+    events::{Founder, Payload},
+    log::{Device, WorkLog, id_of_path},
+    rules::{History, RuleSet},
+    verify::{Answer, KnownKey, MERGES, Outcome, RefMove, Verifier},
+};
 use plektaro_git::{
     GitError,
     log::{
@@ -12,12 +18,6 @@ use plektaro_git::{
         log_rewrites_since, merge_log, ref_value,
     },
     merge,
-};
-use plektaro_sdk::{
-    events::{Founder, Payload},
-    log::{Device, WorkLog, id_of_path},
-    rules::{History, RuleSet},
-    verify::{Answer, KnownKey, MERGES, Outcome, RefMove, Verifier},
 };
 
 use kernoid_base::log::EventHash;

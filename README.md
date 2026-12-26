@@ -9,7 +9,7 @@ The documentation is at [plektaro.dev](https://plektaro.dev).
 
 | Path | What |
 |---|---|
-| [crates/](crates/) | the Rust core: `plektaro-core` (the domain), `-service` (the one layer every interface uses), `-http` (HTTP/JSON), `-tui` (terminal), `plektaro` (the command line); `-sdk` and `-wasm` – what other programs and the apps embed, under MIT |
+| [crates/](crates/) | the Rust core: `plektaro-core` (the domain: events, rules, the verifier), `-service` (the one layer every interface uses), `-http` (HTTP/JSON), `-tui` (terminal), `plektaro` (the command line); `-wasm` (`-core` for the web) – `-core` and `-wasm` are what other programs and the apps embed, under MIT |
 | [web/](web/) | the web app – Svelte and TypeScript, embedded into the binary |
 | [api/](api/) | the API description in OpenAPI, generated from the code |
 | [rfcs/](rfcs/) | how plektaro works, decided before it is built – [0001](rfcs/0001-events-and-rules.md): events and rules |
@@ -38,7 +38,7 @@ plekti   (Esperanto: to braid)
 
 ## Licences
 
-plektaro is under [AGPL-3.0-or-later](LICENSE). The SDK – `crates/plektaro-sdk`, `crates/plektaro-wasm` – is under
+plektaro is under [AGPL-3.0-or-later](LICENSE). What other programs embed – `crates/plektaro-core`, `crates/plektaro-wasm` – is under
 [MIT](LICENSES/MIT.txt), so that other forges, CI systems and apps can embed it; the RFCs are under
 [CC BY 4.0](LICENSES/CC-BY-4.0.txt). Every file names its licence (REUSE).
 

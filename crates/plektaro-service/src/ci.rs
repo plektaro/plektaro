@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use plektaro_sdk::rules::glob;
+use plektaro_core::rules::glob;
 use serde::{Deserialize, Serialize};
 
 /// Where a repository keeps it.

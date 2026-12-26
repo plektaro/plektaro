@@ -12,7 +12,6 @@ publish.workspace = true
 [dependencies]
 plektaro-core.workspace = true
 plektaro-git.workspace = true
-plektaro-sdk.workspace = true
 thiserror.workspace = true
 base64.workspace = true
 getrandom.workspace = true

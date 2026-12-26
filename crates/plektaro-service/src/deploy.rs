@@ -6,14 +6,14 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use plektaro_git::{
-    GitError,
-    log::{LOG_REF, log_head, set_log_back},
-};
-use plektaro_sdk::{
+use plektaro_core::{
     events::{Outcome as DeployOutcome, Payload, Run},
     log::Device,
     verify::{Answer, Outcome, Verifier, WORK},
+};
+use plektaro_git::{
+    GitError,
+    log::{LOG_REF, log_head, set_log_back},
 };
 
 use crate::{

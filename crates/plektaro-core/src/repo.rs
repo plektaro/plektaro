@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: MIT
+//! Repositories, and the rules for the names of owners and repositories.
+
+use serde::{Deserialize, Serialize};
+
+/// The longest name of an owner or a repository, in characters.
+pub const NAME_MAX: usize = 64;
+
+/// A repository: a Git repository of an owner (a person or an organisation), in the SHA-256 object format.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Repo {
+    /// Who it belongs to – a [`name`].
+    pub owner: String,
+    /// What it is called – a [`name`], unique for its owner.
+    pub name: String,
+}
+
+/// Why a name of an owner or a repository is not valid.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NameError {
+    /// Empty or longer than [`NAME_MAX`].
+    #[error("a name has 1 to {NAME_MAX} characters")]
+    Length,
+    /// A character other than a–z, 0–9, `-`, `_` and `.`, or one of these in the wrong place.
+    #[error("a name has only a–z, 0–9, '-', '_' and '.', starts with a letter or digit, and does not end in '.git'")]
+    Characters,
+}
+
+/// A name of an owner or a repository as it is kept: lowercase ASCII letters and digits, `-`, `_` and `.`; it starts
+/// with a letter or a digit, has no `..` and does not end in `.` or `.git`. Names are part of paths on disk and of
+/// URLs, so nothing else is allowed – no case folding, no Unicode.
+pub fn name(text: &str) -> Result<String, NameError> {
+    if text.is_empty() || text.chars().count() > NAME_MAX {
+        return Err(NameError::Length);
+    }
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.');
+    let first = text.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    if !first || !text.chars().all(allowed) || text.contains("..") || text.ends_with('.') || text.ends_with(".git") {
+        return Err(NameError::Characters);
+    }
+    Ok(text.to_owned())
+}
+
+impl Repo {
+    /// A repository with checked names.
+    pub fn new(owner: &str, name: &str) -> Result<Self, NameError> {
+        Ok(Repo { owner: self::name(owner)?, name: self::name(name)? })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_checked() {
+        for good in ["a", "plektaro", "web-app", "v1.2", "x_y", "0day"] {
+            assert_eq!(name(good), Ok(good.to_owned()), "{good}");
+        }
+        assert_eq!(name(""), Err(NameError::Length));
+        assert_eq!(name(&"a".repeat(NAME_MAX + 1)), Err(NameError::Length));
+        for bad in ["A", "-a", ".a", "a..b", "a.", "a.git", "a/b", "a b", "ä", "_a"] {
+            assert_eq!(name(bad), Err(NameError::Characters), "{bad}");
+        }
+        assert_eq!(Repo::new("ada", "notes").unwrap(), Repo { owner: "ada".into(), name: "notes".into() });
+        assert!(Repo::new("ada", "x.git").is_err());
+    }
+}

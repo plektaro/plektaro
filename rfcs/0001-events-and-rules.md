@@ -3,7 +3,7 @@
 
 - **Status:** draft, 2026-12-19. The direction was decided by the maintainer on 2026-12-19: plektaro's own format, not
   gittuf's; events in a Git ref and in a kernoid space; hybrid post-quantum signatures from the first day; this
-  specification in `rfcs/`. Everything else is a proposal. Implemented in part (`crates/plektaro-sdk`). Signed
+  specification in `rfcs/`. Everything else is a proposal. Implemented in part (`crates/plektaro-core`). Signed
   events, checkpoints and heads are kernoid's – KPR 0013, in kernoid since 0.9.0.
 - **Scope:** how a work keeps its agreements – who may change what, who reviewed and who approved – as signed events
   inside the work: their encoding, signatures, storage, the rules, approvals for deployments, and how anyone checks
@@ -378,7 +378,7 @@ that needs it to be *detected* does not. This table goes into the user documenta
 - `plk verify deploy --request <id>` – section 9.
 - `plk verify rules` – which rule set is in force and why.
 
-The verifier is part of `plektaro-core` and of the SDK (MIT), so that other forges and CI systems can use it.
+The verifier is part of `plektaro-core` (MIT), so that other forges and CI systems can use it.
 Exit codes: 0 valid, 1 invalid, 2 not decidable (missing events, or commits – as in a shallow copy).
 
 ## 13. Not gittuf's format

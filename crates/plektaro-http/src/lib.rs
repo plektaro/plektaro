@@ -866,7 +866,7 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
 struct WebApp;
 
 /// What the web app may load: itself only – no script, style, font or connection elsewhere, no frames; its own
-/// WebAssembly (the SDK, which signs in the browser) may be compiled.
+/// WebAssembly (plektaro-core, which signs in the browser) may be compiled.
 const POLICY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; \
 font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 

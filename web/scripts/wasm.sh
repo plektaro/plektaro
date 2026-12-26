@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Builds the SDK as WebAssembly (crates/plektaro-wasm) into src/lib/plektaro.wasm, which `pnpm build` bundles. Its
+# Builds plektaro-core as WebAssembly (crates/plektaro-wasm) into src/lib/plektaro.wasm, which `pnpm build` bundles. Its
 # randomness comes from the page, through getrandom's custom backend – no wasm-bindgen.
 set -eu
 cd "$(dirname "$0")/../.."
