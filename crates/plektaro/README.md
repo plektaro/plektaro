@@ -1,9 +1,10 @@
 # plektaro
 
-The command `plektaro`: a server for Git repositories whose rules, reviews and merges are signed, and the tools around it – in a clone, in CI jobs and in the terminal.
+The command `plektaro`: a server for Git repositories whose rules, reviews and merges are signed, and the tools around
+it – in a clone, in CI jobs and in the terminal.
 
-Part of **plektaro** – where every work comes together: its branches, merges and signed approvals, self-hosted. A [falkOSS](https://falkoss.org) project: everything
-included, no telemetry.
+Part of **plektaro** – where every work comes together: its branches, merges and signed approvals, self-hosted. A
+[falkOSS](https://falkoss.org) project: everything included, no telemetry.
 
 ```sh
 cargo install --locked plektaro

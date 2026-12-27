@@ -1,9 +1,10 @@
 # plektaro-git
 
-The Git repositories of plektaro on disk: served, read and merged with the `git` program, which has to be there (2.55 or newer).
+The Git repositories of plektaro on disk: served, read and merged with the `git` program, which has to be there (2.55
+or newer).
 
-Part of **plektaro** – where every work comes together: its branches, merges and signed approvals, self-hosted. A [falkOSS](https://falkoss.org) project: everything
-included, no telemetry.
+Part of **plektaro** – where every work comes together: its branches, merges and signed approvals, self-hosted. A
+[falkOSS](https://falkoss.org) project: everything included, no telemetry.
 
 A building block of the `plektaro` command; its interface follows plektaro's needs and is not stable before 1.0.
 
