@@ -8,7 +8,7 @@ nix
 rfcs
 setup
 web/node_modules
-web/dist
+crates/plektaro-api/web
 web/src/lib/plektaro.wasm
 **/.DS_Store
 **/._*

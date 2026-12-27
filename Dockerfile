@@ -39,7 +39,7 @@ COPY --from=rust /src/web/src/lib/plektaro.wasm src/lib/plektaro.wasm
 RUN pnpm build
 
 FROM rust AS build
-COPY --from=web /src/web/dist web/dist
+COPY --from=web /src/crates/plektaro-api/web crates/plektaro-api/web
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked -p plektaro && cp target/release/plektaro /plektaro

@@ -21,8 +21,9 @@ scripts/check-age.py                                                  # after ch
 
 - **One core, many interfaces:** the terminal interface, the API and the command line work through `plektaro-service`
   only; the web app and the apps use the API.
-- **Dependencies:** exact versions (`=` in `Cargo.toml`, no `^` in `package.json`), the newest that is at least 14
-  days old – `scripts/check-age.py` for Cargo, `minimumReleaseAge` in `web/pnpm-workspace.yaml` for pnpm; a fix for
-  a security advisory and falkOSS's own packages may be younger.
+- **Dependencies:** open ranges in `Cargo.toml` (`"1.0.228"`, not `"=1.0.228"`), pinned by `Cargo.lock`; exact versions
+  in `package.json`. Each the newest that is at least 14 days old – `scripts/check-age.py` for Cargo,
+  `minimumReleaseAge` in `web/pnpm-workspace.yaml` for pnpm; a fix for a security advisory and falkOSS's own packages
+  may be younger. Each has its reason in `dependencies.toml`: what kernoid or a few lines of our own can do needs none.
 - **The TUI** can be used with the keyboard alone and with the mouse: a click does what the key does.
 - **Changelog:** what users notice goes into `CHANGELOG.md` under `[Unreleased]`, in the same commit.

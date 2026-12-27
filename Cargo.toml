@@ -9,51 +9,52 @@ edition = "2024"
 rust-version = "1.99"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/plektaro/plektaro"
-publish = false
+homepage = "https://plektaro.dev/"
 
-# Exact versions, each the newest that is at least 14 days old (scripts/check-age.py).
+# Open ranges, so that other programs can build the crates in; Cargo.lock pins the versions, each the newest that is at
+# least 14 days old (scripts/check-age.py).
 [workspace.dependencies]
-plektaro-api = { path = "crates/plektaro-api" }
-plektaro-core = { path = "crates/plektaro-core" }
-plektaro-git = { path = "crates/plektaro-git" }
-plektaro-service = { path = "crates/plektaro-service" }
-plektaro-tui = { path = "crates/plektaro-tui" }
+plektaro-api = { path = "crates/plektaro-api", version = "0.0.0" }
+plektaro-core = { path = "crates/plektaro-core", version = "0.0.0" }
+plektaro-git = { path = "crates/plektaro-git", version = "0.0.0" }
+plektaro-service = { path = "crates/plektaro-service", version = "0.0.0" }
+plektaro-tui = { path = "crates/plektaro-tui", version = "0.0.0" }
 plektaro-wasm = { path = "crates/plektaro-wasm" }
-aws-lc-rs = "=1.19.0"
-axum = "=0.8.9"
-bytes = "=1.12.1"
-flate2 = "=1.1.11"
-futures-util = "=0.3.34"
-getrandom = "=0.4.3"
-http-body-util = "=0.1.5"
-jiff = "=1.1.0"
+aws-lc-rs = "1.19.0"
+axum = "0.8.9"
+bytes = "1.12.1"
+flate2 = "1.1.11"
+futures-util = "0.3.34"
+getrandom = "0.4.3"
+http-body-util = "0.1.5"
+jiff = "1.1.0"
 # kernoid 0.11.0: falkOSS's own crates may be younger than 14 days (scripts/check-age.py). The login for other programs' servers: KPR 0009, 2; signed events, checkpoints and
 # heads: KPR 0013.
-kernoid-auth = { version = "=0.11.0", default-features = false, features = ["axum", "postgres", "sqlite"] }
-kernoid-codec = "=0.11.0"
-kernoid-core = { version = "=0.11.0", features = ["log"] }
-kernoid-blob = { version = "=0.11.0", features = ["s3"] }
-kernoid-crypt = "=0.11.0"
-kernoid-http = "=0.11.0"
+kernoid-auth = { version = "0.11.0", default-features = false, features = ["axum", "postgres", "sqlite"] }
+kernoid-codec = "0.11.0"
+kernoid-core = { version = "0.11.0", features = ["log"] }
+kernoid-blob = { version = "0.11.0", features = ["s3"] }
+kernoid-crypt = "0.11.0"
+kernoid-http = "0.11.0"
 # The queue of jobs and the runners' protocol (KPR 0018, 3 and 4), in either database.
-kernoid-platform = { version = "=0.11.0", default-features = false, features = ["jobs", "sqlite"] }
+kernoid-platform = { version = "0.11.0", default-features = false, features = ["jobs", "sqlite"] }
 # Runs the jobs of a work on another machine (KPR 0018, 4) – `plektaro runner`.
-kernoid-runner = "=0.11.0"
-kernoid-runtime = "=0.11.0"
-ratatui = "=0.30.2"
-rust-embed = { version = "=8.13.0", features = ["mime-guess"] }
-serde = { version = "=1.0.230", features = ["derive"] }
-serde_json = "=1.0.157"
-sha2 = "=0.11.1"
-sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "sqlite", "migrate", "macros"] }
-thiserror = "=2.0.21"
-tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "process", "io-util"] }
-tokio-util = { version = "=0.7.20", features = ["io"] }
-toml = "=1.2.3"
-tower = { version = "=0.5.3", features = ["util"] }
-url = "=2.5.9"
-uuid = { version = "=1.28.0", features = ["v7"] }
-utoipa = { version = "=6.0.0", features = ["axum_extras"] }
+kernoid-runner = "0.11.0"
+kernoid-runtime = "0.11.0"
+ratatui = "0.30.2"
+rust-embed = { version = "8.13.0", features = ["mime-guess"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.1"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "sqlite", "migrate", "macros"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "process", "io-util"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
+toml = "1.2.3"
+tower = { version = "0.5.3", features = ["util"] }
+url = "2.5.9"
+uuid = { version = "1.28.0", features = ["v7"] }
+utoipa = { version = "6.0.0", features = ["axum_extras"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -7,7 +7,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["git", "forge", "code-review", "signing", "cli"]
+categories = ["development-tools", "command-line-utilities"]
 
 [dependencies]
 kernoid-runner.workspace = true

@@ -10,6 +10,8 @@ What changes from release to release, newest first. The format follows
 
 - The server as a container image, `ghcr.io/plektaro/plektaro`, for x86-64 and ARM64, with `deploy/compose.yaml`
   ([In a container](docs/server.md#in-a-container)).
+- The crates are made for crates.io, from the first release on: `cargo install --locked plektaro` builds the program, the web
+  app in it. They name their dependencies with open ranges; `plektaro-core` is under MIT for other programs.
 
 ### Changed
 

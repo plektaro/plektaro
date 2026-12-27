@@ -21,11 +21,10 @@ rustPlatform.buildRustPackage (finalAttrs: {
       ../Cargo.lock
       ../rust-toolchain.toml
       ../api
-      ../crates
+      (lib.fileset.difference ../crates (lib.fileset.maybeMissing ../crates/plektaro-api/web))
       (lib.fileset.difference ../web (
         lib.fileset.unions [
           (lib.fileset.maybeMissing ../web/node_modules)
-          (lib.fileset.maybeMissing ../web/dist)
           (lib.fileset.maybeMissing ../web/src/lib/plektaro.wasm)
         ]
       ))

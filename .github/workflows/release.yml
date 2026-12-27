@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # A release, from a tag `vX.Y.Z` on a commit of main. The checks do not run again: the commit passed main's run of
 # ci.yml. `candidate` waits for that run and checks versions and changelog (scripts/release-check.sh). Then `approve`
-# waits for a maintainer, once for everything that follows – the environment `release`. `image` gives
-# the image main's run built and checked its version, and last, `announce` makes the release on GitHub from the changelog.
-# What else a release brings becomes a job between the two. OPEN: whether the crates go to crates.io – until then they
-# are `publish = false`, and nothing here publishes them. Actions are pinned by commit, with the version as a comment.
+# waits for a maintainer, once for everything that follows – the environment `release`, the only one with reviewers.
+# After it `crates` publishes on crates.io, `image` gives the image main's run checked its version, and last `announce`
+# makes the release on GitHub from the changelog. What else a release brings (npm, apps) becomes a job between the two.
+# The environment `crates-io` is what crates.io's trusted publishing names, together with this file; it admits only tags
+# `v*` and asks nobody. Only this workflow may publish packages: ci.yml has no `id-token`. Actions are pinned by commit, with the version as a comment.
 name: Release
 
 on:
@@ -13,6 +14,10 @@ on:
 
 permissions:
   contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
 
 jobs:
   # What the tag would release: a commit of main whose run of ci.yml passed, with the tag's version everywhere. Waits
@@ -33,6 +38,10 @@ jobs:
             || { echo "::error::$GITHUB_REF_NAME is not on main: release a commit of main"; exit 1; }
       - name: The checkout is this release
         run: scripts/release-check.sh "${GITHUB_REF_NAME#v}"
+      - name: crates.io knows every crate
+        run: |
+          rustup toolchain install
+          scripts/unpublished-crates.sh
       # GitHub makes a missing environment by itself, without reviewers: `approve` would then ask nobody.
       - name: The environment `release` has a reviewer
         env:
@@ -69,6 +78,55 @@ jobs:
     steps:
       - run: echo "$GITHUB_REF_NAME may be published"
 
+  # Every crate that is not `publish = false` and whose version is not on crates.io yet – so the job can run again –, by
+  # trusted publishing: a short-lived token for this workflow and the environment `crates-io`, no stored secret. A new
+  # crate needs its placeholder 0.0.0 first (falkoss/starterpack, docs/setup.md, "A new crate").
+  crates:
+    needs: approve
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Crates to publish
+        id: crates
+        run: scripts/unpublished-crates.sh >> "$GITHUB_OUTPUT"
+      # plektaro-api carries the web app, which bundles plektaro-core as WebAssembly, so they are built first.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.crates.outputs.names != ''
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.crates.outputs.names != ''
+        with:
+          node-version: 26
+      - name: Web app
+        if: steps.crates.outputs.names != ''
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm wasm
+          pnpm build
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        if: steps.crates.outputs.names != ''
+        id: auth
+      - name: Publish
+        if: steps.crates.outputs.names != ''
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          NAMES: ${{ steps.crates.outputs.names }}
+        run: |
+          # The web app in the crate is built, not committed: cargo counts it as a change, hence --allow-dirty – once
+          # nothing tracked has changed. Cargo publishes the crates in the order they depend on each other; the
+          # script waits when crates.io's index is slow to show one.
+          git diff --quiet HEAD || { echo "::error::tracked files changed during the build"; exit 1; }
+          # shellcheck disable=SC2086 # crate names, one word each
+          scripts/publish-crates.sh --allow-dirty $NAMES
+
   # The version's names for the image `sha-<commit>`, which main's run built, used once and pushed (ci.yml): nothing is
   # built again.
   image:
@@ -94,7 +152,7 @@ jobs:
 
   # The release on GitHub, last: the changelog's section of the version. A pre-release before 1.0.
   announce:
-    needs: image
+    needs: [crates, image]
     runs-on: ubuntu-latest
     permissions:
       contents: write
