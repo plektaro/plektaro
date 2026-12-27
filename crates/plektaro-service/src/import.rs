@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use base64::Engine as _;
+use kernoid_codec::base64;
 use kernoid_http::{Client, Url};
 use plektaro_core::Repo;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -354,7 +354,7 @@ pub async fn import(
     tell(format!("{}: the repository", source.full_name));
     let basic = |token: &String| {
         let pair = format!("x-access-token:{token}");
-        format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(pair))
+        format!("Basic {}", base64::STANDARD.encode(pair))
     };
     // The token is for the host of the API and its own repositories: github.com for api.github.com.
     let own = hub.api.host_str().is_some_and(|api| api == host || api == format!("api.{host}"));

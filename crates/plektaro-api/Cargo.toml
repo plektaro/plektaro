@@ -13,7 +13,6 @@ publish.workspace = true
 plektaro-service.workspace = true
 plektaro-core.workspace = true
 axum.workspace = true
-base64.workspace = true
 rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -24,6 +23,7 @@ tower.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
 kernoid-auth.workspace = true
+kernoid-codec = { workspace = true, features = ["base64"] }
 kernoid-platform.workspace = true
 futures-util.workspace = true
 jiff.workspace = true

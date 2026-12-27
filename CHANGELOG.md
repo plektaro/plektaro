@@ -16,6 +16,9 @@ What changes from release to release, newest first. The format follows
 - On kernoid 0.11: `kernoid-core` in place of `kernoid-base`. To Rust its types are others than those of `kernoid-base`: a
   program that uses `plektaro-core` and names kernoid's crates itself changes them together with it. Events, their ids and
   signatures, and a server's database stay as they are.
+- The command line is read by kernoid's own parser instead of clap: commands, options, defaults, variables and exit codes stay.
+  Different are the wording of errors and help – `plektaro hook`, which git runs on a server, is listed now –, and an
+  environment variable that is set but empty counts as not set.
 - The API's description (`api/openapi.json`) is under MIT, so that every client may generate code from it; the
   documentation's text is under CC BY 4.0.
 - The crate `plektaro-sdk` is called `plektaro-core`, still under MIT, and holds what `plektaro-core` held under the AGPL:
@@ -29,4 +32,6 @@ What changes from release to release, newest first. The format follows
 
 - The provisional items: `/api/v1/items` and `/api/v1/items/{id}`, `Item` in `plektaro-core`, and the crate `plektaro-store`,
   which kept nothing else. They stood in for the domain until there was one.
+- The packages anyhow, base64, clap and `@tsconfig/svelte`: kernoid's crates and a few lines of our own do what they did.
+  `dependencies.toml` says why each package that is left is there.
 - The crate `plektaro-ffi`, which was empty. A C interface comes back when the Flutter apps need it.

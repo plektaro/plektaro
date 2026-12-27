@@ -10,9 +10,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-anyhow.workspace = true
-clap.workspace = true
 kernoid-runner.workspace = true
+kernoid-runtime = { workspace = true, features = ["cli", "error"] }
 tokio-util.workspace = true
 plektaro-api.workspace = true
 plektaro-service.workspace = true

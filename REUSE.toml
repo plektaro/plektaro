@@ -11,10 +11,17 @@ SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haft
 [[annotations]]
 # Generated or JSON files of the Rust core and web app, if there are any (bin/new-project --rust-app).
 path = ["**/*.md", "**/.gitignore", "Cargo.lock", "flake.lock", "web/package.json", "web/pnpm-lock.yaml",
-  "web/tsconfig.json", "web/src/lib/api-types.ts"]
+  "web/tsconfig.json", "web/src/lib/api-types.ts", "crates/plektaro/testdata/**"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the plektaro contributors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# The README of the crate under MIT, under the crate's licence.
+[[annotations]]
+path = "crates/plektaro-core/README.md"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the plektaro contributors"
+SPDX-License-Identifier = "MIT"
 
 # The documentation's text, free to move into whitepapers and specifications.
 [[annotations]]

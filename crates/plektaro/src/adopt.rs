@@ -4,42 +4,45 @@
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail, ensure};
+use kernoid_runtime::{
+    bail, ensure,
+    error::{Context, Result},
+};
 use plektaro_service::{Known, LocalWork, Standing, adopt, approve_baseline, pending_baseline, printable, to_adopt};
 
-#[derive(Debug, clap::Args)]
-pub struct Adopt {
-    /// The repository.
-    #[arg(long, default_value = ".")]
-    repo: PathBuf,
-    /// The key's file.
-    #[arg(long)]
-    key: Option<PathBuf>,
-    /// The remote whose refs are confirmed and whose log gets the event; `origin` if there is one.
-    #[arg(long, conflicts_with = "local")]
-    remote: Option<String>,
-    /// Confirm the refs of this repository itself; nothing is pushed.
-    #[arg(long)]
-    local: bool,
-    /// The refs, e.g. refs/heads/main. Without any: those the rules protect or an environment takes commits from, as far
-    /// as the log does not account for them.
-    #[arg(value_name = "REF")]
-    refs: Vec<String>,
-    /// All branches and tags the log does not account for.
-    #[arg(long, conflicts_with = "refs")]
-    all: bool,
-    /// Agree to a baseline that waits, by its id.
-    #[arg(long, value_name = "ID", conflicts_with_all = ["refs", "all", "note"])]
-    approve: Option<String>,
-    /// A note to show with it, such as where the repository came from.
-    #[arg(long)]
-    note: Option<String>,
-    /// Sign without asking. Refused if this copy did not know what is to be confirmed.
-    #[arg(long)]
-    yes: bool,
+kernoid_runtime::commands! {
+    pub struct Adopt {
+        /// The repository.
+        #[arg(long, default = ".")]
+        repo: PathBuf,
+        /// The key's file.
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// The remote whose refs are confirmed and whose log gets the event; `origin` if there is one.
+        #[arg(long, conflicts = "local")]
+        remote: Option<String>,
+        /// Confirm the refs of this repository itself; nothing is pushed.
+        #[arg(long)]
+        local: bool,
+        /// The refs, e.g. refs/heads/main. Without any: those the rules protect or an environment takes commits from, as
+        /// far as the log does not account for them.
+        refs: Vec<String>,
+        /// All branches and tags the log does not account for.
+        #[arg(long, conflicts = "refs")]
+        all: bool,
+        /// Agree to a baseline that waits, by its id.
+        #[arg(long, conflicts = "refs", conflicts = "all", conflicts = "note")]
+        approve: Option<String>,
+        /// A note to show with it, such as where the repository came from.
+        #[arg(long)]
+        note: Option<String>,
+        /// Sign without asking. Refused if this copy did not know what is to be confirmed.
+        #[arg(long)]
+        yes: bool,
+    }
 }
 
-pub fn run(what: Adopt) -> anyhow::Result<()> {
+pub fn run(what: Adopt) -> Result<()> {
     let repo = &what.repo;
     let remote = match (what.local, &what.remote) {
         (true, _) => None,
@@ -92,7 +95,7 @@ pub fn run(what: Adopt) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn has_origin(repo: &Path) -> anyhow::Result<bool> {
+fn has_origin(repo: &Path) -> Result<bool> {
     let output = std::process::Command::new("git").arg("-C").arg(repo).args(["remote"]).output()?;
     ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr).trim());
     Ok(String::from_utf8_lossy(&output.stdout).lines().any(|name| name == "origin"))
@@ -118,7 +121,7 @@ fn show(refs: &[Standing]) {
     }
 }
 
-fn confirm(refs: &[Standing], yes: bool) -> anyhow::Result<()> {
+fn confirm(refs: &[Standing], yes: bool) -> Result<()> {
     println!(
         "You confirm that these refs stand there and that the rules begin here – not that what came before was reviewed."
     );

@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Why plektaro takes something from outside the falkOSS stack – each direct dependency with its reason. The rule is
+# "Own code first" (`own-code`) in falkoss/starterpack, docs/practices.md; its bin/check-project finds what is missing here
+# and what is no longer used.
+
+[cargo]
+aws-lc-rs = "only the tests: the RSA signature of the login provider they stand in for; cryptography is never our own"
+axum = "routing and extractors over hyper: the HTTP server, beyond 2000 lines"
+bytes = "the buffers that axum, kernoid-http and kernoid-blob hand over"
+flate2 = "OPEN: gzip of the requests git sends; kernoid-codec 0.11 has deflate but no frame of gzip, 0.12 is to have it"
+futures-util = "the streams of the asynchronous ecosystem, which axum and sqlx are written in"
+getrandom = "random bytes from the operating system: security rests on them"
+http-body-util = "bodies as axum and hyper have them; axum brings it along anyway"
+jiff = "dates and time zones, beyond 2000 lines"
+ratatui = "layout, widgets and drawing of the terminal, beyond 2000 lines"
+rust-embed = "OPEN: embeds the web app; a building block of kernoid 0.12 is to replace it"
+serde = "what the ecosystem has agreed on for serialisation"
+serde_json = "JSON for serde, for input that is not trusted"
+sha2 = "SHA-256: cryptography is never our own"
+sqlx = "SQLite and PostgreSQL with pools, migrations and transactions, beyond 2000 lines"
+thiserror = "what the ecosystem has agreed on for the errors of libraries; kernoid uses it throughout"
+tokio = "the asynchronous runtime the ecosystem has agreed on"
+tokio-util = "tokio's own part for streams of bytes and for stopping tasks"
+toml = "TOML for serde: the files people write, .plektaro/ci.toml and rule sets"
+tower = "how one calls an axum router from code, for one route and the tests; axum brings it along anyway"
+url = "only the tests: the addresses the login redirects to"
+utoipa = "OpenAPI from the code, beyond 2000 lines"
+uuid = "UUIDs of version 7 as sqlx and kernoid take them"
+
+[npm]
+"@sveltejs/vite-plugin-svelte" = "Svelte's own part for Vite"
+openapi-fetch = "OPEN: a client over the types of openapi-typescript; a building block of kernoid 0.12 is to replace it"
+openapi-typescript = "types from api/openapi.json, beyond 2000 lines; only for the build"
+svelte = "the framework of the web app"
+svelte-check = "the type check of Svelte's components; only for the build"
+typescript = "the language of the web app; only for the build"
+vite = "the web app's build and development server; only for the build"

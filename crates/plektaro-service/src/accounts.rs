@@ -9,10 +9,7 @@
 
 use std::{io, path::Path};
 
-use base64::{
-    Engine,
-    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD},
-};
+use kernoid_codec::base64::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use plektaro_core::{NameError, name};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

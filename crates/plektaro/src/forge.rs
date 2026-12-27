@@ -4,8 +4,11 @@
 
 use std::{io::Read, path::PathBuf};
 
-use anyhow::Context;
-use clap::{Args, Subcommand, ValueEnum};
+use kernoid_runtime::{
+    ensure,
+    error::{Context, Result},
+    format_err,
+};
 use plektaro_api::{
     CheckStateView, CompareView, IssueDetailView, IssueStateView, IssueView, PullDetailView, PullView, RefsView,
     StateView, VerdictView,
@@ -13,41 +16,43 @@ use plektaro_api::{
 use plektaro_service::{Access, Device, Payload, Remote, day, load_device, printable};
 use serde_json::json;
 
-/// Which clone, and how to reach its server.
-#[derive(Debug, Args)]
-pub struct Place {
-    /// The clone.
-    #[arg(long, default_value = ".", global = true)]
-    repo: PathBuf,
-    /// The remote that is on the server.
-    #[arg(long, default_value = "origin", global = true)]
-    remote: String,
-    /// The server, https://<host>, if it is not where the remote says – with SSH, https:// and the remote's host.
-    /// The token is the password git keeps for the server, or $PLEKTARO_TOKEN, which is taken only together with this.
-    #[arg(long, env = "PLEKTARO_SERVER", global = true)]
-    server: Option<String>,
+kernoid_runtime::commands! {
+    /// Which clone, and how to reach its server.
+    pub struct Place {
+        /// The clone.
+        #[arg(long, default = ".", global)]
+        repo: PathBuf,
+        /// The remote that is on the server.
+        #[arg(long, default = "origin", global)]
+        remote: String,
+        /// The server, https://<host>, if it is not where the remote says – with SSH, https:// and the remote's host.
+        /// The token is the password git keeps for the server, or $PLEKTARO_TOKEN, which is taken only together with this.
+        #[arg(long, env = "PLEKTARO_SERVER", global)]
+        server: Option<String>,
+    }
 }
 
 impl Place {
-    fn open(&self) -> anyhow::Result<Remote> {
+    fn open(&self) -> Result<Remote> {
         let access = Access { server: self.server.clone(), token: std::env::var("PLEKTARO_TOKEN").ok() };
         Ok(Remote::open(&self.repo, &self.remote, access)?)
     }
 }
 
-/// A text: given, or from a file.
-#[derive(Debug, Args)]
-pub struct Text {
-    /// What it says.
-    #[arg(long, short)]
-    body: Option<String>,
-    /// A file with what it says; - for standard input.
-    #[arg(long, conflicts_with = "body")]
-    body_file: Option<PathBuf>,
+kernoid_runtime::commands! {
+    /// A text: given, or from a file.
+    pub struct Text {
+        /// What it says.
+        #[arg(long, short = 'b')]
+        body: Option<String>,
+        /// A file with what it says; - for standard input.
+        #[arg(long, conflicts = "body")]
+        body_file: Option<PathBuf>,
+    }
 }
 
 impl Text {
-    fn read(self) -> anyhow::Result<Option<String>> {
+    fn read(self) -> Result<Option<String>> {
         Ok(match (self.body, self.body_file) {
             (Some(text), _) => Some(text),
             (None, Some(file)) if file.as_os_str() == "-" => {
@@ -61,185 +66,197 @@ impl Text {
     }
 }
 
-/// How to sign.
-#[derive(Debug, Args)]
-pub struct Signing {
-    /// The key's file.
-    #[arg(long)]
-    key: Option<PathBuf>,
-    /// Do not sign it: it does not count for the rules of the work then.
-    #[arg(long, conflicts_with = "key")]
-    no_sign: bool,
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub enum IssuesWanted {
-    Open,
-    Closed,
-    All,
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub enum PullsWanted {
-    Open,
-    Closed,
-    Merged,
-    All,
-}
-
-fn word(value: impl ValueEnum) -> String {
-    value.to_possible_value().map(|v| v.get_name().to_owned()).unwrap_or_default()
-}
-
-#[derive(Debug, Subcommand)]
-pub enum IssueCommand {
-    /// The issues, newest first, 50 at once.
-    List {
-        #[arg(long, default_value = "open")]
-        state: IssuesWanted,
-        /// Only those with this label.
-        #[arg(long)]
-        label: Option<String>,
-        /// Only those with this in their title or text.
-        #[arg(long)]
-        search: Option<String>,
-        /// Only those with a lower number: the last of the page before.
-        #[arg(long)]
-        before: Option<i64>,
-    },
-    /// An issue and what was said on it.
-    View { number: i64 },
-    /// Opens an issue.
-    Create {
-        /// What it is about: one line.
-        #[arg(long, short)]
-        title: String,
-        #[command(flatten)]
-        text: Text,
-        /// A label (repeat) – only from those who may write.
-        #[arg(long = "label")]
-        labels: Vec<String>,
-    },
-    /// Changes an issue's title, text or labels.
-    Edit {
-        number: i64,
-        #[arg(long, short)]
-        title: Option<String>,
-        #[command(flatten)]
-        text: Text,
-        /// All its labels from now on (repeat).
-        #[arg(long = "label")]
-        labels: Vec<String>,
-        /// Takes all its labels away.
-        #[arg(long, conflicts_with = "labels")]
-        no_labels: bool,
-    },
-    /// Comments on an issue.
-    Comment {
-        number: i64,
-        #[command(flatten)]
-        text: Text,
-    },
-    /// Closes an issue: it is done.
-    Close {
-        number: i64,
-        /// It will not be done.
-        #[arg(long)]
-        dropped: bool,
-    },
-    /// Opens an issue again.
-    Reopen { number: i64 },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum PullCommand {
-    /// The pull requests, newest first, 50 at once.
-    List {
-        #[arg(long, default_value = "open")]
-        state: PullsWanted,
-        /// Only those with a lower number: the last of the page before.
-        #[arg(long)]
-        before: Option<i64>,
-    },
-    /// A pull request: its commits, reviews and comments, and what the rules still ask for.
-    View { number: i64 },
-    /// What a pull request changes, as git diff shows it.
-    Diff { number: i64 },
-    /// Fetches a pull request and checks out its head – the commit, no branch.
-    Checkout { number: i64 },
-    /// Opens a pull request for a branch that is pushed, and signs its proposal if the repository has a work.
-    Create {
-        /// What it is about: one line.
-        #[arg(long, short)]
-        title: String,
-        #[command(flatten)]
-        text: Text,
-        /// The branch to bring it into; the default branch if not given.
-        #[arg(long)]
-        base: Option<String>,
-        /// The branch to bring; the one checked out if not given.
-        #[arg(long)]
-        head: Option<String>,
-        #[command(flatten)]
-        signing: Signing,
-    },
-    /// Signs the proposal of your own pull request, if it was opened without: reviews that count need it.
-    Propose {
-        number: i64,
+kernoid_runtime::commands! {
+    /// How to sign.
+    pub struct Signing {
         /// The key's file.
         #[arg(long)]
         key: Option<PathBuf>,
-    },
-    /// Reviews the commit you have checked out, signed if the repository has a work. It must be the head of the pull
-    /// request.
-    #[command(group(clap::ArgGroup::new("verdict").required(true)))]
-    Review {
-        number: i64,
+        /// Do not sign it: it does not count for the rules of the work then.
+        #[arg(long, conflicts = "key")]
+        no_sign: bool,
+    }
+}
+
+kernoid_runtime::commands! {
+    /// What a review says.
+    #[one_of(approve, changes)]
+    pub struct Verdict {
         /// It may be merged.
-        #[arg(long, group = "verdict")]
+        #[arg(long)]
         approve: bool,
         /// It needs changes first; say which.
-        #[arg(long, group = "verdict")]
-        changes: bool,
-        /// The commit you looked at, if it is not checked out.
-        #[arg(long, default_value = "HEAD")]
-        commit: String,
-        #[command(flatten)]
-        text: Text,
-        #[command(flatten)]
-        signing: Signing,
-    },
-    /// Comments on a pull request.
-    Comment {
-        number: i64,
-        #[command(flatten)]
-        text: Text,
-    },
-    /// Merges the commit you have checked out, if the rules allow it. It must be the head of the pull request.
-    Merge {
-        number: i64,
-        /// The commit you looked at, if it is not checked out.
-        #[arg(long, default_value = "HEAD")]
-        commit: String,
-        /// As one commit with every change, instead of a merge commit.
         #[arg(long)]
-        squash: bool,
-        /// The commit's message; one is written if not given.
-        #[arg(long, short)]
-        message: Option<String>,
-    },
-    /// Changes a pull request's title or text.
-    Edit {
-        number: i64,
-        #[arg(long, short)]
-        title: Option<String>,
-        #[command(flatten)]
-        text: Text,
-    },
-    /// Closes a pull request without merging it.
-    Close { number: i64 },
-    /// Opens a closed pull request again.
-    Reopen { number: i64 },
+        changes: bool,
+    }
+}
+
+kernoid_runtime::commands! {
+    pub enum IssueCommand {
+        /// The issues, newest first, 50 at once.
+        List {
+            #[arg(long, default = "open", values = &["open", "closed", "all"])]
+            state: String,
+            /// Only those with this label.
+            #[arg(long)]
+            label: Option<String>,
+            /// Only those with this in their title or text.
+            #[arg(long)]
+            search: Option<String>,
+            /// Only those with a lower number: the last of the page before.
+            #[arg(long)]
+            before: Option<i64>,
+        },
+        /// An issue and what was said on it.
+        View { number: i64 },
+        /// Opens an issue.
+        Create {
+            /// What it is about: one line.
+            #[arg(long, short = 't')]
+            title: String,
+            #[arg(flatten)]
+            text: Text,
+            /// A label (repeat) – only from those who may write.
+            #[arg(long = "label")]
+            labels: Vec<String>,
+        },
+        /// Changes an issue's title, text or labels.
+        Edit {
+            number: i64,
+            #[arg(long, short = 't')]
+            title: Option<String>,
+            #[arg(flatten)]
+            text: Text,
+            /// All its labels from now on (repeat).
+            #[arg(long = "label")]
+            labels: Vec<String>,
+            /// Takes all its labels away.
+            #[arg(long, conflicts = "labels")]
+            no_labels: bool,
+        },
+        /// Comments on an issue.
+        Comment {
+            number: i64,
+            #[arg(flatten)]
+            text: Text,
+        },
+        /// Closes an issue: it is done.
+        Close {
+            number: i64,
+            /// It will not be done.
+            #[arg(long)]
+            dropped: bool,
+        },
+        /// Opens an issue again.
+        Reopen { number: i64 },
+    }
+}
+
+kernoid_runtime::commands! {
+    pub enum PullCommand {
+        /// The pull requests, newest first, 50 at once.
+        List {
+            #[arg(long, default = "open", values = &["open", "closed", "merged", "all"])]
+            state: String,
+            /// Only those with a lower number: the last of the page before.
+            #[arg(long)]
+            before: Option<i64>,
+        },
+        /// A pull request: its commits, reviews and comments, and what the rules still ask for.
+        View { number: i64 },
+        /// What a pull request changes, as git diff shows it.
+        Diff { number: i64 },
+        /// Fetches a pull request and checks out its head – the commit, no branch.
+        Checkout { number: i64 },
+        /// Opens a pull request for a branch that is pushed, and signs its proposal if the repository has a work.
+        Create {
+            /// What it is about: one line.
+            #[arg(long, short = 't')]
+            title: String,
+            #[arg(flatten)]
+            text: Text,
+            /// The branch to bring it into; the default branch if not given.
+            #[arg(long)]
+            base: Option<String>,
+            /// The branch to bring; the one checked out if not given.
+            #[arg(long)]
+            head: Option<String>,
+            #[arg(flatten)]
+            signing: Signing,
+        },
+        /// Signs the proposal of your own pull request, if it was opened without: reviews that count need it.
+        Propose {
+            number: i64,
+            /// The key's file.
+            #[arg(long)]
+            key: Option<PathBuf>,
+        },
+        /// Reviews the commit you have checked out, signed if the repository has a work. It must be the head of the pull
+        /// request.
+        Review {
+            number: i64,
+            #[arg(flatten)]
+            verdict: Verdict,
+            /// The commit you looked at, if it is not checked out.
+            #[arg(long, default = "HEAD")]
+            commit: String,
+            #[arg(flatten)]
+            text: Text,
+            #[arg(flatten)]
+            signing: Signing,
+        },
+        /// Comments on a pull request.
+        Comment {
+            number: i64,
+            #[arg(flatten)]
+            text: Text,
+        },
+        /// Merges the commit you have checked out, if the rules allow it. It must be the head of the pull request.
+        Merge {
+            number: i64,
+            /// The commit you looked at, if it is not checked out.
+            #[arg(long, default = "HEAD")]
+            commit: String,
+            /// As one commit with every change, instead of a merge commit.
+            #[arg(long)]
+            squash: bool,
+            /// The commit's message; one is written if not given.
+            #[arg(long, short = 'm')]
+            message: Option<String>,
+        },
+        /// Changes a pull request's title or text.
+        Edit {
+            number: i64,
+            #[arg(long, short = 't')]
+            title: Option<String>,
+            #[arg(flatten)]
+            text: Text,
+        },
+        /// Closes a pull request without merging it.
+        Close { number: i64 },
+        /// Opens a closed pull request again.
+        Reopen { number: i64 },
+    }
+}
+
+kernoid_runtime::commands! {
+    /// Issues on the server this clone came from.
+    pub struct Issue {
+        #[arg(flatten)]
+        pub place: Place,
+        #[arg(command)]
+        pub what: IssueCommand,
+    }
+}
+
+kernoid_runtime::commands! {
+    /// Pull requests on the server this clone came from: open, look at, review and merge them.
+    pub struct Pull {
+        #[arg(flatten)]
+        pub place: Place,
+        #[arg(command)]
+        pub what: PullCommand,
+    }
 }
 
 /// One line of text from the server.
@@ -290,16 +307,16 @@ fn pull_line(pull: &PullView) -> String {
 }
 
 /// `plk issue …`
-pub async fn issue(place: &Place, what: IssueCommand) -> anyhow::Result<()> {
+pub async fn issue(Issue { place, what }: Issue) -> Result<()> {
     let remote = place.open()?;
-    let change = async |number: i64, body: serde_json::Value| -> anyhow::Result<()> {
+    let change = async |number: i64, body: serde_json::Value| -> Result<()> {
         let issue: IssueView = remote.send("PATCH", &format!("issues/{number}"), &body).await?;
         println!("{}", issue_line(&issue));
         Ok(())
     };
     match what {
         IssueCommand::List { state, label, search, before } => {
-            let mut query = vec![("state", word(state))];
+            let mut query = vec![("state", state)];
             query.extend(label.map(|l| ("label", l)));
             query.extend(search.map(|q| ("q", q)));
             query.extend(before.map(|b| ("before", b.to_string())));
@@ -322,7 +339,7 @@ pub async fn issue(place: &Place, what: IssueCommand) -> anyhow::Result<()> {
         IssueCommand::Edit { number, title, text, labels, no_labels } => {
             let labels = (no_labels || !labels.is_empty()).then_some(labels);
             let text = text.read()?;
-            anyhow::ensure!(title.is_some() || text.is_some() || labels.is_some(), "nothing to change");
+            ensure!(title.is_some() || text.is_some() || labels.is_some(), "nothing to change");
             change(number, json!({"title": title, "body": text, "labels": labels})).await?;
         }
         IssueCommand::Comment { number, text } => {
@@ -340,12 +357,12 @@ pub async fn issue(place: &Place, what: IssueCommand) -> anyhow::Result<()> {
 }
 
 /// The commits a pull request spans.
-fn span(detail: &PullDetailView) -> anyhow::Result<&CompareView> {
+fn span(detail: &PullDetailView) -> Result<&CompareView> {
     detail.compare.as_ref().context("its branches are gone")
 }
 
 /// This device's key for a signature – none if the repository has no work, or `--no-sign` says so.
-async fn signs(remote: &Remote, signing: Signing) -> anyhow::Result<Option<Device>> {
+async fn signs(remote: &Remote, signing: Signing) -> Result<Option<Device>> {
     if signing.no_sign || !remote.has_work().await? {
         return Ok(None);
     }
@@ -361,7 +378,7 @@ async fn proposal(
     title: &str,
     (base, head): (&str, &str),
     commit: &str,
-) -> anyhow::Result<String> {
+) -> Result<String> {
     let payload = serde_json::from_value::<Payload>(json!({
         "kind": "proposal", "title": title, "from": format!("refs/heads/{head}"),
         "into": format!("refs/heads/{base}"), "head": format!("git:{commit}"),
@@ -370,16 +387,16 @@ async fn proposal(
 }
 
 /// Makes a signed proposal that of a pull request.
-async fn link(remote: &Remote, number: i64, record: &str) -> anyhow::Result<()> {
+async fn link(remote: &Remote, number: i64, record: &str) -> Result<()> {
     let pull: PullView = remote.send("POST", &format!("pulls/{number}/proposal"), &json!({"record": record})).await?;
     println!("signed its proposal {}", line(pull.proposal.as_deref().unwrap_or_default()));
     Ok(())
 }
 
 /// Checks that this clone's `branch` is what the server has, so that one signs what one has.
-fn pushed(remote: &Remote, branch: &str, there: &str) -> anyhow::Result<()> {
+fn pushed(remote: &Remote, branch: &str, there: &str) -> Result<()> {
     let here = remote.commit(&format!("refs/heads/{branch}"))?;
-    anyhow::ensure!(
+    ensure!(
         here == there,
         "{branch} is at {} here and at {} on the server: push or pull it first",
         short(&here),
@@ -390,14 +407,14 @@ fn pushed(remote: &Remote, branch: &str, there: &str) -> anyhow::Result<()> {
 
 /// The commit one looked at, which must be the pull request's head: one answers for what one saw, not for what the
 /// server says the head is by now.
-fn seen(remote: &Remote, detail: &PullDetailView, commit: String) -> anyhow::Result<String> {
+fn seen(remote: &Remote, detail: &PullDetailView, commit: String) -> Result<String> {
     let (number, head) = (detail.pull.number, &span(detail)?.head_commit);
     // Its full id, as plk pr view shows it, needs no commit in this clone.
     if commit == *head {
         return Ok(commit);
     }
     let seen = remote.commit(&commit)?;
-    anyhow::ensure!(
+    ensure!(
         seen == *head,
         "{commit} is {}, but #{number} is at {}: look at that first, with plk pr checkout {number}",
         short(&seen),
@@ -470,17 +487,17 @@ fn show(remote: &Remote, detail: &PullDetailView) {
 }
 
 /// `plk pr …`
-pub async fn pull(place: &Place, what: PullCommand) -> anyhow::Result<()> {
+pub async fn pull(Pull { place, what }: Pull) -> Result<()> {
     let remote = place.open()?;
     let detail = async |number: i64| remote.get::<PullDetailView>(&format!("pulls/{number}"), &[]).await;
-    let change = async |number: i64, body: serde_json::Value| -> anyhow::Result<()> {
+    let change = async |number: i64, body: serde_json::Value| -> Result<()> {
         let pull: PullView = remote.send("PATCH", &format!("pulls/{number}"), &body).await?;
         println!("{}", pull_line(&pull));
         Ok(())
     };
     match what {
         PullCommand::List { state, before } => {
-            let mut query = vec![("state", word(state))];
+            let mut query = vec![("state", state)];
             query.extend(before.map(|b| ("before", b.to_string())));
             let pulls: Vec<PullView> = remote.get("pulls", &query).await?;
             pulls.iter().for_each(|pull| println!("{}", pull_line(pull)));
@@ -529,7 +546,7 @@ pub async fn pull(place: &Place, what: PullCommand) -> anyhow::Result<()> {
             let record = proposal(&remote, &mut device, &pull.title, (&pull.base, &pull.head), &head).await?;
             link(&remote, number, &record).await?;
         }
-        PullCommand::Review { number, approve, commit, text, signing, .. } => {
+        PullCommand::Review { number, verdict: Verdict { approve, .. }, commit, text, signing } => {
             let detail = detail(number).await?;
             let seen = seen(&remote, &detail, commit)?;
             let text = text.read()?.unwrap_or_default().trim().to_owned();
@@ -548,7 +565,7 @@ pub async fn pull(place: &Place, what: PullCommand) -> anyhow::Result<()> {
                         event["text"] = json!(text);
                     }
                     let into = format!("refs/heads/{}", pull.base);
-                    let id = proposal.parse().map_err(|_| anyhow::anyhow!("not a proposal's id"))?;
+                    let id = proposal.parse().map_err(|_| format_err!("not a proposal's id"))?;
                     // What the server shows as the pull request is what the signed log has as its proposal.
                     let check = |verifier: &plektaro_service::Verifier| match verifier.proposal(&id) {
                         None => Err("the log has no such proposal".to_owned()),
@@ -583,7 +600,7 @@ pub async fn pull(place: &Place, what: PullCommand) -> anyhow::Result<()> {
         }
         PullCommand::Edit { number, title, text } => {
             let text = text.read()?;
-            anyhow::ensure!(title.is_some() || text.is_some(), "nothing to change");
+            ensure!(title.is_some() || text.is_some(), "nothing to change");
             change(number, json!({"title": title, "body": text})).await?;
         }
         PullCommand::Close { number } => change(number, json!({"state": "closed"})).await?,

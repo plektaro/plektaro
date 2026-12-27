@@ -11,8 +11,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use anyhow::Context;
 use kernoid_runner::{Client, Config, RunnerJob, exec};
+use kernoid_runtime::{
+    ensure,
+    error::{Context, Result},
+    format_err,
+};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
@@ -22,7 +26,7 @@ const TAKEN: [&str; 3] = ["PLEKTARO_CACHE", "PLEKTARO_CACHE_NAME", "PLEKTARO_RUN
 const SLOTS: usize = 256;
 
 /// The runner's variables: `NAME=VALUE`, or `NAME` with the value it has here.
-pub fn variables(given: &[String]) -> anyhow::Result<BTreeMap<String, String>> {
+pub fn variables(given: &[String]) -> Result<BTreeMap<String, String>> {
     let mut variables = BTreeMap::new();
     for given in given {
         let (name, value) = match given.split_once('=') {
@@ -31,7 +35,7 @@ pub fn variables(given: &[String]) -> anyhow::Result<BTreeMap<String, String>> {
         };
         let start = name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
         let named = start && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        anyhow::ensure!(named && !TAKEN.contains(&name), "--env: {name:?} may not name a job's variable");
+        ensure!(named && !TAKEN.contains(&name), "--env: {name:?} may not name a job's variable");
         variables.insert(name.to_owned(), value);
     }
     Ok(variables)
@@ -98,11 +102,11 @@ impl Drop for Cache {
 }
 
 impl Caches {
-    pub fn open(dir: PathBuf, server: &str, limit: u64) -> anyhow::Result<Caches> {
-        exec::prepare_work_dir(&dir).map_err(|error| anyhow::anyhow!("{error}"))?;
+    pub fn open(dir: PathBuf, server: &str, limit: u64) -> Result<Caches> {
+        exec::prepare_work_dir(&dir).map_err(|error| format_err!("{error}"))?;
         // A job runs elsewhere.
         let dir = std::path::absolute(dir)?;
-        anyhow::ensure!(dir.to_str().is_some(), "the caches' folder is not UTF-8");
+        ensure!(dir.to_str().is_some(), "the caches' folder is not UTF-8");
         let caches = Caches { dir, server: server.trim_end_matches('/').to_owned(), limit };
         caches.sweep()?;
         Ok(caches)
@@ -231,13 +235,13 @@ fn remove(dir: &Path) -> io::Result<()> {
 
 /// Registers, then claims and runs jobs until `stop`, as `kernoid_runner::run` does; a job that runs then goes back to
 /// the server.
-pub async fn run(client: Client, config: Config, machine: Machine, stop: CancellationToken) -> anyhow::Result<()> {
-    exec::prepare_work_dir(&config.work_dir).map_err(|error| anyhow::anyhow!("{error}"))?;
+pub async fn run(client: Client, config: Config, machine: Machine, stop: CancellationToken) -> Result<()> {
+    exec::prepare_work_dir(&config.work_dir).map_err(|error| format_err!("{error}"))?;
     // Held until the last job ended.
     let _held = exec::hold_work_dir(&config.work_dir, config.container_tool.as_deref())
         .await
         .inspect_err(|error| eprintln!("what killed runners left in the working directory stays: {error}"));
-    let id = client.register(&config).await.map_err(|error| anyhow::anyhow!("{error}"))?;
+    let id = client.register(&config).await.map_err(|error| format_err!("{error}"))?;
     let slots = config.concurrency.max(1);
     let all = Arc::new((client, config, machine));
     let mut tasks = tokio::task::JoinSet::new();

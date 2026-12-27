@@ -1,0 +1,357 @@
+(program)
+tui
+  --data default=plektaro-data
+serve
+  --host default=127.0.0.1
+  --port default=18100
+  --data default=plektaro-data
+  --no-rules switch
+  --open switch
+  --public-url env=PLEKTARO_PUBLIC_URL
+  --oidc-issuer env=PLEKTARO_OIDC_ISSUER
+  --oidc-client-id env=PLEKTARO_OIDC_CLIENT_ID
+  --oidc-client-secret-file env=PLEKTARO_OIDC_CLIENT_SECRET_FILE
+  --oidc-allow-private switch
+  --oidc-trust-proxy switch
+  --database env=PLEKTARO_DATABASE_URL
+  --blobs env=PLEKTARO_BLOBS
+  --max-blob-size
+  --no-blob-links switch
+account
+  --data default=plektaro-data
+  --database env=PLEKTARO_DATABASE_URL
+account list
+account add
+  <handle> required
+  --name
+account key
+  <handle> required
+  <file> required
+  --title default=key
+account token
+  <handle> required
+  --title default=token
+import
+  <source> required
+  --into required
+  --data default=plektaro-data
+  --database env=PLEKTARO_DATABASE_URL
+  --person repeated
+  --private switch
+  --public switch
+  --token-file
+  --api default=https://api.github.com
+backup
+  --data default=plektaro-data
+  --to required
+  --keep
+  --database env=PLEKTARO_DATABASE_URL
+  --blobs env=PLEKTARO_BLOBS
+restore
+  <backup> required
+  --data default=plektaro-data
+ssh
+  --data default=plektaro-data
+  --database env=PLEKTARO_DATABASE_URL
+ssh keys
+  <kind> required
+  <key> required
+ssh serve
+  --account required
+openapi
+verify
+  --repo default=.
+verify log
+verify ref
+  <reference> required
+verify deploy
+  --request required
+key
+  --key
+key new
+key show
+init
+  --repo default=.
+  --key
+  --name required
+  --handle required
+  --device default=device
+  --rules required
+sign
+  --repo default=.
+  --key
+  <event> required
+sign-ref
+  --repo default=.
+  --key
+  <reference> required
+  --from
+adopt
+  --repo default=.
+  --key
+  --remote
+  --local switch
+  <refs> repeated
+  --all switch
+  --approve
+  --note
+  --yes switch
+issue
+  --repo default=.
+  --remote default=origin
+  --server env=PLEKTARO_SERVER
+issue list
+  --state default=open
+  --label
+  --search
+  --before
+issue view
+  <number> required
+issue create
+  --title -t required
+  --body -b
+  --body-file
+  --label repeated
+issue edit
+  <number> required
+  --title -t
+  --body -b
+  --body-file
+  --label repeated
+  --no-labels switch
+issue comment
+  <number> required
+  --body -b
+  --body-file
+issue close
+  <number> required
+  --dropped switch
+issue reopen
+  <number> required
+pr
+  --repo default=.
+  --remote default=origin
+  --server env=PLEKTARO_SERVER
+pr list
+  --state default=open
+  --before
+pr view
+  <number> required
+pr diff
+  <number> required
+pr checkout
+  <number> required
+pr create
+  --title -t required
+  --body -b
+  --body-file
+  --base
+  --head
+  --key
+  --no-sign switch
+pr propose
+  <number> required
+  --key
+pr review
+  <number> required
+  --approve switch
+  --changes switch
+  --commit default=HEAD
+  --body -b
+  --body-file
+  --key
+  --no-sign switch
+pr comment
+  <number> required
+  --body -b
+  --body-file
+pr merge
+  <number> required
+  --commit default=HEAD
+  --squash switch
+  --message -m
+pr edit
+  <number> required
+  --title -t
+  --body -b
+  --body-file
+pr close
+  <number> required
+pr reopen
+  <number> required
+log
+  --repo default=.
+log pull
+  <remote> default=origin
+deploy
+  --repo default=.
+  --remote default=origin
+deploy request
+  --key
+  --environment required
+  --commit default=HEAD
+  --by
+  --run-id
+  --run-url
+deploy wait
+  --request required
+  --timeout default=3600
+  --every default=10
+deploy report
+  --key
+  --request required
+  --result required
+runner
+  --server required
+  --token-file
+  --name default=runner
+  --capability repeated delimiter=,
+  --container-tool
+  --containers-only switch
+  --work-dir
+  --concurrency default=1
+  --env repeated
+  --cache-dir
+  --cache-size default=20
+server-key
+  --data default=plektaro-data
+hook
+  <name> required
+(program)
+  --data default=plektaro-data
+  --database env=PLEKTARO_DATABASE_URL
+list
+add
+  <handle> required
+  --name
+key
+  <handle> required
+  <file> required
+  --title default=key
+token
+  <handle> required
+  --title default=token
+(program)
+  --data default=plektaro-data
+  --database env=PLEKTARO_DATABASE_URL
+keys
+  <kind> required
+  <key> required
+serve
+  --account required
+(program)
+  --repo default=.
+log
+ref
+  <reference> required
+deploy
+  --request required
+(program)
+  --key
+new
+show
+(program)
+  --repo default=.
+  --remote default=origin
+  --server env=PLEKTARO_SERVER
+list
+  --state default=open
+  --label
+  --search
+  --before
+view
+  <number> required
+create
+  --title -t required
+  --body -b
+  --body-file
+  --label repeated
+edit
+  <number> required
+  --title -t
+  --body -b
+  --body-file
+  --label repeated
+  --no-labels switch
+comment
+  <number> required
+  --body -b
+  --body-file
+close
+  <number> required
+  --dropped switch
+reopen
+  <number> required
+(program)
+  --repo default=.
+  --remote default=origin
+  --server env=PLEKTARO_SERVER
+list
+  --state default=open
+  --before
+view
+  <number> required
+diff
+  <number> required
+checkout
+  <number> required
+create
+  --title -t required
+  --body -b
+  --body-file
+  --base
+  --head
+  --key
+  --no-sign switch
+propose
+  <number> required
+  --key
+review
+  <number> required
+  --approve switch
+  --changes switch
+  --commit default=HEAD
+  --body -b
+  --body-file
+  --key
+  --no-sign switch
+comment
+  <number> required
+  --body -b
+  --body-file
+merge
+  <number> required
+  --commit default=HEAD
+  --squash switch
+  --message -m
+edit
+  <number> required
+  --title -t
+  --body -b
+  --body-file
+close
+  <number> required
+reopen
+  <number> required
+(program)
+  --repo default=.
+pull
+  <remote> default=origin
+(program)
+  --repo default=.
+  --remote default=origin
+request
+  --key
+  --environment required
+  --commit default=HEAD
+  --by
+  --run-id
+  --run-url
+wait
+  --request required
+  --timeout default=3600
+  --every default=10
+report
+  --key
+  --request required
+  --result required

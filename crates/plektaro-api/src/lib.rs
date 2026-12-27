@@ -25,11 +25,11 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{delete, get, post, put},
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
 use http_body_util::BodyExt;
 pub use kernoid_auth::sessions::{MemorySessions, Sessions};
 use kernoid_auth::{relying::Principal, relying::RelyingParty};
 pub use kernoid_auth::{relying::Settings as LoginSettings, web::Auth as Login};
+use kernoid_codec::base64::STANDARD;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;

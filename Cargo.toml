@@ -19,21 +19,18 @@ plektaro-git = { path = "crates/plektaro-git" }
 plektaro-service = { path = "crates/plektaro-service" }
 plektaro-tui = { path = "crates/plektaro-tui" }
 plektaro-wasm = { path = "crates/plektaro-wasm" }
-anyhow = "=1.0.104"
 aws-lc-rs = "=1.19.0"
 axum = "=0.8.9"
-base64 = "=0.22.1"
 bytes = "=1.12.1"
-clap = { version = "=4.6.7", features = ["derive", "env"] }
 flate2 = "=1.1.11"
 futures-util = "=0.3.34"
 getrandom = "=0.4.3"
-http = "=1.5.0"
 http-body-util = "=0.1.5"
 jiff = "=1.1.0"
 # kernoid 0.11.0: falkOSS's own crates may be younger than 14 days (scripts/check-age.py). The login for other programs' servers: KPR 0009, 2; signed events, checkpoints and
 # heads: KPR 0013.
 kernoid-auth = { version = "=0.11.0", default-features = false, features = ["axum", "postgres", "sqlite"] }
+kernoid-codec = "=0.11.0"
 kernoid-core = { version = "=0.11.0", features = ["log"] }
 kernoid-blob = { version = "=0.11.0", features = ["s3"] }
 kernoid-crypt = "=0.11.0"
@@ -42,6 +39,7 @@ kernoid-http = "=0.11.0"
 kernoid-platform = { version = "=0.11.0", default-features = false, features = ["jobs", "sqlite"] }
 # Runs the jobs of a work on another machine (KPR 0018, 4) – `plektaro runner`.
 kernoid-runner = "=0.11.0"
+kernoid-runtime = "=0.11.0"
 ratatui = "=0.30.2"
 rust-embed = { version = "=8.13.0", features = ["mime-guess"] }
 serde = { version = "=1.0.230", features = ["derive"] }

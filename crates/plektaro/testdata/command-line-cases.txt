@@ -1,0 +1,195 @@
+# The arguments, a tab, and what they are read as, or the exit code. clap, which read them before, gave the same codes,
+# except for `account -- list`, which it refused.
+--help	exit 0
+-h	exit 0
+--version	exit 0
+-V	exit 0
+bogus	exit 2
+--bogus	exit 2
+help	exit 0
+help bogus	exit 2
+help pull list	exit 0
+help account add	exit 0
+account	exit 2
+account --help	exit 0
+account list	Account { what: Account { data: "plektaro-data", database: DatabaseArg { url: None }, what: List } }
+account --data x list	Account { what: Account { data: "x", database: DatabaseArg { url: None }, what: List } }
+account list --data x	Account { what: Account { data: "x", database: DatabaseArg { url: None }, what: List } }
+account --data x list --data y	Account { what: Account { data: "y", database: DatabaseArg { url: None }, what: List } }
+account list --data	exit 2
+account add	exit 2
+account add me	Account { what: Account { data: "plektaro-data", database: DatabaseArg { url: None }, what: Add { handle: "me", name: None } } }
+account add me you	exit 2
+account add --data=x me	Account { what: Account { data: "x", database: DatabaseArg { url: None }, what: Add { handle: "me", name: None } } }
+account key	exit 2
+account key me none	Account { what: Account { data: "plektaro-data", database: DatabaseArg { url: None }, what: Key { handle: "me", file: "none", title: "key" } } }
+account token me --bogus	exit 2
+PLEKTARO_DATABASE_URL=sqlite::x account list	Account { what: Account { data: "plektaro-data", database: DatabaseArg { url: Some("sqlite::x") }, what: List } }
+PLEKTARO_DATABASE_URL=nonsense account list	Account { what: Account { data: "plektaro-data", database: DatabaseArg { url: Some("nonsense") }, what: List } }
+account --database nonsense list	Account { what: Account { data: "plektaro-data", database: DatabaseArg { url: Some("nonsense") }, what: List } }
+ssh	exit 2
+ssh keys	exit 2
+ssh keys a	exit 2
+ssh --data x keys ssh-ed25519 AAAA	Ssh { what: Ssh { data: "x", database: DatabaseArg { url: None }, what: Keys { kind: "ssh-ed25519", key: "AAAA" } } }
+ssh keys ssh-ed25519 AAAA --data x	Ssh { what: Ssh { data: "x", database: DatabaseArg { url: None }, what: Keys { kind: "ssh-ed25519", key: "AAAA" } } }
+ssh serve	exit 2
+ssh serve 1	exit 2
+ssh serve x	exit 2
+verify	exit 2
+verify log	Verify { what: Verify { repo: ".", what: Log } }
+verify --repo x log	Verify { what: Verify { repo: "x", what: Log } }
+verify log --repo x	Verify { what: Verify { repo: "x", what: Log } }
+verify ref	exit 2
+verify ref refs/heads/main	Verify { what: Verify { repo: ".", what: Ref { reference: "refs/heads/main" } } }
+verify deploy	exit 2
+verify deploy --environment production	exit 2
+key	exit 2
+key show	Key { what: Key { key: None, what: Show } }
+key new	Key { what: Key { key: None, what: New } }
+key --key k new	Key { what: Key { key: Some("k"), what: New } }
+key new --key k	Key { what: Key { key: Some("k"), what: New } }
+key show --key none	Key { what: Key { key: Some("none"), what: Show } }
+init	exit 2
+init me --handle x	exit 2
+init --help	exit 0
+sign	exit 2
+sign-ref	exit 2
+sign-ref refs/heads/main	SignRef { repo: ".", key: None, reference: "refs/heads/main", from: None }
+adopt	Adopt { what: Adopt { repo: ".", key: None, remote: None, local: false, refs: [], all: false, approve: None, note: None, yes: false } }
+adopt --all	Adopt { what: Adopt { repo: ".", key: None, remote: None, local: false, refs: [], all: true, approve: None, note: None, yes: false } }
+adopt --all refs/heads/main	exit 2
+adopt --remote o --local	exit 2
+adopt --local --remote o	exit 2
+adopt --approve x --all	exit 2
+adopt --approve x refs/heads/main	exit 2
+adopt --approve x --note y	exit 2
+adopt --approve x	Adopt { what: Adopt { repo: ".", key: None, remote: None, local: false, refs: [], all: false, approve: Some("x"), note: None, yes: false } }
+adopt --repo x --yes --note n refs/heads/main refs/tags/a	Adopt { what: Adopt { repo: "x", key: None, remote: None, local: false, refs: ["refs/heads/main", "refs/tags/a"], all: false, approve: None, note: Some("n"), yes: true } }
+issue	exit 2
+issue list	Issue { what: Issue { place: Place { repo: ".", remote: "origin", server: None }, what: List { state: "open", label: None, search: None, before: None } } }
+issue list --state open	Issue { what: Issue { place: Place { repo: ".", remote: "origin", server: None }, what: List { state: "open", label: None, search: None, before: None } } }
+issue list --state merged	exit 2
+issue list --state OPEN	exit 2
+issue list --before x	exit 2
+issue list --before 3	Issue { what: Issue { place: Place { repo: ".", remote: "origin", server: None }, what: List { state: "open", label: None, search: None, before: Some(3) } } }
+issue --repo x list	Issue { what: Issue { place: Place { repo: "x", remote: "origin", server: None }, what: List { state: "open", label: None, search: None, before: None } } }
+issue list --repo x	Issue { what: Issue { place: Place { repo: "x", remote: "origin", server: None }, what: List { state: "open", label: None, search: None, before: None } } }
+issue list --remote up --server https://h.example	Issue { what: Issue { place: Place { repo: ".", remote: "up", server: Some("https://h.example") }, what: List { state: "open", label: None, search: None, before: None } } }
+issue view	exit 2
+issue view x	exit 2
+issue view -1	exit 2
+issue view 1	Issue { what: Issue { place: Place { repo: ".", remote: "origin", server: None }, what: View { number: 1 } } }
+issue create	exit 2
+issue create -t T	Issue { what: Issue { place: Place { repo: ".", remote: "origin", server: None }, what: Create { title: "T", text: Text { body: None, body_file: None }, labels: [] } } }
+issue create -t T -b B --body-file f	exit 2
+issue create --title T --body B --label a --label b	Issue { what: Issue { place: Place { repo: ".", remote: "origin", server: None }, what: Create { title: "T", text: Text { body: Some("B"), body_file: None }, labels: ["a", "b"] } } }
+issue edit 1	Issue { what: Issue { place: Place { repo: ".", remote: "origin", server: None }, what: Edit { number: 1, title: None, text: Text { body: None, body_file: None }, labels: [], no_labels: false } } }
+issue edit 1 --label a --no-labels	exit 2
+issue edit 1 --no-labels	Issue { what: Issue { place: Place { repo: ".", remote: "origin", server: None }, what: Edit { number: 1, title: None, text: Text { body: None, body_file: None }, labels: [], no_labels: true } } }
+issue comment 1	Issue { what: Issue { place: Place { repo: ".", remote: "origin", server: None }, what: Comment { number: 1, text: Text { body: None, body_file: None } } } }
+issue comment 1 -bText	Issue { what: Issue { place: Place { repo: ".", remote: "origin", server: None }, what: Comment { number: 1, text: Text { body: Some("Text"), body_file: None } } } }
+issue close 1 --dropped	Issue { what: Issue { place: Place { repo: ".", remote: "origin", server: None }, what: Close { number: 1, dropped: true } } }
+issue reopen 1	Issue { what: Issue { place: Place { repo: ".", remote: "origin", server: None }, what: Reopen { number: 1 } } }
+pr	exit 2
+pull	exit 2
+pull list	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: List { state: "open", before: None } } }
+pull --repo x list --state merged	Pr { what: Pull { place: Place { repo: "x", remote: "origin", server: None }, what: List { state: "merged", before: None } } }
+pr list --state all	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: List { state: "all", before: None } } }
+pr list --state dropped	exit 2
+pr view 1	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: View { number: 1 } } }
+pr diff 1	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: Diff { number: 1 } } }
+pr checkout 1	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: Checkout { number: 1 } } }
+pr create	exit 2
+pr create -t T --base main --head x --no-sign	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: Create { title: "T", text: Text { body: None, body_file: None }, base: Some("main"), head: Some("x"), signing: Signing { key: None, no_sign: true } } } }
+pr create -t T --key k --no-sign	exit 2
+pr propose 1 --key k	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: Propose { number: 1, key: Some("k") } } }
+pr review 1	exit 2
+pr review 1 --approve	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: Review { number: 1, verdict: Verdict { approve: true, changes: false }, commit: "HEAD", text: Text { body: None, body_file: None }, signing: Signing { key: None, no_sign: false } } } }
+pr review 1 --changes -b no	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: Review { number: 1, verdict: Verdict { approve: false, changes: true }, commit: "HEAD", text: Text { body: Some("no"), body_file: None }, signing: Signing { key: None, no_sign: false } } } }
+pr review 1 --approve --changes	exit 2
+pr review --approve	exit 2
+pr review 1 --approve --commit HEAD --no-sign	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: Review { number: 1, verdict: Verdict { approve: true, changes: false }, commit: "HEAD", text: Text { body: None, body_file: None }, signing: Signing { key: None, no_sign: true } } } }
+pr comment 1 --body-file -	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: Comment { number: 1, text: Text { body: None, body_file: Some("-") } } } }
+pr merge 1 --squash -m M	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: Merge { number: 1, commit: "HEAD", squash: true, message: Some("M") } } }
+pr merge 1 --squash=x	exit 2
+pr edit 1	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: Edit { number: 1, title: None, text: Text { body: None, body_file: None } } } }
+pr edit 1 -t T	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: Edit { number: 1, title: Some("T"), text: Text { body: None, body_file: None } } } }
+pr close 1	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: Close { number: 1 } } }
+pr reopen 1	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: None }, what: Reopen { number: 1 } } }
+PLEKTARO_SERVER=https://h.example pr list	Pr { what: Pull { place: Place { repo: ".", remote: "origin", server: Some("https://h.example") }, what: List { state: "open", before: None } } }
+log	exit 2
+log pull	Log { what: Log { repo: ".", what: Pull { remote: "origin" } } }
+log pull origin	Log { what: Log { repo: ".", what: Pull { remote: "origin" } } }
+log --repo x pull	Log { what: Log { repo: "x", what: Pull { remote: "origin" } } }
+log pull --repo x up	Log { what: Log { repo: "x", what: Pull { remote: "up" } } }
+log pull a b	exit 2
+deploy	exit 2
+deploy request	exit 2
+deploy request --environment production --commit HEAD	Deploy { what: Deploy { repo: ".", remote: "origin", what: Request { key: None, environment: "production", commit: "HEAD", by: None, run_id: None, run_url: None } } }
+deploy --repo x --remote y wait z	exit 2
+deploy wait	exit 2
+deploy wait x --timeout 5	exit 2
+deploy report x --result done	exit 2
+deploy report x --result maybe	exit 2
+deploy report x	exit 2
+serve --port x	exit 2
+serve --port 99999	exit 2
+serve --host x	exit 2
+serve --host 0.0.0.0 --open	Serve { host: 0.0.0.0, port: 18100, data: "plektaro-data", no_rules: false, open: true, public_url: None, oidc_issuer: None, oidc_client_id: None, oidc_client_secret_file: None, oidc_allow_private: false, oidc_trust_proxy: false, database: DatabaseArg { url: None }, blobs: None, max_blob_size: None, no_blob_links: false }
+serve --oidc-issuer https://i.example	exit 2
+serve --public-url https://a --oidc-issuer https://i.example	exit 2
+serve --oidc-client-id a --public-url https://a	Serve { host: 127.0.0.1, port: 18100, data: "plektaro-data", no_rules: false, open: false, public_url: Some("https://a"), oidc_issuer: None, oidc_client_id: Some("a"), oidc_client_secret_file: None, oidc_allow_private: false, oidc_trust_proxy: false, database: DatabaseArg { url: None }, blobs: None, max_blob_size: None, no_blob_links: false }
+PLEKTARO_OIDC_ISSUER=https://i.example serve	exit 2
+serve --port 18977 --open --no-rules	Serve { host: 127.0.0.1, port: 18977, data: "plektaro-data", no_rules: true, open: true, public_url: None, oidc_issuer: None, oidc_client_id: None, oidc_client_secret_file: None, oidc_allow_private: false, oidc_trust_proxy: false, database: DatabaseArg { url: None }, blobs: None, max_blob_size: None, no_blob_links: false }
+serve extra	exit 2
+serve --open --open	exit 2
+backup	exit 2
+backup x	exit 2
+backup --keep 0 x	exit 2
+backup --keep x x	exit 2
+backup --every 0 x	exit 2
+backup --keep 2 x	exit 2
+restore	exit 2
+restore x	Restore { backup: "x", data: "plektaro-data" }
+restore x y	exit 2
+import	exit 2
+import a/b	exit 2
+import nonsense	exit 2
+import a/b --person x	exit 2
+runner	exit 2
+runner --help	exit 0
+runner --server https://h.example	Runner { server: "https://h.example", token_file: None, name: "runner", capabilities: [], container_tool: None, containers_only: false, work_dir: None, concurrency: 1, env: [], cache_dir: None, cache_size: 20 }
+openapi	Openapi
+server-key	ServerKey { data: "plektaro-data" }
+server-key --data x	ServerKey { data: "x" }
+hook	exit 2
+hook pre-receive	Hook { name: "pre-receive" }
+hook post-receive	Hook { name: "post-receive" }
+hook bogus	Hook { name: "bogus" }
+tui --bogus	exit 2
+tui x	exit 2
+-- account	exit 2
+account -- list	Account { what: Account { data: "plektaro-data", database: DatabaseArg { url: None }, what: List } }
+key --key -- new	exit 2
+issue comment 1 -b -x	exit 2
+issue comment 1 --body=-x	Issue { what: Issue { place: Place { repo: ".", remote: "origin", server: None }, what: Comment { number: 1, text: Text { body: Some("-x"), body_file: None } } } }
+backup --to b	Backup { data: "plektaro-data", to: "b", keep: None, database: DatabaseArg { url: None }, blobs: None }
+backup --data x --to b --keep 0	exit 2
+backup --to b --keep x	exit 2
+backup --to b --every 0	exit 2
+backup --to b --every 6	exit 2
+backup --to b --keep 2	Backup { data: "plektaro-data", to: "b", keep: Some(2), database: DatabaseArg { url: None }, blobs: None }
+import a/b --owner me	exit 2
+import --help	exit 0
+deploy report --request x --result done	Deploy { what: Deploy { repo: ".", remote: "origin", what: Report { key: None, request: "x", result: Done } } }
+deploy report --request x --result maybe	exit 2
+deploy --remote r wait --request x --timeout 1	Deploy { what: Deploy { repo: ".", remote: "r", what: Wait { request: "x", timeout: 1, every: 10 } } }
+deploy wait --remote r --request x	Deploy { what: Deploy { repo: ".", remote: "r", what: Wait { request: "x", timeout: 3600, every: 10 } } }
+verify deploy --request x	Verify { what: Verify { repo: ".", what: Deploy { request: "x" } } }
+verify deploy --request x --repo y	Verify { what: Verify { repo: "y", what: Deploy { request: "x" } } }
+runner --server https://h.example --token-file none	Runner { server: "https://h.example", token_file: Some("none"), name: "runner", capabilities: [], container_tool: None, containers_only: false, work_dir: None, concurrency: 1, env: [], cache_dir: None, cache_size: 20 }
+hook --help	exit 0
+tui --help	exit 0
+restore --help	exit 0
+PLEKTARO_PUBLIC_URL= PLEKTARO_OIDC_ISSUER= serve --port 18977	Serve { host: 127.0.0.1, port: 18977, data: "plektaro-data", no_rules: false, open: false, public_url: None, oidc_issuer: None, oidc_client_id: None, oidc_client_secret_file: None, oidc_allow_private: false, oidc_trust_proxy: false, database: DatabaseArg { url: None }, blobs: None, max_blob_size: None, no_blob_links: false }
+PLEKTARO_BLOBS=s3://x serve --port 18977	Serve { host: 127.0.0.1, port: 18977, data: "plektaro-data", no_rules: false, open: false, public_url: None, oidc_issuer: None, oidc_client_id: None, oidc_client_secret_file: None, oidc_allow_private: false, oidc_trust_proxy: false, database: DatabaseArg { url: None }, blobs: Some("s3://x"), max_blob_size: None, no_blob_links: false }
