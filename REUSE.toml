@@ -23,6 +23,15 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the plektaro contributors"
 SPDX-License-Identifier = "MIT"
 
+# The licences the program and the web app bring along, collected by scripts/licenses.py, and those taken by hand: the
+# texts of their authors, each under the name of what it is for.
+[[annotations]]
+path = ["crates/plektaro/licenses.txt", "crates/plektaro-api/web/licenses.txt", "web/public/licenses.txt",
+  "web/webassembly-licenses.txt", "scripts/licenses/*.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "The authors named in the texts"
+SPDX-License-Identifier = "MIT"
+
 # The documentation's text, free to move into whitepapers and specifications.
 [[annotations]]
 path = "docs/**/*.md"

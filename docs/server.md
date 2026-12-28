@@ -25,14 +25,17 @@ approvals](rules.md#deployments)). Organisations show their members and teams to
 the admins of a repository make it private or public and add collaborators. Everything it does goes through the API
 ([API](api.md)).
 
+`plektaro licenses` prints the licences of what others made and is in the program and its web app, which shows its own at
+`/licenses.txt`; the image has them in `/usr/share/doc`.
+
 ## Setting up one machine
 
 For a Linux machine with systemd and OpenSSH. The files are in
 [`setup/`](https://github.com/plektaro/plektaro/tree/main/setup); replace `code.example.org` in them.
 
 1. **Programs.** `plektaro` at `/usr/local/bin/plektaro`, owned by root and writable only by root, and git 2.55 or
-   newer in `/usr/local/bin` or `/usr/bin` – `serve` refuses an older one. **OPEN:** released binaries; until then,
-   build it from the source.
+   newer in `/usr/local/bin` or `/usr/bin` – `serve` refuses an older one. `cargo install --locked plektaro` builds
+   the released one, the web app in it (it needs Rust, a C compiler and CMake). **OPEN:** released binaries.
 2. **A user and its folders.** The user needs a shell, because sshd runs the one command a key may run with it:
 
    ```sh
@@ -311,8 +314,15 @@ Register plektaro there as an application:
 - back-channel logout `<public-url>/auth/backchannel-logout` (kernoid reaches only HTTPS at a public address);
 - scopes `openid profile email`.
 
+A provider that announces that it names itself in its answers (`iss`, RFC 9207 – kernoid does) has to do so in every
+answer but an error, and an answer that names another provider or has a parameter twice is refused: a proxy in between
+must not drop it, and a client in **Keycloak** (since 23) must not have *Exclude Issuer From Authentication Response*
+switched on. Providers that neither announce nor send it need nothing. Where people reach plektaro at `http://localhost` or `http://127.0.0.1`,
+a kernoid from 0.12 on asks them to confirm each login, as it cannot tell which program on the device asks.
+
 The login is at `/auth/login`. The first time, a person chooses their handle (`POST /api/v1/user`), which becomes the
-owner of their repositories.
+owner of their repositories. `api`, `assets`, `auth`, `favicon.svg` and `licenses.txt` are addresses of the server
+itself and no handles.
 
 A session lasts 8 hours and outlives a restart: it is kept in the server's database. Only the SHA-256 of a session's id
 is stored – the id itself is only in the browser's cookie.

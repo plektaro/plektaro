@@ -12,7 +12,7 @@
 
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "plektaro";
-  version = "0.0.0";
+  version = (lib.importTOML ../Cargo.toml).workspace.package.version;
 
   src = lib.fileset.toSource {
     root = ../.;
@@ -38,7 +38,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     inherit (finalAttrs) pname version src;
     sourceRoot = "${finalAttrs.src.name}/web";
     fetcherVersion = 4;
-    hash = "sha256-c7JCsO81oXXL1BEJcYxw/axuwwyn8Dezy2iojdGn7E8=";
+    hash = "sha256-Ihan6YdhIxn9mf4HzfwPfckACP0LERN6WlxwqP55Pcs=";
   };
   pnpmRoot = "web";
 

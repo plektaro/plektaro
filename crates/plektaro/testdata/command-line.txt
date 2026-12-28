@@ -59,6 +59,7 @@ ssh keys
 ssh serve
   --account required
 openapi
+licenses
 verify
   --repo default=.
 verify log

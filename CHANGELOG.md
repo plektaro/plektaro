@@ -2,38 +2,54 @@
 
 What changes from release to release, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the versions [Semantic Versioning](https://semver.org) – before
-1.0 a minor version (0.2) may break things, and says here what to do. There is no release yet.
+1.0 a minor version (0.2) may break things, and says here what to do.
 
 ## [Unreleased]
 
+## [0.1.0] – 2026-12-28
+
+The first release: a Git server with accounts, a web app, pull requests, issues, jobs and approvals that are signed. What each
+part does and what is still open – marked **OPEN** – is on [plektaro.dev](https://plektaro.dev). Not tried yet: x86-64 in
+production, a certificate from Let's Encrypt, the login and S3 on a server set up as [Running a server](docs/server.md) says.
+
 ### Added
 
+- **Repositories** in Git's SHA-256 object format, over HTTP with access tokens and over SSH with OpenSSH's sshd; Git LFS in
+  a folder or S3; the import of repositories, issues and pull requests from GitHub.
+- **Accounts** that log in with an OpenID provider – a [kernoid](https://kernoid.org) or any other –, organisations with
+  teams, private and public repositories; in SQLite, or in PostgreSQL for several instances.
+- **Pull requests, issues, deployments** and jobs from `.plektaro/ci.toml`, which `plektaro runner` runs on other machines;
+  secrets go only to approved deployments.
+- **Signed approvals** (RFC 0001): each work's rules say who has to approve what; the server checks every push against them,
+  and anybody can check the log with `plektaro verify`, without the server. People sign with a key on their device or in their browser.
+- **The program** `plektaro`: the server, a terminal interface, `issue` and `pr` from a clone, `account`, `backup` and `restore`;
+  `cargo install --locked plektaro` builds it, the web app in it. The API is described in OpenAPI (`/api/v1/openapi.json`).
 - The server as a container image, `ghcr.io/plektaro/plektaro`, for x86-64 and ARM64, with `deploy/compose.yaml`
-  ([In a container](docs/server.md#in-a-container)).
-- The crates are made for crates.io, from the first release on: `cargo install --locked plektaro` builds the program, the web
-  app in it. They name their dependencies with open ranges; `plektaro-core` is under MIT for other programs.
+  ([In a container](docs/server.md#in-a-container)), and as a module for NixOS.
+- `plektaro-core`, the events, rules and the verifier, as a library under MIT.
+- **The licences of what others made** and is in the program: `plektaro licenses`, `/licenses.txt` for the web app, and
+  `/usr/share/doc` in the image.
 
 ### Changed
 
-- On kernoid 0.11: `kernoid-core` in place of `kernoid-base`. To Rust its types are others than those of `kernoid-base`: a
-  program that uses `plektaro-core` and names kernoid's crates itself changes them together with it. Events, their ids and
-  signatures, and a server's database stay as they are.
-- The command line is read by kernoid's own parser instead of clap: commands, options, defaults, variables and exit codes stay.
-  Different are the wording of errors and help – `plektaro hook`, which git runs on a server, is listed now –, and an
-  environment variable that is set but empty counts as not set.
+For those who ran plektaro from its source before; a server's database, events and their signatures stay as they are.
+
+- On kernoid 0.12. **A login's answer has to come from the provider asked** (RFC 9207): one that names another provider, has a
+  parameter twice, or names none although the provider announces it, is refused. A client in Keycloak must not have *Exclude
+  Issuer From Authentication Response* switched on ([Accounts](docs/server.md#accounts-and-logging-in)).
+- `api`, `assets`, `auth`, `favicon.svg` and `licenses.txt` can no longer be the handle of a new account or organisation: they
+  are addresses of the server itself. Below `/assets/`, what is not there is answered with 404 instead of the web app's page.
+- Files of the web app are sent with an `ETag`; what a browser has already is answered with 304.
+- The command line is read by kernoid's own parser: commands, options, defaults, variables and exit codes stay. Different are
+  the wording of errors and help – `plektaro hook`, which git runs on a server, is listed now –, and an environment variable
+  that is set but empty counts as not set.
+- `plektaro tui` shows the repositories in a server's folder (`--data`, as for `plektaro serve`); `r` reads them again.
+- The crate `plektaro-sdk` is called `plektaro-core`, `plektaro-http` is `plektaro-api`: in a program that uses them, write
+  `plektaro_core` for `plektaro_sdk`. `kernoid-core` takes the place of `kernoid-base` in their types.
 - The API's description (`api/openapi.json`) is under MIT, so that every client may generate code from it; the
   documentation's text is under CC BY 4.0.
-- The crate `plektaro-sdk` is called `plektaro-core`, still under MIT, and holds what `plektaro-core` held under the AGPL:
-  `Repo` and the rules for names, which are under MIT now. In a program that uses it, write `plektaro_core` for `plektaro_sdk`.
-- The crate `plektaro-http` is called `plektaro-api`.
-- The design tokens for Rust (`brand`) are part of `plektaro-tui`, the only crate that uses them.
-- `plektaro tui` shows the repositories in a server's folder (`--data`, as for `plektaro serve`) instead of the provisional
-  list of items; `r` reads them again.
 
 ### Removed
 
-- The provisional items: `/api/v1/items` and `/api/v1/items/{id}`, `Item` in `plektaro-core`, and the crate `plektaro-store`,
-  which kept nothing else. They stood in for the domain until there was one.
-- The packages anyhow, base64, clap and `@tsconfig/svelte`: kernoid's crates and a few lines of our own do what they did.
-  `dependencies.toml` says why each package that is left is there.
+- The provisional items: `/api/v1/items` and `/api/v1/items/{id}`, `Item` in `plektaro-core`, and the crate `plektaro-store`.
 - The crate `plektaro-ffi`, which was empty. A C interface comes back when the Flutter apps need it.

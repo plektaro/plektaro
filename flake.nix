@@ -14,7 +14,7 @@
     };
     # Only for the test of the login: the version the crates of kernoid have in Cargo.toml.
     kernoid = {
-      url = "github:kernoid/kernoid/v0.11.0";
+      url = "github:kernoid/kernoid/v0.12.0";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.rust-overlay.follows = "rust-overlay";
     };

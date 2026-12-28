@@ -24,6 +24,6 @@
     "vite": "8.3.7"
   },
   "dependencies": {
-    "openapi-fetch": "0.17.0"
+    "@kernoid/sdk": "0.12.0"
   }
 }

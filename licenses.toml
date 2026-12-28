@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The licences of what others made, for each program plektaro gives out: what it is built of, and the file its texts go to.
+# scripts/licenses.py – kernoid's, copied as it is – reads this and explains it; CI compares each file with `--check`.
+
+# The systems the server's program is for.
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
+# The licences of the repository's own crates; another one is an error.
+ours = ["AGPL-3.0-or-later", "MIT"]
+
+# The web app in it has a file of its own.
+[programs.plektaro]
+file = "crates/plektaro/licenses.txt"
+crates = [{ manifest = "Cargo.toml", package = "plektaro" }]
+head = """
+plektaro is free software under the GNU Affero General Public License, version 3 or later: https://github.com/plektaro/plektaro
+In it are the works of others below, each with its licence.
+"""
+
+# plektaro-core as WebAssembly, in the web app. A file apart, because it needs Rust and the web app Node.
+[programs.webassembly]
+file = "web/webassembly-licenses.txt"
+crates = [{ manifest = "Cargo.toml", package = "plektaro-wasm", targets = ["wasm32-unknown-unknown"] }]
+
+# Needs the build (`pnpm build` in web/), which takes the file along from public/.
+[programs.web-app]
+file = "web/public/licenses.txt"
+npm = [{ bundle = "crates/plektaro-api/web" }]
+works = ["vite"]
+with = ["web/webassembly-licenses.txt"]
+head = """
+plektaro is free software under the GNU Affero General Public License, version 3 or later: https://github.com/plektaro/plektaro
+In its web app are the works of others below, each with its licence.
+"""
+
+# What is no crate and no package of npm.
+[works]
+# A few lines of its own in what it builds.
+vite = { name = "Vite", file = "scripts/licenses/vite.txt" }

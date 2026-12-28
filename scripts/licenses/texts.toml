@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The texts of crates and packages that bring none, taken from their repositories: by name, or for all whose names begin alike.
+# They go where scripts/licenses.py goes; a repository adds its own in `[texts]` of its licenses.toml.
+alloc-stdlib = "alloc-stdlib.txt"
+bitfields = "bitfields.txt"
+bitfields-impl = "bitfields.txt"
+block2 = "objc2.txt"
+crc24 = "crc24.txt"
+cx448 = "cx448.txt"
+dart-sys = "dart-sys.txt"
+flutter_rust_bridge = "flutter_rust_bridge.txt"
+flutter_rust_bridge_macros = "flutter_rust_bridge.txt"
+jni = "jni.txt"
+jni-macros = "jni.txt"
+jni-sys-macros = "jni-sys-macros.txt"
+kube = "kube.txt"
+"kube-*" = "kube.txt"
+objc2 = "objc2.txt"
+"objc2-*" = "objc2.txt"
+rsqlite-vfs = "rsqlite-vfs.txt"
+rustls-platform-verifier-android = "rustls-platform-verifier-android.txt"

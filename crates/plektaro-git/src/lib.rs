@@ -17,11 +17,12 @@ pub mod log;
 pub mod merge;
 
 use std::{
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
     process::Stdio,
 };
 
+use kernoid_codec::deflate::{InflateError, gzip};
 use plektaro_core::{Repo, name};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -295,14 +296,10 @@ impl Repositories {
                 if compressed.len() > GZIP_MAX {
                     return Err(GitError::Invalid("the compressed request is too large"));
                 }
-                let mut plain = Vec::new();
-                flate2::read::GzDecoder::new(&compressed[..])
-                    .take(GZIP_MAX as u64 + 1)
-                    .read_to_end(&mut plain)
-                    .map_err(|_| GitError::Invalid("the request is not valid gzip"))?;
-                if plain.len() > GZIP_MAX {
-                    return Err(GitError::Invalid("the request is too large"));
-                }
+                let plain = gzip::inflate_at_most(&compressed, GZIP_MAX).map_err(|error| match error {
+                    InflateError::TooLarge => GitError::Invalid("the request is too large"),
+                    _ => GitError::Invalid("the request is not valid gzip"),
+                })?;
                 Box::new(io::Cursor::new(plain))
             }
         };

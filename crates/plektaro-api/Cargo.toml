@@ -12,13 +12,12 @@ readme = "README.md"
 keywords = ["git", "forge", "api", "openapi", "http"]
 categories = ["development-tools", "web-programming::http-server"]
 # The web app is built into web/ (ignored by git) and packed with the crate, so that it builds from crates.io.
-include = ["src/**", "web/**", "README.md", "LICENSE"]
+include = ["build.rs", "src/**", "web/**", "README.md", "LICENSE"]
 
 [dependencies]
 plektaro-service.workspace = true
 plektaro-core.workspace = true
 axum.workspace = true
-rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -28,10 +27,14 @@ tower.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
 kernoid-auth.workspace = true
+kernoid-embed = { workspace = true, features = ["axum"] }
 kernoid-codec = { workspace = true, features = ["base64"] }
 kernoid-platform.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
+
+[build-dependencies]
+kernoid-embed.workspace = true
 
 [dev-dependencies]
 sha2.workspace = true

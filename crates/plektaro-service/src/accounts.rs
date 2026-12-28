@@ -31,12 +31,24 @@ const KEY_TYPES: [&str; 7] = [
     "ssh-rsa",
 ];
 
+/// What stands at the top of a server's addresses beside the owners: no account and no organisation can have it.
+const RESERVED: [&str; 5] = ["api", "assets", "auth", "favicon.svg", "licenses.txt"];
+
+/// The handle of a new account or organisation.
+pub(crate) fn new_handle(text: &str) -> Result<String, AccountError> {
+    let handle = name(text)?;
+    if RESERVED.contains(&handle.as_str()) { Err(AccountError::Reserved(handle)) } else { Ok(handle) }
+}
+
 /// Why an account could not be read, made or changed.
 #[derive(Debug, thiserror::Error)]
 pub enum AccountError {
     /// Not a valid handle.
     #[error("not a valid handle: {0}")]
     Handle(#[from] NameError),
+    /// The web app and the API answer at this address themselves.
+    #[error("the handle {0} is an address of the server itself")]
+    Reserved(String),
     /// The handle is someone else's.
     #[error("the handle {0} is taken")]
     Taken(String),
@@ -342,7 +354,7 @@ impl Accounts {
         name: Option<&str>,
         login: Option<Login>,
     ) -> Result<Account, AccountError> {
-        let handle = self::name(handle)?;
+        let handle = new_handle(handle)?;
         let (issuer, subject) = login.clone().map(|l| (l.issuer, l.subject)).unzip();
         let inserted = with_pool!(&self.database, pool => {
             sqlx::query("INSERT INTO plektaro_accounts (handle, name, issuer, subject, created) VALUES ($1, $2, $3, $4, $5)")
@@ -535,6 +547,7 @@ mod tests {
         assert!(matches!(accounts.create("ada", None, None).await, Err(AccountError::Taken(_))));
         assert!(matches!(accounts.create("lin", None, Some(login.clone())).await, Err(AccountError::HasAccount(_))));
         assert!(matches!(accounts.create("Lin", None, None).await, Err(AccountError::Handle(_))));
+        assert!(matches!(accounts.create("assets", None, None).await, Err(AccountError::Reserved(_))));
         accounts.create("lin", None, None).await.unwrap();
         assert_eq!(accounts.by_login(&login.issuer, &login.subject).await.unwrap(), Some(ada));
         assert!(matches!(accounts.get("kim").await, Err(AccountError::NoAccount(_))));

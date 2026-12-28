@@ -44,6 +44,9 @@ printf 'services:\n  plektaro:\n    ports: !override ["127.0.0.1:%s:18100"]\n' "
 step "$image starts"
 start
 curl -fsS "$base/" | grep -qi '<!doctype html' || fail "no web app"
+plektaro licenses | grep -qx svelte || fail "the licences of the web app are not in the program"
+compose exec -T plektaro sh -c 'test -s /usr/share/doc/plektaro/licenses.txt -a -s /usr/share/doc/plektaro/web-app-licenses.txt' \
+    || fail "the image does not have the licences"
 
 step "an account, its token and a repository"
 plektaro account add ada

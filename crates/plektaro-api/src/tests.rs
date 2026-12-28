@@ -55,6 +55,22 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+#[tokio::test]
+async fn the_web_app_answers_what_the_api_does_not() {
+    let router = router(Workspace::new(), Mode::Open);
+    for path in ["/", "/ada/notes/src/README.md"] {
+        let page = router.clone().oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(page.status(), StatusCode::OK, "{path}");
+        assert_eq!(page.headers()[header::CONTENT_SECURITY_POLICY], POLICY);
+        assert_eq!(page.headers()[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        assert_eq!(page.headers()[header::CACHE_CONTROL], "no-cache");
+    }
+    if WEB_APP.get("index.html").is_some() {
+        assert_eq!(call(&router, "GET", "/assets/of-another-build.js", None).await.0, StatusCode::NOT_FOUND);
+        assert!(call(&router, "GET", "/licenses.txt", None).await.1.contains("svelte"));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn repositories_are_pushed_and_cloned_over_http() {
     let folder = std::env::temp_dir().join(format!("plektaro-api-test-{}", std::process::id()));
@@ -108,6 +124,24 @@ async fn repositories_are_pushed_and_cloned_over_http() {
     })
     .await
     .unwrap();
+
+    // A long request comes compressed; git itself does that with many references.
+    let fetch = |encoding: &'static str, body: Vec<u8>| {
+        let request = Request::post("/ada/notes.git/git-upload-pack")
+            .header(header::CONTENT_TYPE, "application/x-git-upload-pack-request")
+            .header(header::CONTENT_ENCODING, encoding)
+            .header("git-protocol", "version=2");
+        router.clone().oneshot(request.body(Body::from(body)).unwrap())
+    };
+    let ask = b"0014command=ls-refs\n0018object-format=sha2560000";
+    let compressed = kernoid_codec::deflate::gzip::deflate(ask);
+    let answer = fetch("gzip", compressed.clone()).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    let answer = answer.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&answer).contains("refs/heads/main"), "{answer:?}");
+    let cut = compressed[..compressed.len() - 1].to_vec();
+    assert!(fetch("gzip", cut).await.unwrap().status().is_client_error(), "a checksum cut off");
+    assert_eq!(fetch("br", ask.to_vec()).await.unwrap().status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
 
     let (_, body) = call(&router, "GET", "/api/v1/repos", None).await;
     assert_eq!(body, r#"[{"owner":"ada","name":"notes","path":"/ada/notes.git","private":false}]"#);
@@ -457,7 +491,8 @@ mod provider {
     async fn discovery(State(provider): State<Provider>) -> Json<Value> {
         let issuer = &provider.issuer;
         Json(json!({ "issuer": issuer, "authorization_endpoint": format!("{issuer}/authorize"),
-            "token_endpoint": format!("{issuer}/token"), "jwks_uri": format!("{issuer}/keys") }))
+            "token_endpoint": format!("{issuer}/token"), "jwks_uri": format!("{issuer}/keys"),
+            "authorization_response_iss_parameter_supported": true }))
     }
 
     async fn keys(State(provider): State<Provider>) -> Json<Value> {
@@ -541,7 +576,15 @@ async fn people_log_in_with_their_provider_and_choose_a_handle() {
     let location = headers[header::LOCATION].to_str().unwrap().to_owned();
     let pending = set_cookie(&headers, "kernoid-auth-login");
     provider.codes.lock().unwrap().insert("c1".into(), (query(&location, "code_challenge"), query(&location, "nonce")));
-    let back = format!("/auth/callback?code=c1&state={}", query(&location, "state"));
+    // The provider says that it names itself in its answer (RFC 9207): without that, or with another's name, it is not its.
+    let state = query(&location, "state");
+    for other in ["", "&iss=https://other.example", "&code=c2"] {
+        let forged = format!("/auth/callback?code=c1&state={state}{other}");
+        let (status, headers, _) = send(&router, json_request("GET", &forged, Some(("cookie", &pending)), None)).await;
+        assert!(status.is_client_error(), "{other}: {status}");
+        assert!(!headers.contains_key(header::SET_COOKIE), "{other}: no session");
+    }
+    let back = format!("/auth/callback?code=c1&state={state}&iss={}", provider.issuer);
     let (status, headers, body) = send(&router, json_request("GET", &back, Some(("cookie", &pending)), None)).await;
     assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
     let session = set_cookie(&headers, "kernoid-auth");

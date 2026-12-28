@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AppError, Git,
-    accounts::{AccountError, Accounts, now},
+    accounts::{AccountError, Accounts, new_handle, now},
     database::with_pool,
 };
 
@@ -177,7 +177,7 @@ impl Accounts {
 
     /// Makes an organisation; `by` is its first owner.
     pub async fn create_org(&self, by: &str, handle: &str, title: Option<&str>) -> Result<Org, AccountError> {
-        let handle = name(handle)?;
+        let handle = new_handle(handle)?;
         self.person(by).await?;
         let created = now();
         let made: Result<(), sqlx::Error> = with_pool!(self.database(), pool => {
@@ -680,6 +680,7 @@ mod tests {
         assert_eq!(org.handle, "falk");
         assert!(matches!(accounts.create_org("lin", "falk", None).await, Err(AccountError::Taken(_))));
         assert!(matches!(accounts.create_org("lin", "ada", None).await, Err(AccountError::Taken(_))));
+        assert!(matches!(accounts.create_org("lin", "api", None).await, Err(AccountError::Reserved(_))));
         assert!(matches!(accounts.create("falk", None, None).await, Err(AccountError::Taken(_))));
         assert!(matches!(accounts.get("falk").await, Err(AccountError::NoAccount(_))));
         assert!(matches!(accounts.add_token("falk", "x").await, Err(AccountError::NoAccount(_))));

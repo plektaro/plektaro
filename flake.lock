@@ -10,16 +10,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798314858,
-        "narHash": "sha256-8iAze53XFCHZ0yUpz4GXlfs/xAp7Vj32lqjVx++Aqr8=",
+        "lastModified": 1798406517,
+        "narHash": "sha256-yO3Fn1yHs8H+PlJuUwo/UoPfxJab8lZ0wStLw8fu9a8=",
         "owner": "kernoid",
         "repo": "kernoid",
-        "rev": "5479aecc6c01b53cd815fdb93abfe9bda29d018e",
+        "rev": "fab102f6d34c44a0d7ff420ecf089a509394f7e7",
         "type": "github"
       },
       "original": {
         "owner": "kernoid",
-        "ref": "v0.11.0",
+        "ref": "v0.12.0",
         "repo": "kernoid",
         "type": "github"
       }

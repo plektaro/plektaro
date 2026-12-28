@@ -57,7 +57,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=git /out/usr/local /usr/local
 COPY --from=git /git/COPYING /usr/share/doc/git/copyright
 COPY --from=build /plektaro /usr/local/bin/plektaro
-COPY LICENSE /usr/share/doc/plektaro/LICENSE
+# The licences of what others made and is in the program and the web app; Debian's packages bring their own.
+COPY LICENSE crates/plektaro/licenses.txt /usr/share/doc/plektaro/
+COPY web/public/licenses.txt /usr/share/doc/plektaro/web-app-licenses.txt
 COPY --from=build --chown=65532:65532 --chmod=700 /data /data
 COPY --from=build --chown=65532:65532 --chmod=700 /backups /backups
 # The default of `--data`, so that `plektaro account list` in the container finds the server's folder.

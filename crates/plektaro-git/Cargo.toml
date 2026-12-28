@@ -14,7 +14,7 @@ categories = ["development-tools"]
 
 [dependencies]
 plektaro-core.workspace = true
-flate2.workspace = true
+kernoid-codec = { workspace = true, features = ["deflate"] }
 thiserror.workspace = true
 tokio.workspace = true
 

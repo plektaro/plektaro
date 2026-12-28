@@ -130,6 +130,12 @@ pre {
   padding: 0 var(--spacing-xs);
 }
 
+/* The line at the bottom. */
+.foot {
+  padding: var(--spacing-m) var(--spacing-l);
+  font-size: var(--size-s);
+}
+
 /* The bar at the top. */
 .bar {
   display: flex;

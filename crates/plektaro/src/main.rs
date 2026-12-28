@@ -35,6 +35,16 @@ mod adopt;
 mod forge;
 mod runner;
 
+/// The licences of what others made and is in the program (`scripts/licenses.py`); the web app brings its own.
+const LICENSES: &str = include_str!("../licenses.txt");
+
+/// The licences of the program and of the web app in it.
+fn licenses() -> String {
+    // Without a build of web/ there is nothing of it in the program either.
+    let web = plektaro_api::WEB_APP.get("licenses.txt").and_then(|file| std::str::from_utf8(file.data()).ok());
+    web.map_or(LICENSES.to_owned(), |web| format!("{LICENSES}{}\n{web}", "-".repeat(80)))
+}
+
 kernoid_runtime::commands! {
     /// Where every work comes together: branches, merges and signed approvals for any kind of work.
     struct Cli {
@@ -174,6 +184,8 @@ kernoid_runtime::commands! {
         },
         /// Prints the API's description in OpenAPI – what api/openapi.json holds.
         Openapi,
+        /// The licences of what others made and is in the program and its web app.
+        Licenses,
         /// Checks the log of a work (refs/plektaro/log) against its rules.
         Verify {
             #[arg(flatten)]
@@ -832,6 +844,7 @@ fn main() -> Result<()> {
             }
         }
         Command::Openapi => println!("{}", plektaro_api::openapi()),
+        Command::Licenses => cli::print_text(&licenses()),
         Command::Verify { what: Verify { repo, what } } => {
             let work = LocalWork::open(repo)?;
             let log_only = matches!(what, VerifyCommand::Log);

@@ -77,3 +77,7 @@
     {/key}
   {/if}
 </main>
+
+<footer class="foot">
+  <a href="/licenses.txt" target="_blank" rel="noopener">Licences</a>
+</footer>

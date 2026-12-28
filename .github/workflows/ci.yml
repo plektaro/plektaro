@@ -62,6 +62,10 @@ jobs:
           git diff --exit-code src/lib/api-types.ts
           pnpm check
           pnpm build
+      # After the build of the web app, whose source maps say what is in it.
+      - name: The licences the program and the web app bring along are current
+        if: runner.os == 'Linux' # Python 3.11 or newer
+        run: python3 scripts/licenses.py --check
       - name: Design tokens – the generated files match brand/tokens.toml
         if: runner.os == 'Linux' # Python 3.11 or newer, which a Mac of our own may lack; the files are the same everywhere
         run: python3 brand/tokens.py --check

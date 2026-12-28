@@ -3,12 +3,6 @@
 version = 4
 
 [[package]]
-name = "adler2"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
-
-[[package]]
 name = "aead"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -419,15 +413,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
-name = "crc32fast"
-version = "1.5.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
-dependencies = [
- "cfg-if",
-]
-
-[[package]]
 name = "critical-section"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -795,17 +780,6 @@ name = "fixedbitset"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ce7134b9999ecaf8bcd65542e436736ef32ddca1b3e06094cb6ec5755203b80"
-
-[[package]]
-name = "flate2"
-version = "1.1.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
-dependencies = [
- "crc32fast",
- "miniz_oxide",
- "zlib-rs",
-]
 
 [[package]]
 name = "flume"
@@ -1477,9 +1451,9 @@ dependencies = [
 
 [[package]]
 name = "kernoid-auth"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "735ecf5f9c008d09d5b27d67c844106ce033b86245b414fc60c2cd88cce7c2d2"
+checksum = "3350a404b5f2283f94ef97ed5de50f591b2c87fd799b739ad76d127af13ea013"
 dependencies = [
  "axum",
  "jiff",
@@ -1498,9 +1472,9 @@ dependencies = [
 
 [[package]]
 name = "kernoid-blob"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "610e4d490fb7bbf55555bab9eaccda745beda19d3180b528f1f86d37da29f752"
+checksum = "8ab99e4a8d2f03097e2f9ca21d6ad7693947b2e03d313e006b201346bb2667a4"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1516,18 +1490,18 @@ dependencies = [
 
 [[package]]
 name = "kernoid-codec"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "64fa74a6873459ec8adf72350c383127c773cd18ee170c0fe0757e0c417265f6"
+checksum = "6dc4bf74469ed11becf2f45c4d892099c95acb866793c64b99d5641278eeaa8b"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "kernoid-core"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff10fa7296890753b46f2b5bdffc1a7cc7a8e8dd2e8d329e367ae2aae3911c2f"
+checksum = "0419de5c3c45e55585d757371dfa0238d49575ecbf0956288aa8780f2c82ba9c"
 dependencies = [
  "getrandom 0.4.3",
  "kernoid-codec",
@@ -1539,9 +1513,9 @@ dependencies = [
 
 [[package]]
 name = "kernoid-crypt"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "915ea43fa092f57884d1c27fdb07c667ba96ac58bf2d7a1fa5e09e6fd64b3cdc"
+checksum = "322d58f1db31e533bf31a823c6356aba160f9db067c1a18cecb41517a26ae66e"
 dependencies = [
  "aws-lc-rs",
  "chacha20poly1305",
@@ -1564,9 +1538,9 @@ dependencies = [
 
 [[package]]
 name = "kernoid-db"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25c64ee3a3a378ab2d1f1fe944b85bf0d860bfcecb177b8684ac53a2dc07acf6"
+checksum = "d23765e339dd12d41d162519a90b5ae620b4e56a4c385db66d2c011628ffe4d0"
 dependencies = [
  "jiff",
  "serde_json",
@@ -1577,10 +1551,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "kernoid-http"
-version = "0.11.0"
+name = "kernoid-embed"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "992814809f10974576c7da3f7b593c58db99dcd62d0b9430169d17620390651d"
+checksum = "f59328042a6802b763e0d7a32a9f560a5530d45fb36761dce3b2c4ac2d92ce3c"
+dependencies = [
+ "axum",
+]
+
+[[package]]
+name = "kernoid-http"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e400b8f925e387cf455ee16457077903e17d885ad528381db2d9e207a87550e"
 dependencies = [
  "bytes",
  "kernoid-codec",
@@ -1596,9 +1579,9 @@ dependencies = [
 
 [[package]]
 name = "kernoid-jobs"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d46ba21435805c51bce05effade744cea84fe98194e7a3ae86015ab62f64f97a"
+checksum = "55e25ad4db8427f3177b69a2076fe59675132b3868cf0a1968909eec57e58523"
 dependencies = [
  "jiff",
  "serde",
@@ -1608,9 +1591,9 @@ dependencies = [
 
 [[package]]
 name = "kernoid-platform"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75ad15f568a2fc72213e45176e53f790d28734cf78554a2552589d134d62421c"
+checksum = "dd679fc0536f098efe270add843c0a044e3160180776b814c4bd17df3d7a2ae0"
 dependencies = [
  "axum",
  "jiff",
@@ -1631,9 +1614,9 @@ dependencies = [
 
 [[package]]
 name = "kernoid-runner"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d51f0cf7d086609d3a80b5867392954998085429819b164ac5a8d62fde454f69"
+checksum = "460b81232c7e9365769b4e70b8cad47b8c7dbd642eb6409adaf4fcdcab161d6d"
 dependencies = [
  "bytes",
  "kernoid-http",
@@ -1649,9 +1632,9 @@ dependencies = [
 
 [[package]]
 name = "kernoid-runtime"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f07295e21a991e4b5b1025ed6aa1a21d313393b67c2889c5f18ae08315a61d6"
+checksum = "c8b0ca7c6f266a61ab296ec1ef479d1a39cd9227ec0e29d11a08dc72285e9248"
 dependencies = [
  "log",
  "serde",
@@ -1807,30 +1790,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
 
 [[package]]
-name = "mime_guess"
-version = "2.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
-dependencies = [
- "mime",
- "unicase",
-]
-
-[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
-
-[[package]]
-name = "miniz_oxide"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
-dependencies = [
- "adler2",
- "simd-adler32",
-]
 
 [[package]]
 name = "mio"
@@ -2182,7 +2145,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plektaro"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "kernoid-runner",
  "kernoid-runtime",
@@ -2198,7 +2161,7 @@ dependencies = [
 
 [[package]]
 name = "plektaro-api"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -2207,10 +2170,10 @@ dependencies = [
  "jiff",
  "kernoid-auth",
  "kernoid-codec",
+ "kernoid-embed",
  "kernoid-platform",
  "plektaro-core",
  "plektaro-service",
- "rust-embed",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -2224,7 +2187,7 @@ dependencies = [
 
 [[package]]
 name = "plektaro-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "kernoid-core",
  "kernoid-crypt",
@@ -2235,9 +2198,9 @@ dependencies = [
 
 [[package]]
 name = "plektaro-git"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
- "flate2",
+ "kernoid-codec",
  "plektaro-core",
  "thiserror 2.0.21",
  "tokio",
@@ -2245,7 +2208,7 @@ dependencies = [
 
 [[package]]
 name = "plektaro-service"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -2272,7 +2235,7 @@ dependencies = [
 
 [[package]]
 name = "plektaro-tui"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "plektaro-core",
  "plektaro-service",
@@ -2282,7 +2245,7 @@ dependencies = [
 
 [[package]]
 name = "plektaro-wasm"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
  "plektaro-core",
@@ -2552,42 +2515,6 @@ dependencies = [
  "libc",
  "untrusted 0.9.0",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "rust-embed"
-version = "8.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "19afa5b4b6a611de00bd1bdae6ae6f39084c9399f0679c3f52d8469cf335cc23"
-dependencies = [
- "rust-embed-impl",
- "rust-embed-utils",
- "walkdir",
-]
-
-[[package]]
-name = "rust-embed-impl"
-version = "8.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0d8afda6374eac59e066abee06d265247ebbaf3006cf878e2879e8356e34053"
-dependencies = [
- "mime_guess",
- "proc-macro2",
- "quote",
- "rust-embed-utils",
- "syn 2.0.119",
- "walkdir",
-]
-
-[[package]]
-name = "rust-embed-utils"
-version = "8.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d84e8ba78bd384263e5922f084cbe1b081c3b7e69add59c8fb097b879ba968a"
-dependencies = [
- "mime_guess",
- "sha2 0.11.1",
- "walkdir",
 ]
 
 [[package]]
@@ -2934,12 +2861,6 @@ checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 dependencies = [
  "digest 0.11.3",
 ]
-
-[[package]]
-name = "simd-adler32"
-version = "0.3.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "simd_cesu8"
@@ -3679,12 +3600,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2896d95c02a80c6d6a5d6e953d479f5ddf2dfdb6a244441010e373ac0fb88971"
 
 [[package]]
-name = "unicase"
-version = "2.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
-
-[[package]]
 name = "unicode-bidi"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4265,12 +4180,6 @@ dependencies = [
  "quote",
  "syn 3.0.9",
 ]
-
-[[package]]
-name = "zlib-rs"
-version = "0.6.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
 
 [[package]]
 name = "zmij"
