@@ -42,6 +42,10 @@ What changes from release to release, newest first. The format follows
   plektaro does not open it afterwards, so make a backup before the update.
 - A runner as a service on NixOS: `services.plektaro-runner` ([A runner](docs/jobs.md#a-runner)).
 
+### Changed
+
+- On kernoid 0.13.2: nothing to do, in either database.
+
 ### Security
 
 - **Someone who could push to a repository, but not to its protected branch, could decide what a commit of that branch is** – with
