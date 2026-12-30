@@ -299,13 +299,16 @@ use `*` (within one segment) and `**` (any number of segments).
 
 ### 8.2 What each rule requires
 
+- **A person's verdict** on a commit is their last `approve` or `changes` on it that is not withdrawn and not signed with a
+  compromised key. A `comment` changes no verdict.
 - **`protect.push`** – a `ref_update` of a matching ref is valid if its signer belongs to the group, or if it merges a
-  proposal whose reviews meet `reviews`. With a `threshold` above 1, further persons count by an approving `review` of
-  exactly the new commit.
-- **`protect.reviews`** – a merge of a proposal into the ref needs `threshold` approving reviews of the proposal's
-  final head from the group, without a standing `changes` verdict from the group. `author_counts` says whether the
-  proposal's author is counted; `carry` whether approvals of an earlier head count when the later head differs only by
-  a merge of the target.
+  proposal whose reviews meet `reviews`. With a `threshold` above 1, further persons count if their verdict on exactly
+  the new commit – in reviews of any proposal, or none – is `approve`. `changes` does not count, but does not stop the
+  push either.
+- **`protect.reviews`** – a merge of a proposal into the ref needs `threshold` persons of the group whose verdict on the
+  proposal's final head, in reviews of this proposal, is `approve`, and nobody of the group whose verdict is `changes`.
+  `author_counts` says whether the proposal's author is counted; `carry` whether approvals of an earlier head count when
+  the later head differs only by a merge of the target.
 - **A `ref_update` with a `proposal`** brings the proposal's head and nothing else: the head itself, or one commit more –
   the merge, or all of it squashed – whose tree is that of a merge without conflicts. Otherwise an approved proposal
   would let anything through. It takes the Git objects to tell: a server checks it as the push comes in, `plk verify ref`

@@ -257,6 +257,66 @@ fn main_moves_by_a_maintainer_or_a_reviewed_proposal() {
     assert_eq!(moves[2].allowed, Ok(()), "the later verdict replaces the earlier one");
 }
 
+fn proposal_of(head: &str) -> Payload {
+    let (from, into) = ("refs/heads/fix".into(), "refs/heads/main".into());
+    Payload::Proposal { title: "Fix".into(), from, into, head: head.into() }
+}
+
+fn review(proposal: Option<EventHash>, head: &str, verdict: Verdict) -> Payload {
+    Payload::Review { proposal: proposal.map(|p| p.to_string()), head: head.into(), verdict, text: None }
+}
+
+#[test]
+fn a_comment_changes_no_verdict() {
+    let mut world = World::new();
+    let proposal = world.by("sam", proposal_of(D));
+    let may = |world: &World| Verifier::new(&world.log).may_merge("refs/heads/main", D, "sam", Some(&proposal));
+
+    world.by("lin", review(Some(proposal), D, Verdict::Approve));
+    world.by("ada", review(Some(proposal), D, Verdict::Changes));
+    world.by("ada", review(Some(proposal), D, Verdict::Comment));
+    assert!(may(&world).unwrap_err().contains("asks for changes"), "the objection stands");
+    let approval = world.by("ada", review(Some(proposal), D, Verdict::Approve));
+    assert_eq!(may(&world), Ok(()));
+    world.by("ada", Payload::ReviewWithdrawn { review: approval.to_string() });
+    assert!(may(&world).unwrap_err().contains("asks for changes"), "what was said before counts again");
+
+    let mut world = World::new();
+    let proposal = world.by("sam", proposal_of(D));
+    world.by("lin", review(Some(proposal), D, Verdict::Approve));
+    world.by("lin", review(Some(proposal), D, Verdict::Comment));
+    let verifier = Verifier::new(&world.log);
+    assert_eq!(verifier.may_merge("refs/heads/main", D, "sam", Some(&proposal)), Ok(()), "the approval stands");
+}
+
+#[test]
+fn a_push_counts_the_last_verdict_of_each_person() {
+    let mut world = World::new();
+    let push = |world: &mut World| {
+        let tag = Payload::RefUpdate {
+            reference: "refs/tags/v1".into(),
+            from: None,
+            to: Some(C.into()),
+            by: None,
+            proposal: None,
+        };
+        world.by("sam", tag);
+        Verifier::new(&world.log).moves().last().unwrap().allowed.clone()
+    };
+    assert!(push(&mut world).is_err());
+    world.by("ada", review(None, C, Verdict::Approve));
+    assert_eq!(push(&mut world), Ok(()));
+    world.by("ada", review(None, C, Verdict::Comment));
+    assert_eq!(push(&mut world), Ok(()), "a comment changes nothing");
+    let changes = world.by("ada", review(None, C, Verdict::Changes));
+    assert_eq!(push(&mut world), Err("1 of 2 persons of release".into()), "ada no longer agrees");
+    world.by("lin", review(None, C, Verdict::Approve));
+    assert_eq!(push(&mut world), Ok(()), "an objection is no veto on a push");
+    world.by("lin", review(None, C, Verdict::Changes));
+    world.by("ada", Payload::ReviewWithdrawn { review: changes.to_string() });
+    assert_eq!(push(&mut world), Ok(()), "ada's approval counts again");
+}
+
 #[test]
 fn rules_change_with_the_consent_of_the_rules_in_force() {
     let mut world = World::new();

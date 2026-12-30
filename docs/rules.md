@@ -62,6 +62,20 @@ server's key](server.md#the-servers-key)), that does not happen.
 to `invalid`, and their deployments are refused, until a baseline confirms them. The version before overlooked gaps.
 Everyone who verifies needs the new one.
 
+## What a review says
+
+A signed review approves exactly one commit, asks for changes to it, or only comments on it. For the rules, a person's last
+approval or objection on the commit counts:
+
+- Whoever approves and then asks for changes no longer agrees – for a merge, and for a push that several persons must agree to.
+- A **comment** changes nothing: an objection stands until the same person approves or withdraws it, and so does an approval.
+- An objection of the group in `reviews` stops a merge that rests on reviews. It does not stop a push: there, it only does not
+  count as consent.
+
+**After an update** from 0.2.0 or before: those versions let a comment undo the verdict before it, and counted an approval for a push
+even after an objection. The log is read anew each time, so a move of a branch from before may now be judged differently. Everyone who
+verifies needs the new version.
+
 ## Checks before a merge
 
 A protected ref can ask for jobs that must have ended well:

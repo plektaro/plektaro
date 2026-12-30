@@ -4,6 +4,19 @@ What changes from release to release, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the versions [Semantic Versioning](https://semver.org) – before
 1.0 a minor version (0.2) may break things, and says here what to do.
 
+## [Unreleased]
+
+**To update:** the server and everyone who runs `plektaro verify` need this version, or they judge differently. The log is read anew
+each time, so moves from before may be judged differently, too ([What a review says](docs/rules.md#what-a-review-says)).
+
+### Security
+
+- **A comment no longer undoes an objection**: whoever asked for changes and then sent a signed review that only comments no longer
+  stood in the way of the merge, while the pull request's page still showed the objection. The same way, a comment undid an approval.
+  Now only an approval, an objection or a withdrawal changes a verdict (RFC 0001, 8.2).
+- **A push that several persons must agree to counts the last verdict of each**: an approval counted even after the same person had
+  asked for changes to the same commit.
+
 ## [0.2.0] – 2026-12-30
 
 What it takes to run plektaro oneself: jobs that build and release, imports that can have rules, and nothing that gets lost

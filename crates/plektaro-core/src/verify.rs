@@ -816,7 +816,10 @@ impl Verifier {
         let passed = why.is_empty();
         if let Some(push) = &protect.push {
             if rules.in_group(&push.group, actor) {
-                let mut persons: BTreeSet<&str> = self.approving(None, to, &push.group, rules).collect();
+                let verdicts = self.verdicts(None, to);
+                let agree = verdicts.into_iter().filter(|(_, verdict)| *verdict == Verdict::Approve);
+                let mut persons: BTreeSet<&str> =
+                    agree.map(|(handle, _)| handle).filter(|handle| rules.in_group(&push.group, handle)).collect();
                 persons.insert(actor);
                 match persons.len() as u32 >= push.threshold {
                     true if passed => return Ok(()),
@@ -839,7 +842,7 @@ impl Verifier {
                     why.push("no rule allows merges".into());
                     return Err(why.join("; "));
                 };
-                let standing = self.standing(id, head.unwrap_or(&proposal.head));
+                let standing = self.verdicts(Some(id), head.unwrap_or(&proposal.head));
                 let blocked = standing
                     .iter()
                     .any(|(handle, verdict)| *verdict == Verdict::Changes && rules.in_group(&reviews.group, handle));
@@ -908,34 +911,14 @@ impl Verifier {
         self.allowed_move(rules, reference, Some(to), actor, proposal, Some(head))
     }
 
-    /// The persons of `group` with a standing approving review of exactly `head` – of `proposal`, or of any.
-    fn approving<'a>(
-        &'a self,
-        proposal: Option<&'a EventHash>,
-        head: &'a str,
-        group: &'a str,
-        rules: &'a RuleSet,
-    ) -> impl Iterator<Item = &'a str> + 'a {
-        self.reviews
-            .values()
-            .filter(move |r| {
-                !r.withdrawn
-                    && r.verdict == Verdict::Approve
-                    && r.head == head
-                    && proposal.is_none_or(|p| r.proposal.as_ref() == Some(p))
-                    && rules.in_group(group, &r.handle)
-                    && !self.compromised(&r.key)
-            })
-            .map(|r| r.handle.as_str())
-    }
-
-    /// Each person's latest standing verdict on `head` of a proposal.
-    fn standing(&self, proposal: &EventHash, head: &str) -> BTreeMap<&str, Verdict> {
+    /// Each person's verdict on `head`: the last approval or objection of theirs that stands – of `proposal`, or of any and
+    /// none. A comment changes no verdict.
+    fn verdicts(&self, proposal: Option<&EventHash>, head: &str) -> BTreeMap<&str, Verdict> {
         let mut reviews: Vec<&Review> = self
             .reviews
             .values()
-            .filter(|r| r.proposal.as_ref() == Some(proposal) && r.head == head && !r.withdrawn)
-            .filter(|r| !self.compromised(&r.key))
+            .filter(|r| proposal.is_none_or(|p| r.proposal.as_ref() == Some(p)) && r.head == head)
+            .filter(|r| r.verdict != Verdict::Comment && !r.withdrawn && !self.compromised(&r.key))
             .collect();
         reviews.sort_by_key(|r| r.order);
         reviews.into_iter().map(|r| (r.handle.as_str(), r.verdict)).collect()
