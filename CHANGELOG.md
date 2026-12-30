@@ -6,16 +6,39 @@ What changes from release to release, newest first. The format follows
 
 ## [Unreleased]
 
-**To update:** the server and everyone who runs `plektaro verify` need this version, or they judge differently. The log is read anew
-each time, so moves from before may be judged differently, too ([What a review says](docs/rules.md#what-a-review-says)).
+## [0.2.1] – 2026-12-31
+
+A security fix: what a signed review says counted wrongly in two cases. The data stays as it is.
+
+**Whom it concerns:** works with rules (`plk init`), in every version up to 0.2.0, where a protected branch or tag
+
+- asks for `reviews`, and somebody asked for changes – or approved – and afterwards sent a signed review of the same commit that only
+  comments, or
+- asks for several persons to push (`push` with a `threshold` above 1), and somebody approved a commit and afterwards asked for changes
+  to it.
+
+Repositories without rules are not concerned: there, reviews stop nothing.
+
+**To update:** replace the program on the server **and everywhere somebody runs `plk verify`** – on the machines of those who check, and
+in CI jobs that deploy. An older one still judges the old way: it may call valid what the server refuses, and the other way round.
+
+**Then look at what was merged before:** the log is read anew each time, so a move from before may now be `invalid`. Run
+`plk verify ref <ref>` for each protected branch and tag. If it names a move somebody had objected to, look at what it brought; if that
+should stay, `plk adopt` confirms it ([What a review says](docs/rules.md#what-a-review-says)). Until then `plk verify deploy` may refuse
+deployments that rest on it.
 
 ### Security
 
-- **A comment no longer undoes an objection**: whoever asked for changes and then sent a signed review that only comments no longer
+- **A comment no longer undoes an objection.** Whoever asked for changes and then sent a signed review that only comments no longer
   stood in the way of the merge, while the pull request's page still showed the objection. The same way, a comment undid an approval.
   Now only an approval, an objection or a withdrawal changes a verdict (RFC 0001, 8.2).
-- **A push that several persons must agree to counts the last verdict of each**: an approval counted even after the same person had
+- **A push that several persons must agree to counts the last verdict of each.** An approval counted even after the same person had
   asked for changes to the same commit.
+
+### Changed
+
+- The documentation and RFC 0001 say what already held: whoever is in the group of `push` may merge against an objection, and the
+  verdicts of somebody who left count while a group names them ([What a review says](docs/rules.md#what-a-review-says)).
 
 ## [0.2.0] – 2026-12-30
 
