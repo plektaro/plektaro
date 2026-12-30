@@ -13,6 +13,8 @@ export const session = $state({
   user: null as User | null,
   /** Logged in at the provider, without an account here yet. */
   newcomer: false,
+  /** What is wrong with the server's backups, if it watches them. */
+  backupProblem: null as string | null,
   loaded: false,
 });
 
@@ -20,6 +22,7 @@ export async function loadSession() {
   const { data: server } = await api.GET("/api/v1/server");
   session.accounts = server?.accounts ?? false;
   session.login = server?.login ?? null;
+  session.backupProblem = server?.backup_problem ?? null;
   // Only a provider gives a browser a session; without one there is nobody to ask about.
   if (session.accounts && session.login !== null) {
     const { data, response } = await api.GET("/api/v1/user");

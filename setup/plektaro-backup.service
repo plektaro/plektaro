@@ -6,6 +6,8 @@
 Description=Backup of plektaro
 Documentation=https://plektaro.dev
 #OnSuccess=plektaro-backup-away.service
+# What tells you when it fails, such as a unit of yours that sends a mail.
+#OnFailure=
 
 [Service]
 Type=oneshot

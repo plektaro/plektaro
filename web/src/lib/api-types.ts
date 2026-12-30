@@ -4,6 +4,26 @@
  */
 
 export interface paths {
+    "/api/v1/backup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether the server's backups are recent – for whatever tells its operator. Not part of being ready: a server serves
+         *     without them.
+         */
+        get: operations["backup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health": {
         parameters: {
             query?: never;
@@ -1962,6 +1982,8 @@ export interface components {
         ServerView: {
             /** @description Whether it has accounts; if not, everyone may do everything. */
             accounts: boolean;
+            /** @description What is wrong with the server's backups, if its operator has it watch them (`serve --backup-within`). */
+            backup_problem?: string | null;
             /**
              * @description The server's key (base64url), if it has one: a work that adds it (`key_added` with the handle `work`) gets a
              *     `ref_update` signed by the server for every push.
@@ -2106,6 +2128,42 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    backup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description They are. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The server does not watch them (`serve --backup-within`). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The last one, or its copy on another machine, is too old or missing. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     health: {
         parameters: {
             query?: never;

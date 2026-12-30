@@ -133,6 +133,7 @@ pub use releases::{ReleaseFileView, ReleaseView};
         server,
         health,
         ready,
+        backup,
         user,
         create_user,
         keys,
@@ -499,6 +500,9 @@ pub struct ServerView {
     /// The server's key (base64url), if it has one: a work that adds it (`key_added` with the handle `work`) gets a
     /// `ref_update` signed by the server for every push.
     pub key: Option<String>,
+    /// What is wrong with the server's backups, if its operator has it watch them (`serve --backup-within`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_problem: Option<String>,
 }
 
 /// Someone's account, as they see it.
@@ -599,6 +603,25 @@ async fn ready(State(shared): State<Shared>) -> Result<StatusCode, ApiError> {
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Whether the server's backups are recent – for whatever tells its operator. Not part of being ready: a server serves
+/// without them.
+#[utoipa::path(
+    get,
+    path = "/api/v1/backup",
+    responses(
+        (status = 204, description = "They are."),
+        (status = 404, description = "The server does not watch them (`serve --backup-within`).", body = Problem),
+        (status = 503, description = "The last one, or its copy on another machine, is too old or missing.", body = Problem)
+    )
+)]
+async fn backup(State(shared): State<Shared>) -> Result<StatusCode, ApiError> {
+    match shared.workspace.backup_problem() {
+        None => Err(ApiError(StatusCode::NOT_FOUND, "this server does not watch its backups".into())),
+        Some(None) => Ok(StatusCode::NO_CONTENT),
+        Some(Some(problem)) => Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, problem)),
+    }
+}
+
 /// What this server offers.
 #[utoipa::path(get, path = "/api/v1/server", responses((status = 200, body = ServerView)))]
 async fn server(State(shared): State<Shared>) -> Json<ServerView> {
@@ -606,6 +629,7 @@ async fn server(State(shared): State<Shared>) -> Json<ServerView> {
         accounts: shared.accounts.is_some(),
         login: shared.login.as_ref().map(|_| "/auth/login".to_owned()),
         key: shared.workspace.server_device().map(|device| device.public()),
+        backup_problem: shared.workspace.backup_problem().flatten(),
     })
 }
 
@@ -962,6 +986,7 @@ pub fn router_full(
         .route("/server", get(server))
         .route("/health", get(health))
         .route("/ready", get(ready))
+        .route("/backup", get(backup))
         .route("/user", get(user).post(create_user))
         .route("/user/keys", get(keys).post(add_key))
         .route("/user/keys/{id}", delete(remove_key))

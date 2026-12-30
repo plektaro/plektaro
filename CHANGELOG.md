@@ -21,6 +21,10 @@ What changes from release to release, newest first. The format follows
 - **Jobs at a time and by hand**: `on = ["schedule"]` and `on = ["manual"]`, the button under **Jobs** and
   `plk run start <job>` ([At a time](docs/jobs.md#at-a-time)). Jobs of a push find the commit before it in `PLEKTARO_BEFORE`.
 - **A virtual machine for uflosc**: `lib.machine` of the flake makes the image and its updates ([On uflosc](docs/server.md#on-uflosc)).
+- **A missing backup is noticed**: `serve --backup-within 36` answers at `/api/v1/backup` whether the last one, and with
+  `--backup-copies` its copy elsewhere, is recent, and says so in the web app
+  ([When a backup is missing](docs/server.md#when-a-backup-is-missing)). On NixOS by itself. After an update the server says that
+  there is none until the next one is made.
 - **Backups on another machine**: the module for NixOS has restic encrypt each backup and bring it there
   (`services.plektaro.backup.elsewhere`), and `setup/` has a unit for it
   ([A copy on another machine](docs/server.md#a-copy-on-another-machine)).

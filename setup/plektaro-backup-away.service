@@ -4,6 +4,8 @@
 [Unit]
 Description=Backups of plektaro to another machine
 Documentation=https://plektaro.dev
+# What tells you when it fails, such as a unit of yours that sends a mail.
+#OnFailure=
 Wants=network-online.target
 After=network-online.target
 
@@ -18,11 +20,14 @@ Environment=RESTIC_CACHE_DIR=/var/cache/plektaro-restic
 # The other machine may be at the copies just then, such as to delete old ones: wait for it.
 ExecStart=/usr/bin/restic backup --retry-lock=30m /var/backups/plektaro
 ExecStart=/usr/bin/restic check --retry-lock=30m
+# For the server, which says when it is too long ago (PLEKTARO_BACKUP_COPIES in plektaro.env).
+ExecStart=/usr/local/bin/plektaro backup-copied --data /srv/plektaro
 UMask=0077
 Nice=10
 IOSchedulingClass=idle
 
 ProtectSystem=strict
+ReadWritePaths=/srv/plektaro/.plektaro
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

@@ -115,6 +115,13 @@ kernoid_runtime::commands! {
             /// How many days the server keeps what jobs built (RFC 0002, 7), in the same place as large files.
             #[arg(long, env = "PLEKTARO_KEEP_RESULTS", default = "30", value_name = "DAYS")]
             keep_results: NonZeroU32,
+            /// Say so when the last `plektaro backup` is older than this many hours, or there is none: at /api/v1/backup, for
+            /// whatever tells you, and in the web app.
+            #[arg(long, env = "PLEKTARO_BACKUP_WITHIN", value_name = "HOURS")]
+            backup_within: Option<NonZeroU32>,
+            /// The same for the copies on another machine, which `plektaro backup-copied` notes.
+            #[arg(long, env = "PLEKTARO_BACKUP_COPIES", requires = "backup_within")]
+            backup_copies: bool,
         },
         /// The accounts of a server, for its operator – who works on the server's folder directly.
         Account {
@@ -176,6 +183,13 @@ kernoid_runtime::commands! {
             /// Where the server keeps large files, as for serve: with S3 they stay there, and are not in the backup.
             #[arg(long, env = "PLEKTARO_BLOBS")]
             blobs: Option<String>,
+        },
+        /// Notes that the backups were just copied to another machine: run it after whatever copies them, if that succeeded.
+        /// `serve --backup-copies` tells when it is too long ago.
+        BackupCopied {
+            /// The server's folder.
+            #[arg(long, default = "plektaro-data")]
+            data: PathBuf,
         },
         /// Restores a backup into an empty folder, and checks every file of it. See docs/server.md for what to do before
         /// people reach the server again.
@@ -685,6 +699,8 @@ fn main() -> Result<()> {
             max_blob_size,
             no_blob_links,
             keep_results,
+            backup_within,
+            backup_copies,
         } => {
             let runtime = tokio::runtime::Runtime::new()?;
             let _inside = runtime.enter();
@@ -693,7 +709,11 @@ fn main() -> Result<()> {
                 false => Workspace::open_enforcing(&data, std::env::current_exe()?)?,
             };
             let database_url = plektaro_service::database_url(&data, database.url.clone())?;
-            let workspace = workspace.with_jobs(database_url.as_deref())?;
+            let backups = backup_within.map(|hours| plektaro_service::BackupWatch {
+                within: Duration::from_secs(u64::from(hours.get()) * 3600),
+                copies: backup_copies,
+            });
+            let workspace = workspace.with_jobs(database_url.as_deref())?.with_backup_watch(backups);
             let accounts = runtime.block_on(database.accounts(&data))?;
             // Repositories from before the server kept them in its database are public ones.
             let adopted = runtime.block_on(accounts.adopt(&workspace.git()?.repos()?))?;
@@ -858,6 +878,7 @@ fn main() -> Result<()> {
             }
             println!("{}: {}", done.folder.display(), contents(&done));
         }
+        Command::BackupCopied { data } => plektaro_service::backup_copied(&data)?,
         Command::Restore { backup, data } => {
             let runtime = tokio::runtime::Runtime::new()?;
             let done = runtime.block_on(plektaro_service::restore(&backup, &data, &std::env::current_exe()?))?;

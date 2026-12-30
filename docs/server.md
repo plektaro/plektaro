@@ -281,25 +281,40 @@ services.plektaro.backup = {
 ```
 
 Elsewhere, install restic, write `RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE` and the login into `/etc/plektaro/restic.env`,
-make the store once with `restic init`, and take `setup/plektaro-backup-away.service` and the line `OnSuccess` in
+make the store once with `restic init`, called as on the way back below, and take `setup/plektaro-backup-away.service` and the line `OnSuccess` in
 `plektaro-backup.service`.
 
 - **Keep the password in a third place.** Without it nobody can read the copies, and on the server it is lost with it.
 - **Let the server only add.** Who breaks into it could else delete the copies as well. restic's own server does that with
   `rest-server --append-only` (NixOS: `services.restic.server.appendOnly`); old copies are then deleted on that machine
   with `restic forget --prune`. Where the server may delete, `elsewhere.forget` says what stays.
-- **Look whether it still works**: `systemctl --failed` names a backup or a copy that did not. **OPEN:** nobody is told.
-- Tried on NixOS, in virtual machines. **OPEN:** the unit in `setup/` has not run yet.
+- Tried in virtual machines on NixOS, with the module and with the units in `setup/` as they are. **OPEN:** those on another
+  Linux.
 
-The way back, on a new machine with the same password – as the server's user, on NixOS with `restic-plektaro` instead of
-`restic`:
+The way back, on a new machine with the same password. On NixOS it is `restic-plektaro restore latest --target
+/var/tmp/back`; elsewhere restic is told where the copies are, and to keep no cache, which would lie in the server's folder:
 
 ```sh
-restic restore latest --target /var/tmp/back
-plektaro restore /var/tmp/back/var/backups/plektaro/plektaro-<time> --data /srv/plektaro
+cd /tmp && sudo -u git env $(cat /etc/plektaro/restic.env) restic --no-cache restore latest --target /var/tmp/back
+sudo -u git plektaro restore /var/tmp/back/var/backups/plektaro/plektaro-<time> --data /srv/plektaro
 ```
 
 Then delete `/var/tmp/back`: it has the server's keys.
+
+### When a backup is missing
+
+A backup that fails, or never starts, is silent: find out before you need it.
+
+- **The server says so.** With `serve --backup-within 36` (`PLEKTARO_BACKUP_WITHIN`) it answers at `/api/v1/backup` with 204 while
+  the last backup is at most 36 hours old, else with 503 and what is wrong. Have whatever watches your servers ask there – from
+  another machine, so that it also notices when this one is gone. The web app tells people who are logged in to tell you.
+  With `--backup-copies` (`PLEKTARO_BACKUP_COPIES=true`) it expects the copies on another machine as well; whatever makes them
+  notes each with `plektaro backup-copied --data …`. The answer names no more than that, and everyone may ask. `/api/v1/ready`
+  does not depend on it: a server without a backup still serves.
+- **systemd starts what you like when one fails**: `OnFailure` in the units.
+
+The module for NixOS has the server watch both by itself (`services.plektaro.backup.within`, and `backup.onFailure` for the units);
+`setup/plektaro.env` has the variables. A restored server says that it has no backup until it makes one.
 
 ### After a loss
 

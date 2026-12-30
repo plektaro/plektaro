@@ -28,6 +28,10 @@ let
       PLEKTARO_OIDC_ISSUER = cfg.oidc.issuer;
       PLEKTARO_BLOBS = cfg.blobs;
     }
+    // optionalAttrs cfg.backup.enable {
+      PLEKTARO_BACKUP_WITHIN = toString cfg.backup.within;
+      PLEKTARO_BACKUP_COPIES = lib.boolToString (elsewhere.repository != null);
+    }
     // optionalAttrs (cfg.oidc.issuer != null) { PLEKTARO_OIDC_CLIENT_ID = cfg.oidc.clientId; }
     // optionalAttrs (cfg.oidc.clientSecretFile != null) {
       # Read by systemd as root, so that the file need not be the server's.
@@ -175,6 +179,20 @@ in
         default = "03:15";
         description = "When, as systemd.time(7) writes it.";
       };
+      within = mkOption {
+        type = types.ints.positive;
+        default = 36;
+        description = ''
+          After how many hours without a new backup – and, with `elsewhere`, without a new copy – the server says so: at
+          /api/v1/backup, for whatever tells you, and in the web app. Raise it if `startAt` is less often than every day.
+        '';
+      };
+      onFailure = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "tell-me@%n.service" ];
+        description = "Units of systemd to start when a backup or its copy fails, such as one that sends a message.";
+      };
       elsewhere = {
         repository = mkOption {
           type = types.nullOr types.str;
@@ -314,6 +332,7 @@ in
       environment = optionalAttrs (cfg.blobs != null) { PLEKTARO_BLOBS = cfg.blobs; };
       startAt = cfg.backup.startAt;
       onSuccess = lib.optional (elsewhere.repository != null) "restic-backups-plektaro.service";
+      inherit (cfg.backup) onFailure;
       serviceConfig = hardening // {
         Type = "oneshot";
         ExecStart = lib.escapeShellArgs [
@@ -348,6 +367,20 @@ in
       runCheck = true;
       # After each backup, not at a time of its own.
       timerConfig = null;
+    };
+    systemd.services.restic-backups-plektaro = mkIf (elsewhere.repository != null) {
+      inherit (cfg.backup) onFailure;
+      # Once it is copied and checked. If it cannot be noted, the server says that a copy is missing.
+      serviceConfig.ExecStartPost = [
+        "-${
+          lib.escapeShellArgs [
+            (getExe cfg.package)
+            "backup-copied"
+            "--data"
+            cfg.dataDir
+          ]
+        }"
+      ];
     };
     systemd.timers.plektaro-backup = mkIf cfg.backup.enable { timerConfig.Persistent = true; };
 

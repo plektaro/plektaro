@@ -28,7 +28,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 
-use crate::{database_file, server_key_file, valid_oid};
+use crate::{
+    backup_watch::{Step, note},
+    database_file, server_key_file, valid_oid,
+};
 
 const MANIFEST: &str = "backup.json";
 const DATABASE: &str = "plektaro.sqlite";
@@ -273,6 +276,7 @@ pub async fn backup(
     std::fs::rename(&partial, &folder).map_err(at(&folder))?;
     #[cfg(unix)]
     sync(&to)?;
+    note(&data, Step::Made, made)?;
     if let Some(keep) = keep {
         let mut there = backups(&to, "")?;
         there.retain(|_, folder| folder.join(MANIFEST).is_file());

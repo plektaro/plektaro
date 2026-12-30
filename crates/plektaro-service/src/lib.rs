@@ -10,6 +10,7 @@ pub use adopt::{
     Adoption, Known, Standing, Unconfirmed, Waiting, adopt, approve_baseline, pending_baseline, to_adopt, unconfirmed,
 };
 pub use backup::{Backup, BackupError, backup, restore};
+pub use backup_watch::{BackupWatch, backup_copied};
 pub use blobs::{BlobError, Blobs, MAX_DIRECT_UPLOAD, ObjectStream, UploadLink, valid_oid};
 pub use ci::RESULTS;
 pub use ci::Shared;
@@ -52,6 +53,7 @@ mod access;
 mod accounts;
 mod adopt;
 mod backup;
+mod backup_watch;
 mod blobs;
 mod checked;
 mod ci;
@@ -117,6 +119,8 @@ pub struct Workspace {
     git: Option<Git>,
     /// The folder of the repositories, which also keeps the accounts.
     folder: Option<PathBuf>,
+    /// How old its backups may get; without it nobody watches.
+    backups: Option<BackupWatch>,
 }
 
 impl Workspace {
@@ -129,7 +133,7 @@ impl Workspace {
     pub fn open(folder: impl Into<PathBuf>) -> Result<Self, AppError> {
         let folder = folder.into();
         let repositories = Repositories::open(&folder)?;
-        Ok(Workspace { git: Some(Git { repositories }), folder: Some(folder) })
+        Ok(Workspace { git: Some(Git { repositories }), folder: Some(folder), backups: None })
     }
 
     /// A workspace whose repositories live in `folder` and whose every push is checked by `program`
@@ -147,7 +151,7 @@ impl Workspace {
             return Err(error);
         }
         let repositories = Repositories::open(&folder)?.with_hook(program)?.with_server_key(key);
-        Ok(Workspace { git: Some(Git { repositories }), folder: Some(folder) })
+        Ok(Workspace { git: Some(Git { repositories }), folder: Some(folder), backups: None })
     }
 
     /// A workspace for the operator's commands on a server's `folder`: what they make there is checked by `program` as
@@ -158,7 +162,7 @@ impl Workspace {
         if server_key_file(&folder).exists() {
             repositories = repositories.with_hook_for_new(program);
         }
-        Ok(Workspace { git: Some(Git { repositories }), folder: Some(folder) })
+        Ok(Workspace { git: Some(Git { repositories }), folder: Some(folder), backups: None })
     }
 
     /// Tells the hooks which database the server's is – `url`, if it is PostgreSQL –, so that a push starts jobs.
@@ -173,6 +177,16 @@ impl Workspace {
     pub fn server_device(&self) -> Option<Device> {
         let file = server_key_file(self.folder.as_deref()?);
         file.exists().then(|| load_device(&file).ok()).flatten()
+    }
+
+    /// With an eye on the server's backups.
+    pub fn with_backup_watch(self, backups: Option<BackupWatch>) -> Self {
+        Workspace { backups, ..self }
+    }
+
+    /// Whether somebody wants to know about the backups, and then what is wrong with them.
+    pub fn backup_problem(&self) -> Option<Option<String>> {
+        Some(self.backups?.problem(self.folder.as_deref()?))
     }
 
     /// The folder of the repositories, if the workspace has one.

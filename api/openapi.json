@@ -10,6 +10,38 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/v1/backup": {
+      "get": {
+        "tags": [],
+        "summary": "Whether the server's backups are recent – for whatever tells its operator. Not part of being ready: a server serves\nwithout them.",
+        "operationId": "backup",
+        "responses": {
+          "204": {
+            "description": "They are."
+          },
+          "404": {
+            "description": "The server does not watch them (`serve --backup-within`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The last one, or its copy on another machine, is too old or missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/health": {
       "get": {
         "tags": [],
@@ -7805,6 +7837,13 @@
           "accounts": {
             "type": "boolean",
             "description": "Whether it has accounts; if not, everyone may do everything."
+          },
+          "backup_problem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What is wrong with the server's backups, if its operator has it watch them (`serve --backup-within`)."
           },
           "key": {
             "type": [

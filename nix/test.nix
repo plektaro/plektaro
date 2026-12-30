@@ -17,6 +17,7 @@
           enable = true;
           elsewhere.repository = "rest:http://elsewhere:8000/plektaro";
           elsewhere.passwordFile = "/etc/plektaro-backup-password";
+          onFailure = [ "told.service" ];
         };
       };
       environment.etc.plektaro-backup-password = {
@@ -24,6 +25,7 @@
         user = "git";
         mode = "0400";
       };
+      systemd.services.told.script = "echo a backup failed >> /root/told";
       services.openssh.enable = true;
       services.caddy = {
         enable = true;
@@ -32,6 +34,33 @@
         virtualHosts."server".extraConfig = "reverse_proxy 127.0.0.1:18100";
       };
       networking.firewall.allowedTCPPorts = [ 443 ];
+    };
+
+  # A server from the files in setup/ instead of the module. NixOS has no /usr/bin, and gives units no PATH of their own.
+  nodes.other =
+    { pkgs, config, ... }:
+    let
+      program = config.services.plektaro.package;
+    in
+    {
+      systemd.packages = [
+        (pkgs.runCommand "units" { } ''
+          mkdir -p $out/lib/systemd/system
+          cp ${../setup}/plektaro*.service ${../setup}/plektaro*.timer $out/lib/systemd/system/
+        '')
+      ];
+      systemd.services.plektaro.path = [ pkgs.gitMinimal ];
+      systemd.services.plektaro-backup.path = [ pkgs.gitMinimal ];
+      systemd.tmpfiles.rules = [
+        "L+ /usr/local/bin/plektaro - - - - ${lib.getExe program}"
+        "L+ /usr/bin/restic - - - - ${lib.getExe pkgs.restic}"
+      ];
+      environment.systemPackages = [ pkgs.restic ];
+      users.users.git = {
+        isSystemUser = true;
+        group = "git";
+      };
+      users.groups.git = { };
     };
 
   # It takes backups, and lets nobody change or delete them. No login and no TLS, as only a test may have it.
@@ -123,6 +152,21 @@
     with subtest("a private repository stays private"):
         assert api("/api/v1/repos/ada/notes/refs")[0] == 404
 
+    def backup_state():
+        return server.succeed("curl -sS -w ' %{http_code}' http://127.0.0.1:18100/api/v1/backup").strip()
+
+
+    with subtest("a backup that fails is noticed"):
+        assert "no backup yet" in backup_state()
+        server.succeed("mkdir -p /run/systemd/system/plektaro-backup.service.d")
+        server.succeed("printf '[Service]\nInaccessiblePaths=/var/backup/plektaro\n' > /run/systemd/system/plektaro-backup.service.d/broken.conf")
+        server.succeed("systemctl daemon-reload")
+        server.fail("systemctl start plektaro-backup.service")
+        server.wait_for_file("/root/told")
+        assert "no backup yet" in backup_state()
+        server.succeed("rm -r /run/systemd/system/plektaro-backup.service.d && systemctl daemon-reload")
+        server.succeed("systemctl reset-failed plektaro-backup.service")
+
     with subtest("the backup's unit"):
         server.succeed("systemctl is-active plektaro-backup.timer")
         server.succeed("systemctl start plektaro-backup.service")
@@ -138,6 +182,7 @@
         server.wait_until_succeeds(f"{restic} snapshots latest | grep /var/backup/plektaro", timeout=120)
         server.wait_until_succeeds(copied, timeout=120)
         assert server.succeed("systemctl show -P Result restic-backups-plektaro").strip() == "success"
+        assert backup_state() == "204", backup_state()
         server.succeed("grep -raq 'git bundle' /var/backup/plektaro")
         elsewhere.succeed("test -n \"$(find /var/lib/restic/plektaro/data -type f)\"")
         elsewhere.fail("grep -raqE 'SQLite format 3|git bundle|backup.json' /var/lib/restic/plektaro")
@@ -146,6 +191,28 @@
         refused = server.fail(f"{restic} forget {snapshots[0]['id']} 2>&1")
         assert "403" in refused, refused
         assert len(json.loads(server.succeed(f"{restic} snapshots --json"))) == len(snapshots)
+
+    with subtest("the units in setup/, as they are"):
+        other.wait_for_unit("multi-user.target")
+        other.succeed("install -d -o git -g git -m 700 /srv/plektaro /var/backups/plektaro && install -d /etc/plektaro")
+        other.succeed("cp ${../setup}/plektaro.env /etc/plektaro/ && echo PLEKTARO_BACKUP_COPIES=true >> /etc/plektaro/plektaro.env")
+        login = "RESTIC_REPOSITORY=rest:http://elsewhere:8000/other\nRESTIC_PASSWORD_FILE=/etc/plektaro/password"
+        other.succeed(f"printf '{login}\n' > /etc/plektaro/restic.env")
+        other.succeed("echo only for this test > /etc/plektaro/password && chown git /etc/plektaro/password")
+        other.succeed("systemctl start plektaro && systemctl start plektaro-backup.timer")
+        other.wait_for_open_port(18100)
+        asks = "curl -sS -w '%{http_code}' http://127.0.0.1:18100/api/v1/backup"
+        assert "no backup yet" in other.succeed(asks)
+        other.succeed("systemctl start plektaro-backup")
+        assert "on another machine yet" in other.succeed(asks)
+        # Without a store there, the copy fails, and the server still says so.
+        other.fail("systemctl start plektaro-backup-away")
+        assert "on another machine yet" in other.succeed(asks)
+        other.succeed("cd /tmp && sudo -u git env $(cat /etc/plektaro/restic.env) restic init")
+        other.succeed("systemctl start plektaro-backup-away")
+        assert other.succeed(asks) == "204"
+        copies = "cd /tmp && sudo -u git env $(cat /etc/plektaro/restic.env) restic"
+        other.succeed(f"{copies} --no-cache restore latest --target /tmp/back && ls /tmp/back/var/backups/plektaro/plektaro-*/backup.json")
 
     with subtest("a server lost with its backups, and restored from the other machine"):
         main = client.succeed("cd work && git rev-parse main").strip()

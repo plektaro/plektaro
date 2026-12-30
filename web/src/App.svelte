@@ -2,7 +2,7 @@
 <script lang="ts">
   import { api, CSRF } from "./lib/api";
   import { route } from "./lib/router.svelte";
-  import { loadSession, session } from "./lib/session.svelte";
+  import { loadSession, mayChange, session } from "./lib/session.svelte";
   import Home from "./pages/Home.svelte";
   import Owner from "./pages/Owner.svelte";
   import Repository from "./pages/Repository.svelte";
@@ -56,6 +56,9 @@
 </header>
 
 <main>
+  {#if session.backupProblem && mayChange()}
+    <p class="panel" role="status">Please tell whoever runs this server: {session.backupProblem}.</p>
+  {/if}
   {#if session.newcomer}
     <form class="panel" onsubmit={choose}>
       <p>Choose the handle of your account here – your repositories live under it.</p>

@@ -18,6 +18,8 @@ serve
   --max-blob-size
   --no-blob-links switch
   --keep-results env=PLEKTARO_KEEP_RESULTS default=30
+  --backup-within env=PLEKTARO_BACKUP_WITHIN
+  --backup-copies switch env=PLEKTARO_BACKUP_COPIES
 account
   --data default=plektaro-data
   --database env=PLEKTARO_DATABASE_URL
@@ -54,6 +56,8 @@ backup
   --keep
   --database env=PLEKTARO_DATABASE_URL
   --blobs env=PLEKTARO_BLOBS
+backup-copied
+  --data default=plektaro-data
 restore
   <backup> required
   --data default=plektaro-data

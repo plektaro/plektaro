@@ -64,9 +64,14 @@ impl Drop for Server {
 }
 
 fn serve(data: &Path) -> Server {
+    serve_with(data, &[])
+}
+
+fn serve_with(data: &Path, more: &[&str]) -> Server {
     let mut child = Command::new(PLEKTARO)
         .args(["serve", "--port", "0", "--data"])
         .arg(data)
+        .args(more)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -293,6 +298,45 @@ fn a_log_newer_than_the_backup_is_pushed_back() {
         let said = ok(plektaro(&mirror, what));
         assert!(said.contains("\nvalid\n"), "{said}");
     }
+    drop(server);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A backup that fails or never runs is told by the server that misses it.
+#[test]
+fn a_server_says_that_its_backup_is_missing() {
+    let root = scratch("watched");
+    let (data, to) = (root.join("data"), root.join("backups"));
+    let (data_arg, to_arg) = (data.to_str().unwrap(), to.to_str().unwrap());
+    let unwatched = serve(&data);
+    let ask = |server: &Server, path: &str| request(&server.1, "GET", path, None, JSON, "");
+    assert_eq!(ask(&unwatched, "/api/v1/backup").0, 404);
+    assert!(!ask(&unwatched, "/api/v1/server").1.contains("backup_problem"));
+    drop(unwatched);
+
+    let server = serve_with(&data, &["--backup-within", "36", "--backup-copies"]);
+    let says = |status: u16, what: &str| {
+        let (found, body) = ask(&server, "/api/v1/backup");
+        assert!(found == status && body.contains(what), "{what:?}: {found} {body}");
+        let view = ask(&server, "/api/v1/server").1;
+        assert!(view.contains("backup_problem") == !what.is_empty() && view.contains(what), "{what:?}: {view}");
+        // It serves all the same.
+        assert_eq!(ask(&server, "/api/v1/ready").0, 204);
+    };
+    says(503, "this server has no backup yet");
+    refused(plektaro(&root, &["backup-copied", "--data", data_arg]), "no backup that could be copied");
+    // One that fails changes nothing.
+    std::fs::write(&to, "a file where the folder should be").unwrap();
+    assert!(!plektaro(&root, &["backup", "--data", data_arg, "--to", to_arg]).status.success());
+    says(503, "this server has no backup yet");
+    std::fs::remove_file(&to).unwrap();
+    ok(plektaro(&root, &["backup", "--data", data_arg, "--to", to_arg]));
+    says(503, "no backup of this server is on another machine yet");
+    ok(plektaro(&root, &["backup-copied", "--data", data_arg]));
+    says(204, "");
+    let old = "2026-01-01T00:00:00Z";
+    std::fs::write(data.join(".plektaro/backup-made"), old).unwrap();
+    says(503, "no backup for more than 36 hours");
     drop(server);
     let _ = std::fs::remove_dir_all(&root);
 }
