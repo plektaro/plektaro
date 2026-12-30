@@ -240,6 +240,12 @@ impl LocalWork {
         if work.verifier.work().is_none() {
             return Err(AppError::Work("the repository has no work yet – found one first".into()));
         }
+        // What is in the log stays there.
+        if let Payload::KeyAdded { public, .. } = payload
+            && plektaro_core::log::verifying_key(public).is_none()
+        {
+            return Err(AppError::Work("not a device's key: `plk key show` prints one as `public`".into()));
+        }
         work.write(device, payload, "Add an event")
     }
 

@@ -210,6 +210,9 @@ fn a_server_signs_the_moves_it_lets_through() {
         &["init", "--key", key, "--name", "notes", "--handle", "ada", "--rules", rules.to_str().unwrap()],
     ));
     let server_key = format!(r#"{{"kind":"key_added","handle":"work","device":"server","public":"{public}"}}"#);
+    // A key that is none would stay in the log for good.
+    let no_key = server_key.replace(&public, "");
+    assert!(!plektaro(&work, &["sign", "--key", key, &no_key]).status.success());
     ok(plektaro(&work, &["sign", "--key", key, &server_key]));
     let text = |output: &Output| {
         format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
