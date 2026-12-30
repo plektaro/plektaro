@@ -13,12 +13,14 @@ keywords = ["git", "forge", "code-review", "signing", "cli"]
 categories = ["development-tools", "command-line-utilities"]
 
 [dependencies]
+kernoid-http.workspace = true
 kernoid-runner.workspace = true
 kernoid-runtime = { workspace = true, features = ["cli", "error"] }
 tokio-util.workspace = true
 plektaro-api.workspace = true
 plektaro-service.workspace = true
 plektaro-tui.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true

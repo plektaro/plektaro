@@ -32,8 +32,40 @@ run = "./deploy.sh"
 | `env` | variables: `{ NAME = "value" }` |
 | `image`, `memory`, `cpus` | a container image with `sh` and `git`, and its limits |
 | `cache` | the name of a [cache](#caches), kept for the next job |
+| `results` | [files it builds](#results), for the jobs that need it and for people |
 | `requires` | what the runner must offer, such as `["linux-aarch64"]` |
 | `timeout_minutes` | 60 if missing, 1440 at most |
+
+## Results
+
+```toml
+[job.build]
+run = "make dist && tar czf dist.tar.gz dist"
+results = ["dist.tar.gz"]
+
+[job.deploy]
+refs = ["refs/heads/main"]
+needs = ["build"]
+environment = "production"
+run = 'tar xzf "$PLEKTARO_RESULTS/build/dist.tar.gz" && ./deploy.sh dist'
+```
+
+`results` names files of the checkout, by relative path, that the server keeps when the job ended well. If one is missing, is a
+link or larger than 256 MiB, the job fails. Pack folders yourself. A result is called what its path says with `/` as `_`:
+`dist/app.zip` becomes `dist_app.zip`.
+
+A job finds the results of the jobs it names in `needs` in `$PLEKTARO_RESULTS/<job>/<name>`. The runner checks each against the
+SHA-256 the server names before the job starts.
+
+**An approval of a deployment is of these files, not only of the commit.** The signed request names each with its SHA-256;
+the page **Deployments** shows them. If a file is another one or gone when the job starts, nothing is deployed. The
+SHA-256 says *what* was built, not that it was built from the commit: that you trust the runner for.
+
+Everyone who may read the repository may download results from the run's page, so do not write secrets into them: they are
+not looked for there. The server removes results 30 days after the job ended (`serve --keep-results <days>`), but not while the run
+goes on. They are not in the [backup](server.md#backup-and-restore).
+
+Runners of an older plektaro, and `kernoid-runner`, never get a job that is handed results: update the runners first.
 
 ## Pull requests
 
@@ -148,5 +180,7 @@ starts; `git push` prints `NO JOBS for <ref>` and why.
 ## Known limits
 
 - Stopping a job, or its time limit, ends what it started – unless that left the job's process group (`setsid`).
-- Containers are not tested yet. Their caches are always empty.
-- **OPEN:** files as results, caches that machines share, schedules, how long logs are kept, untrusted code.
+- Containers are not tested yet. Their caches are always empty, and they get no `PLEKTARO_RESULTS`; a deployment in one
+  names no files.
+- While a runner sends a result, the server holds the whole file in memory: 256 MiB at most for each job that ends.
+- **OPEN:** caches that machines share, schedules, how long logs are kept, untrusted code.

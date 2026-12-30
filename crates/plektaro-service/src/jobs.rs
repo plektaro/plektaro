@@ -9,6 +9,7 @@
 //! A job that deploys waits: the server signs a `deployment_request` for it into the work's log, and hands it – with
 //! the environment's secrets – to a runner only if the verifier says at that moment that the deployment may go ahead
 //! (RFC 0001, 9). Nothing else decides that, and nothing else gives secrets out. How it ended is signed as `deployed`.
+//! The files other jobs built for it are named in the request, so an approval is of these.
 //!
 //! Who may do what is the caller's to check.
 
@@ -43,6 +44,7 @@ use uuid::Uuid;
 use crate::{
     AppError, Git,
     accounts::now,
+    blobs::BlobError,
     blocking,
     ci::{self, CI_FILE, Event, JobSpec},
     database::{Database, with_pool},
@@ -86,6 +88,9 @@ pub enum JobError {
     /// The queue's tables.
     #[error("the queue: {0}")]
     Queue(QueueError),
+    /// The store of the results.
+    #[error("the store of results: {0}")]
+    Blob(BlobError),
 }
 
 fn failed(error: sqlx::Error) -> AppError {
@@ -168,6 +173,8 @@ pub struct Job {
     /// When a runner took it, and when it ended, in milliseconds since 1970.
     pub started: Option<i64>,
     pub finished: Option<i64>,
+    /// The files it built, if it ended well.
+    pub results: Vec<JobResult>,
 }
 
 /// The pull request a run is of.
@@ -307,7 +314,7 @@ impl JobRow {
         self
     }
 
-    fn job(self) -> Result<Job, AppError> {
+    fn job(self, results: Vec<JobResult>) -> Result<Job, AppError> {
         Ok(Job {
             state: self.state()?,
             id: self.id,
@@ -317,6 +324,7 @@ impl JobRow {
             error: self.error,
             started: self.started,
             finished: self.finished,
+            results,
         })
     }
 }
@@ -352,6 +360,10 @@ macro_rules! change {
             .map(|done| done.rows_affected()).map_err(failed))
     };
 }
+
+mod results;
+pub use results::JobResult;
+use results::Kept;
 
 fn hash(token: &str) -> String {
     secret::lookup_hash(token).iter().map(|byte| format!("{byte:02x}")).collect()
@@ -392,6 +404,8 @@ pub struct Jobs {
     /// Told when there is something to look after.
     news: Arc<tokio::sync::Notify>,
     stopping: CancellationToken,
+    /// Where the results of jobs are; none if this one is not for that, as in a hook.
+    results: Option<Kept>,
 }
 
 impl std::fmt::Debug for Jobs {
@@ -414,6 +428,7 @@ impl Jobs {
             checked: Arc::default(),
             news: Arc::default(),
             stopping: CancellationToken::new(),
+            results: None,
         })
     }
 
@@ -793,6 +808,11 @@ impl Jobs {
         for job in self.jobs_of(repo, row.number).await? {
             jobs.push(self.look(job).await?);
         }
+        let mut results = self.results_of(repo, row.number).await?;
+        let jobs = jobs.into_iter().map(|job| {
+            let built = results.remove(&job.id).unwrap_or_default();
+            job.job(built)
+        });
         Ok(JobRun {
             number: row.number,
             reference: row.reference,
@@ -802,7 +822,7 @@ impl Jobs {
             by: row.by_handle,
             error: row.error,
             created: row.created,
-            jobs: jobs.into_iter().map(JobRow::job).collect::<Result<_, _>>()?,
+            jobs: jobs.collect::<Result<_, _>>()?,
         })
     }
 
@@ -1116,10 +1136,7 @@ impl Jobs {
 
     async fn complete(&self, claimed: &Claimed) -> Result<Handed, AppError> {
         let queue_job = claimed.id.to_string();
-        let job: Option<JobRow> = with_pool!(&self.database, pool => {
-            sqlx::query_as(select_jobs!("WHERE queue_job = $1 AND state = 'ready'"))
-                .bind(&queue_job).fetch_optional(pool).await.map_err(failed)?
-        });
+        let job = self.of_queue(claimed.id).await?;
         let refuse = |reason: &str| Ok(Handed::Refuse { reason: reason.into() });
         let Some(job) = job else { return refuse("no job of a run has it") };
         let token = new_token(JOB_TOKEN)?;
@@ -1151,13 +1168,17 @@ impl Jobs {
     ) -> Result<Option<(serde_json::Value, Option<Vec<u8>>)>, AppError> {
         let repo = job.repo()?;
         let run = self.run(&repo, job.run).await?;
+        let inputs = self.inputs(job, spec).await?;
         if let Some(environment) = &job.environment {
             let Some(request) = job.request.clone() else { return Ok(None) };
             let work = self.git.work(&repo).await?;
-            // The request in the log is this environment's and this commit's: the approval is of nothing else.
+            // The request in the log is of this environment, commit and files: the approval is of nothing else.
             let asked = request.parse().ok().and_then(|id| work.verifier().deployment(&id));
             let same = asked.is_some_and(|d| {
-                d.environment == *environment && d.commit == format!("git:{}", run.commit) && d.result.is_none()
+                d.environment == *environment
+                    && d.commit == format!("git:{}", run.commit)
+                    && d.results.iter().eq(inputs.iter().map(|input| &input.built))
+                    && d.result.is_none()
             });
             if !same {
                 return Err(JobError::Invalid("the request in the log is not this job's".into()).into());
@@ -1166,6 +1187,7 @@ impl Jobs {
                 return Ok(None);
             }
         }
+        self.still_there(&inputs).await?;
         let mut env = spec.env.clone();
         let secrets = self.open_secrets(job, spec).await?;
         let mut masks = None;
@@ -1216,7 +1238,12 @@ impl Jobs {
             "command": ["sh", "-ec", format!("{checkout}\n{cache}{}", spec.run)],
             "env": env,
             "timeout_seconds": spec.timeout_seconds(),
+            "results": spec.results,
         });
+        if !inputs.is_empty() {
+            // For `plektaro runner`, which takes it out; any other runner refuses a job with a member it does not know.
+            payload["inputs"] = results::told(&inputs, token);
+        }
         if let Some(image) = &spec.image {
             payload["image"] = json!(image);
             // The checkout comes over the network.
@@ -1246,14 +1273,18 @@ impl Jobs {
 
     /// Looks how a job of the queue ended, once a runner said it did.
     pub async fn ended(&self, job: Uuid) -> Result<(), AppError> {
-        let row: Option<JobRow> = with_pool!(&self.database, pool => {
-            sqlx::query_as(select_jobs!("WHERE queue_job = $1 AND state = 'ready'"))
-                .bind(job.to_string()).fetch_optional(pool).await.map_err(failed)?
-        });
-        match row {
+        match self.of_queue(job).await? {
             Some(row) => self.settle(row).await,
             None => Ok(()),
         }
+    }
+
+    /// The job that has a job of the queue, unless it is over.
+    async fn of_queue(&self, job: Uuid) -> Result<Option<JobRow>, AppError> {
+        with_pool!(&self.database, pool => {
+            sqlx::query_as(select_jobs!("WHERE queue_job = $1 AND state = 'ready'"))
+                .bind(job.to_string()).fetch_optional(pool).await.map_err(failed)
+        })
     }
 
     /// Ends a job that is over in the queue, and moves on those that need it.
@@ -1331,6 +1362,10 @@ impl Jobs {
 
     /// The running job a token is of: the repository it may read.
     pub async fn job_token(&self, token: &str) -> Result<Option<Repo>, AppError> {
+        self.running(token).await?.map(|job| job.repo()).transpose()
+    }
+
+    async fn running(&self, token: &str) -> Result<Option<JobRow>, AppError> {
         if !token.starts_with(JOB_TOKEN) {
             return Ok(None);
         }
@@ -1340,7 +1375,7 @@ impl Jobs {
         });
         let Some(job) = job else { return Ok(None) };
         let job = self.look(job).await?;
-        Ok(if job.state()? == JobState::Running { Some(job.repo()?) } else { None })
+        Ok(if job.state()? == JobState::Running { Some(job) } else { None })
     }
 
     // What the server does by itself.
@@ -1352,6 +1387,9 @@ impl Jobs {
             if caught_up.is_none_or(|at| at.elapsed() >= CATCH_UP_EVERY) {
                 if let Err(error) = self.catch_up(LEFT_UNDONE).await {
                     eprintln!("plektaro: pushes: {error}");
+                }
+                if let Err(error) = self.tidy_results().await {
+                    eprintln!("plektaro: results: {error}");
                 }
                 caught_up = Some(std::time::Instant::now());
             }
@@ -1479,6 +1517,7 @@ impl Jobs {
             commit: commit.clone(),
             run: Some(CiRun { id: format!("{} {}", run.number, job.title), url }),
             by: run.by,
+            results: self.inputs(job, &job.spec()?).await?.into_iter().map(|input| input.built).collect(),
         };
         match self.sign(&repo, payload, move |verifier| verifier.deployable(&environment, &commit)).await {
             Ok(id) => {
@@ -1607,6 +1646,10 @@ fn public(error: &AppError) -> String {
             eprintln!("plektaro: {error}");
             "the server's database failed".into()
         }
+        AppError::Jobs(JobError::Blob(_)) => {
+            eprintln!("plektaro: {error}");
+            "the server's store of results failed".into()
+        }
         other => other.to_string(),
     }
 }
@@ -1638,6 +1681,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::Blobs;
 
     #[test]
     fn a_log_hides_secrets() {
@@ -1810,6 +1854,61 @@ mod tests {
             assert_eq!(before.jobs[0].state == JobState::Cancelled, stopped, "{branch}");
             assert_eq!(last.jobs[0].state, JobState::Ready, "{branch}");
         }
+
+        // Results: only what the file names is kept, only a runner that hands them over gets the job that needs them, and
+        // they go when their time is over, but not before the run is.
+        let jobs = jobs.clone().keep_results(Blobs::open_results(root, None).unwrap(), Duration::from_secs(3600));
+        let file = "[job.g]\nrun = 'true'\nresults = ['out/g']\n[job.h]\nrun = 'true'\nneeds = ['g']";
+        std::fs::write(work.join(CI_FILE), file).unwrap();
+        run_git(&["commit", "-q", "-a", "-m", "Results"]);
+        run_git(&["push", "-q", &served, "HEAD:refs/heads/results"]);
+        let commit = run_git(&["rev-parse", "HEAD"]);
+        let (made, _) = jobs.add_runner_token(&owner, "results", false).await.unwrap();
+        let register = async |capabilities: Vec<String>| {
+            let new =
+                Registration { name: "r".into(), capabilities, kinds: vec!["process".into()], version: "".into() };
+            jobs.register(&made.id, &owner, &new).await.unwrap()
+        };
+        let (plain, able) = (register(vec![]).await, register(vec![ci::RESULTS.into()]).await);
+        let run = jobs.start(&repo, "refs/heads/results", &commit, None).await.unwrap().unwrap();
+        // What waits from before is not of interest here.
+        let of_run = async |runner: Uuid| loop {
+            let claimed = queue.claim_for_runner(runner, &owner, LEASE).await.unwrap()?;
+            let row = jobs.of_queue(claimed.id).await.unwrap().unwrap();
+            let Handed::With(payload) = jobs.hand_over(&claimed).await else { panic!("not handed over") };
+            if row.run == run {
+                return Some((claimed.id, payload));
+            }
+        };
+        let (job, payload) = of_run(plain).await.unwrap();
+        assert_eq!((&payload["results"], &payload["inputs"]), (&json!(["out/g"]), &json!(null)));
+        assert!(jobs.put_result(job, "other", "x".into()).await.is_err());
+        // Sent twice, the later one counts – once the job ended well.
+        for content in ["first", "later"] {
+            jobs.put_result(job, "out_g", content.into()).await.unwrap();
+        }
+        assert!(jobs.result(&repo, run, "g", "out_g").await.is_err());
+        finish(plain, job, End::Done).await;
+        assert!(of_run(plain).await.is_none());
+        let (job, payload) = of_run(able).await.unwrap();
+        let handed = &payload["inputs"]["files"][0];
+        assert_eq!((&handed["job"], &handed["name"], &handed["size"]), (&json!("g"), &json!("out_g"), &json!(5)));
+        let token = payload["inputs"]["token"].as_str().unwrap();
+        assert_eq!(jobs.input(token, "g", "out_g").await.unwrap().unwrap().0, 5);
+        assert!(jobs.input(token, "h", "out_g").await.is_err());
+        let late = now() + 1000;
+        jobs.remove_results(late).await.unwrap();
+        assert_eq!(jobs.result(&repo, run, "g", "out_g").await.unwrap().0, 5);
+        finish(able, job, End::Done).await;
+        assert!(jobs.input(token, "g", "out_g").await.unwrap().is_none());
+        jobs.tidy_results().await.unwrap();
+        assert_eq!(jobs.result(&repo, run, "g", "out_g").await.unwrap().0, 5);
+        jobs.remove_results(late).await.unwrap();
+        let gone = jobs.result(&repo, run, "g", "out_g").await.err().unwrap().to_string();
+        assert!(gone.contains("its time was over"), "{gone}");
+        assert!(jobs.run(&repo, run).await.unwrap().jobs[0].results[0].removed);
+        let left = std::fs::read_dir(root.join(".plektaro/blobs/results")).unwrap().map(|e| e.unwrap().file_name());
+        assert_eq!(left.collect::<Vec<_>>(), ["sha256"], "more than the empty store itself");
 
         // A server on the same database that lacks the repository does not hold up the one that has it.
         std::fs::write(work.join(CI_FILE), "[job.d]\nrun = 'true'\nenvironment = 'production'").unwrap();

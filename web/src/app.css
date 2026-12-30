@@ -179,6 +179,13 @@ pre {
   justify-content: space-between;
 }
 
+/* A SHA-256 beside a file: whole, to compare. */
+.digest {
+  flex: 1;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
 /* A repository's head. */
 .title {
   display: flex;

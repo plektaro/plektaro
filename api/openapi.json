@@ -3918,6 +3918,83 @@
         }
       }
     },
+    "/api/v1/repos/{owner}/{name}/runs/{number}/jobs/{job}/results/{result}": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "A file a job built, for those who may read the repository.",
+        "operationId": "result",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "job",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "result",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/repos/{owner}/{name}/secrets": {
       "get": {
         "tags": [
@@ -4668,6 +4745,29 @@
           }
         }
       },
+      "BuiltView": {
+        "type": "object",
+        "description": "A file an earlier job of the run built.",
+        "required": [
+          "job",
+          "name",
+          "sha256"
+        ],
+        "properties": {
+          "job": {
+            "type": "string",
+            "description": "The job that built it."
+          },
+          "name": {
+            "type": "string",
+            "description": "The file's name."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "The SHA-256 of its bytes, in lower-case hexadecimal."
+          }
+        }
+      },
       "ChangeView": {
         "type": "string",
         "description": "How a file changed.",
@@ -5026,6 +5126,7 @@
           "commit",
           "requester",
           "created",
+          "results",
           "state",
           "reasons",
           "approvals"
@@ -5065,6 +5166,13 @@
           "requester": {
             "type": "string",
             "description": "Who asked: a person's handle, or `work` for a run that names no one."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuiltView"
+            },
+            "description": "The files it is handed: an approval is of these, too."
           },
           "run": {
             "oneOf": [
@@ -5568,7 +5676,8 @@
         "description": "A job of a run.",
         "required": [
           "title",
-          "state"
+          "state",
+          "results"
         ],
         "properties": {
           "environment": {
@@ -5599,6 +5708,13 @@
               "null"
             ],
             "description": "Its deployment, `sha256:…`: the request in the work's log that approvals name."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResultView"
+            },
+            "description": "The files it built, if it ended well."
           },
           "started": {
             "type": [
@@ -6489,6 +6605,35 @@
           "private": {
             "type": "boolean",
             "description": "Whether only those with a permission on it see it."
+          }
+        }
+      },
+      "ResultView": {
+        "type": "object",
+        "description": "A file a job built.",
+        "required": [
+          "name",
+          "sha256",
+          "size",
+          "removed"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Its name: its path in `.plektaro/ci.toml` with `/` as `_`."
+          },
+          "removed": {
+            "type": "boolean",
+            "description": "Whether its time was over, and it is gone."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "The SHA-256 of its bytes, in lower-case hexadecimal."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its size in bytes."
           }
         }
       },

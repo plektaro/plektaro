@@ -13,7 +13,7 @@ use kernoid_core::log::{ChainProblem, DeviceId, EventHash, checkpoint::Checkpoin
 use kernoid_crypt::pq::HybridVerifyingKey;
 
 use crate::{
-    events::{self, Payload, Revocation, Run, Stand, Verdict, valid_baseline_ref, valid_git_id, valid_handle},
+    events::{self, Built, Payload, Revocation, Run, Stand, Verdict, valid_baseline_ref, valid_git_id, valid_handle},
     log::{WorkLog, verifying_key},
     rules::{Approvals, Environment, RuleSet, glob},
     time::{day, duration_ms, rfc3339_ms},
@@ -215,6 +215,8 @@ pub struct Deployment {
     pub commit: String,
     /// The CI run that asked, if one did.
     pub run: Option<Run>,
+    /// The files it is handed.
+    pub results: Vec<Built>,
     /// Who asked: a person's handle, or `work` for a run that names no one.
     pub requester: String,
     /// When, by the signer's clock.
@@ -246,6 +248,7 @@ struct Request {
     commit: String,
     requester: String,
     run: Option<Run>,
+    results: Vec<Built>,
     wall_ms: u64,
     order: usize,
     result: Option<events::Outcome>,
@@ -684,7 +687,7 @@ impl Verifier {
                     return self.problem(Some(id), "closes no proposal the log knows");
                 }
             }
-            Payload::DeploymentRequest { environment, commit, by, run } => {
+            Payload::DeploymentRequest { environment, commit, by, run, results } => {
                 if !valid_git_id(&commit) {
                     return self.problem(Some(id), "commit is not a Git object id in SHA-256");
                 }
@@ -693,7 +696,7 @@ impl Verifier {
                     _ => signer,
                 };
                 let order = self.counted.len();
-                let request = Request { environment, commit, requester, run, wall_ms, order, result: None };
+                let request = Request { environment, commit, requester, run, results, wall_ms, order, result: None };
                 self.requests.insert(id, request);
             }
             Payload::Approval { request, expires } => {
@@ -1225,6 +1228,7 @@ impl Verifier {
             environment: request.environment.clone(),
             commit: request.commit.clone(),
             run: request.run.clone(),
+            results: request.results.clone(),
             requester: request.requester.clone(),
             wall_ms: request.wall_ms,
             approvals: approvals.into_iter().map(given).collect(),

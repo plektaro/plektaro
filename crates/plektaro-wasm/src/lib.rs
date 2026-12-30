@@ -8,7 +8,7 @@
 //! back with `plk_free`. Randomness comes from the page: the module imports `env.random_fill(ptr, len)`, which fills
 //! memory from `crypto.getRandomValues` (getrandom's custom backend). `web/src/lib/sdk.ts` is that page side.
 
-use plektaro_core::events::Payload;
+use plektaro_core::events::{Built, Payload};
 use plektaro_core::log::{Device, WorkLog};
 use plektaro_core::verify::Verifier;
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,8 @@ pub struct DeploymentView {
     pub commit: String,
     /// Who asked.
     pub requester: String,
+    /// The files it is handed: `job`, `name`, `sha256`.
+    pub results: Vec<Built>,
 }
 
 #[derive(Deserialize)]
@@ -93,7 +95,12 @@ pub fn deployment(request: &[u8]) -> Result<String, String> {
     let request: DeploymentRequest = serde_json::from_slice(request).map_err(|e| e.to_string())?;
     let id = request.request.parse().map_err(|_| "not an event's id".to_owned())?;
     let found = Verifier::new(&log_of(&request.records)?).deployment(&id).ok_or("the log has no such deployment")?;
-    let view = DeploymentView { environment: found.environment, commit: found.commit, requester: found.requester };
+    let view = DeploymentView {
+        environment: found.environment,
+        commit: found.commit,
+        requester: found.requester,
+        results: found.results,
+    };
     serde_json::to_string(&view).map_err(|e| e.to_string())
 }
 

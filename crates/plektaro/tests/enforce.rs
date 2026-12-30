@@ -662,7 +662,7 @@ fn a_deployment_waits_for_an_approval_signed_in_the_browser() {
     };
     let signed: serde_json::Value = serde_json::from_str(&read(&id).unwrap()).unwrap();
     let wanted = serde_json::json!({"environment": "production", "commit": format!("git:{}", main.trim()),
-        "requester": "ada"});
+        "requester": "ada", "results": []});
     assert_eq!(signed, wanted);
     assert!(read(&format!("sha256:{}", "0".repeat(64))).is_err());
 

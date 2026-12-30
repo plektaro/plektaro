@@ -67,6 +67,17 @@ pub struct RunView {
     pub url: String,
 }
 
+/// A file an earlier job of the run built.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BuiltView {
+    /// The job that built it.
+    pub job: String,
+    /// The file's name.
+    pub name: String,
+    /// The SHA-256 of its bytes, in lower-case hexadecimal.
+    pub sha256: String,
+}
+
 /// An approval of a deployment.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ApprovalView {
@@ -97,6 +108,8 @@ pub struct DeploymentView {
     pub created: i64,
     /// The CI run that asked, if one did.
     pub run: Option<RunView>,
+    /// The files it is handed: an approval is of these, too.
+    pub results: Vec<BuiltView>,
     /// Where it stands.
     pub state: DeploymentState,
     /// Why, in English.
@@ -141,6 +154,11 @@ fn view(verifier: &Verifier, found: Deployment, now: u64) -> DeploymentView {
         requester: found.requester,
         created: (found.wall_ms / 1000) as i64,
         run: found.run.map(|run| RunView { id: run.id, url: run.url }),
+        results: found
+            .results
+            .into_iter()
+            .map(|built| BuiltView { job: built.job, name: built.name, sha256: built.sha256 })
+            .collect(),
         state,
         reasons: answer.reasons,
         approvals: approvals.collect(),

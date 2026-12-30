@@ -10,7 +10,7 @@ use axum::{
     body::{Body, Bytes},
     extract::{Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode, header, request::Parts},
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use kernoid_platform::jobs::{
     Claimed,
@@ -26,7 +26,9 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use plektaro_core::Repo;
-use plektaro_service::{AppError, JobLine, JobRun, JobState, Jobs, LEASE, Permission, Role, RunnerToken};
+use plektaro_service::{
+    AppError, JobLine, JobResult, JobRun, JobState, Jobs, LEASE, ObjectStream, Permission, Role, RunnerToken,
+};
 
 use crate::{ApiError, Caller, Problem, Shared, browse::readable};
 
@@ -88,6 +90,27 @@ pub struct JobView {
     pub started: Option<i64>,
     /// When it ended, in seconds since 1970.
     pub finished: Option<i64>,
+    /// The files it built, if it ended well.
+    pub results: Vec<ResultView>,
+}
+
+/// A file a job built.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ResultView {
+    /// Its name: its path in `.plektaro/ci.toml` with `/` as `_`.
+    pub name: String,
+    /// The SHA-256 of its bytes, in lower-case hexadecimal.
+    pub sha256: String,
+    /// Its size in bytes.
+    pub size: i64,
+    /// Whether its time was over, and it is gone.
+    pub removed: bool,
+}
+
+impl From<JobResult> for ResultView {
+    fn from(JobResult { name, sha256, size, removed }: JobResult) -> Self {
+        ResultView { name, sha256, size, removed }
+    }
 }
 
 /// What a push or a pull request started.
@@ -125,6 +148,7 @@ impl From<JobRun> for JobRunView {
             error: job.error,
             started: job.started.map(|at| at / 1000),
             finished: job.finished.map(|at| at / 1000),
+            results: job.results.into_iter().map(ResultView::from).collect(),
         });
         let (pull, base) = run.pull.map(|pull| (pull.number, pull.base)).unzip();
         JobRunView {
@@ -327,6 +351,36 @@ pub(crate) async fn log(
     Ok(Json(lines.into_iter().map(LogLineView::from).collect()))
 }
 
+/// A file as it comes from the store.
+fn sent(name: &str, size: u64, content: ObjectStream) -> Response {
+    // A result's name has no character that means something here.
+    let headers = [
+        (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+        (header::CONTENT_LENGTH, size.to_string()),
+        (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        (header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'".to_owned()),
+    ];
+    (headers, Body::from_stream(content)).into_response()
+}
+
+/// A file a job built, for those who may read the repository.
+#[utoipa::path(get, path = "/api/v1/repos/{owner}/{name}/runs/{number}/jobs/{job}/results/{result}",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path), ("job" = String, Path),
+        ("result" = String, Path)),
+    responses((status = 200, body = Vec<u8>, content_type = "application/octet-stream"),
+        (status = 404, body = Problem)))]
+pub(crate) async fn result(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name, number, job, result)): Path<(String, String, i64, String, String)>,
+) -> Result<Response, ApiError> {
+    let (_, repo) = readable(&shared, &method, &headers, &owner, &name).await?;
+    let (size, content) = jobs_of(&shared)?.result(&repo, number, &job, &result).await?;
+    Ok(sent(&result, size, content))
+}
+
 /// Starts the jobs of a run that is over again, as a new run – for those who may write. A deployment needs its approval
 /// anew.
 #[utoipa::path(post, path = "/api/v1/repos/{owner}/{name}/runs/{number}/again",
@@ -511,10 +565,15 @@ impl Handover for Door {
     }
 }
 
-/// OPEN: results of jobs. No route leads here.
 impl Results for Door {
-    fn put<'a>(&'a self, _: Uuid, _: &'a str, _: Bytes) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async { Err("this server keeps no results".into()) })
+    fn put<'a>(&'a self, job: Uuid, name: &'a str, bytes: Bytes) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            // The runner is told only that it failed.
+            self.0.put_result(job, name, bytes).await.map_err(|error| {
+                eprintln!("plektaro: the result {name}: {error}");
+                error.to_string()
+            })
+        })
     }
 }
 
@@ -562,6 +621,26 @@ pub(crate) async fn register(
 pub(crate) async fn ask(State(shared): State<Shared>, request: Request) -> Result<Response, ApiError> {
     let (from, body) = request.into_parts();
     pass_on(&shared, from, body).await
+}
+
+/// A file a job built. Kernoid's route holds it in memory, so only a runner gets that far.
+pub(crate) async fn put_result(State(shared): State<Shared>, request: Request) -> Result<Response, ApiError> {
+    let (from, body) = request.into_parts();
+    runner(jobs_of(&shared)?, &from.headers).await?;
+    pass_on(&shared, from, body).await
+}
+
+/// A file another job built, for the running job whose token asks: one it is handed.
+pub(crate) async fn input(
+    State(shared): State<Shared>,
+    headers: HeaderMap,
+    Path((job, name)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let token = crate::token(&headers).unwrap_or_default();
+    let found = jobs_of(&shared)?.input(&token, &job, &name).await?;
+    let (size, content) =
+        found.ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "no token of a running job".into()))?;
+    Ok(sent(&name, size, content))
 }
 
 /// Lines of a job's output, kept without its secrets.

@@ -82,6 +82,11 @@
     );
   }
 
+  /** The files a deployment is handed, as one text to compare. */
+  function files(results: Deployment["results"]) {
+    return JSON.stringify(results.map(({ job, name, sha256 }) => [job, name, sha256]));
+  }
+
   /** Approves what is shown here: the signed request must say the same, or nothing is signed. */
   function approve(shown: Deployment) {
     const request = shown.id;
@@ -97,7 +102,8 @@
         if (
           signed.environment !== shown.environment ||
           signed.commit !== `git:${shown.commit}` ||
-          signed.requester !== shown.requester
+          signed.requester !== shown.requester ||
+          files(signed.results) !== files(shown.results)
         )
           throw new Error("The server shows something else than the signed request says: nothing was approved.");
       },
@@ -169,6 +175,16 @@
           {/if}
         {/if}
       </p>
+      {#if deployment.results.length > 0}
+        <ul class="list" aria-label="The files it is handed">
+          {#each deployment.results as built (`${built.job}/${built.name}`)}
+            <li>
+              <span class="mono">{built.job}/{built.name}</span>
+              <span class="muted mono digest" title="SHA-256">{built.sha256}</span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
       {#each deployment.approvals as approval (approval.id)}
         <p class:outdated={approval.withdrawn}>
           {approval.signer} approved <span class="muted" title={when(approval.created)}>{ago(approval.created)}</span>

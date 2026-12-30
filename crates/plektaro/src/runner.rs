@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The runner (RFC 0002, 5 and 6): claims jobs and runs them through `kernoid-runner`, and gives those that run on the
-//! machine itself what is this machine's: its variables, and a folder that outlives the job – its cache.
+//! machine itself what is this machine's: its variables, and a folder that outlives the job – its cache. It also fetches the
+//! results of other jobs a job is handed (section 7), and checks them, before the job starts.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -11,17 +12,23 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use kernoid_runner::{Client, Config, RunnerJob, exec};
+use kernoid_runner::{
+    Client, Config, RunnerJob,
+    client::{Beat, Finish},
+    exec,
+};
 use kernoid_runtime::{
     ensure,
     error::{Context, Result},
     format_err,
 };
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 /// What only the server or the runner says, and what no job may have.
-const TAKEN: [&str; 3] = ["PLEKTARO_CACHE", "PLEKTARO_CACHE_NAME", "PLEKTARO_RUNNER_TOKEN"];
+const TAKEN: [&str; 4] = ["PLEKTARO_CACHE", "PLEKTARO_CACHE_NAME", "PLEKTARO_RESULTS", "PLEKTARO_RUNNER_TOKEN"];
 /// More caches of one name than jobs run at the same time.
 const SLOTS: usize = 256;
 
@@ -47,6 +54,7 @@ pub struct Machine {
     pub variables: BTreeMap<String, String>,
     /// None if this runner keeps none.
     pub caches: Option<Caches>,
+    pub fetcher: Fetcher,
 }
 
 impl Machine {
@@ -74,6 +82,157 @@ impl Machine {
         let path = cache.path.to_str()?.to_owned();
         env.insert("PLEKTARO_CACHE".into(), path.into());
         Some(cache)
+    }
+}
+
+/// What the server hands a job of other jobs' results, beside what kernoid's protocol has.
+#[derive(Deserialize)]
+struct Inputs {
+    /// Opens these files, while the job runs.
+    token: String,
+    files: Vec<InputFile>,
+}
+
+#[derive(Debug, Deserialize)]
+struct InputFile {
+    job: String,
+    name: String,
+    sha256: String,
+    size: u64,
+}
+
+/// Why a job did not get its files.
+#[derive(Debug)]
+enum NoInputs {
+    /// Another attempt may.
+    Again(String),
+    /// They are not what the server says.
+    Wrong(String),
+}
+
+/// A folder that goes with the value.
+#[derive(Debug)]
+struct Folder(PathBuf);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        if let Err(error) = remove(&self.0)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("removing {}: {error}", self.0.display());
+        }
+    }
+}
+
+/// Fetches results from the server.
+#[derive(Debug)]
+pub struct Fetcher {
+    client: kernoid_http::Client,
+    /// Where the server's routes for runners are.
+    base: String,
+}
+
+impl Fetcher {
+    pub fn new(base: &str) -> Result<Self> {
+        let client = kernoid_http::Client::builder()
+            .user_agent("plektaro")
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(90))
+            .build()
+            .map_err(|error| format_err!("{error}"))?;
+        Ok(Fetcher { client, base: base.to_owned() })
+    }
+
+    /// Fetches the files into `folder`, each as `<job>/<name>`.
+    async fn fetch(&self, inputs: &Inputs, folder: &Path) -> std::result::Result<(), NoInputs> {
+        // Names of the server's, but a path is made of them.
+        let plain = |name: &str| {
+            !name.is_empty()
+                && !name.starts_with('.')
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        };
+        let here = |error: io::Error| NoInputs::Again(format!("{}: {error}", folder.display()));
+        let _ = remove(folder);
+        let mut private = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+        private.create(folder).map_err(here)?;
+        for file in &inputs.files {
+            let InputFile { job, name, sha256, size } = file;
+            if !plain(job) || !plain(name) {
+                return Err(NoInputs::Wrong(format!("no name of a result: {job:?}, {name:?}")));
+            }
+            let lost = |error: kernoid_http::Error| NoInputs::Again(format!("fetching {name} of {job}: {error}"));
+            let url = format!("{}/inputs/{job}/{name}", self.base);
+            let answer = self.client.get(url).bearer_auth(&inputs.token).send().await.map_err(lost)?;
+            let mut answer = answer.error_for_status().map_err(lost)?;
+            std::fs::create_dir_all(folder.join(job)).map_err(here)?;
+            let mut to = tokio::fs::File::create_new(folder.join(job).join(name)).await.map_err(here)?;
+            let (mut hash, mut got) = (Sha256::new(), 0);
+            while let Some(part) = answer.chunk().await.map_err(lost)? {
+                got += part.len() as u64;
+                if got > *size {
+                    break;
+                }
+                hash.update(&part);
+                to.write_all(&part).await.map_err(here)?;
+            }
+            to.flush().await.map_err(here)?;
+            let hash: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+            if got != *size || hash != *sha256 {
+                return Err(NoInputs::Wrong(format!("{name} of {job} is not the file the server names")));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Machine {
+    /// Fetches what a job is handed into a folder of its own, which goes with the value, and tells the job where it is –
+    /// saying meanwhile that the job is still being looked after. An error is how the job ends instead; none if it is
+    /// not this runner's to end any more.
+    async fn hand(
+        &self,
+        client: &Client,
+        work_dir: &Path,
+        job: &mut RunnerJob,
+        stop: &CancellationToken,
+    ) -> std::result::Result<Option<Folder>, Option<Finish>> {
+        let Some(inputs) = job.payload.as_object_mut().and_then(|payload| payload.remove("inputs")) else {
+            return Ok(None);
+        };
+        let wrong = |why: &str| Some(Finish::Failed(why.to_owned()));
+        let inputs: Inputs =
+            serde_json::from_value(inputs).map_err(|_| wrong("the results it is handed: unreadable"))?;
+        // Named as a job's own folder, so that one a killed runner left is removed with those; no job has that many
+        // attempts.
+        let folder = Folder(work_dir.join(format!("{}-{}", job.id, job.attempt.saturating_add(1_000_000))));
+        let every = (Duration::from_secs(job.lease_seconds) / 3).max(Duration::from_secs(1));
+        let kept = async {
+            loop {
+                tokio::time::sleep(every).await;
+                match tokio::time::timeout(every, client.heartbeat(job)).await {
+                    Ok(Ok(Beat::Cancel)) => return wrong("cancelled"),
+                    Ok(Ok(Beat::Lost)) => return None,
+                    _ => {}
+                }
+            }
+        };
+        tokio::select! {
+            fetched = self.fetcher.fetch(&inputs, &folder.0) => fetched.map_err(|why| Some(match why {
+                NoInputs::Again(why) => Finish::Retry(why),
+                NoInputs::Wrong(why) => Finish::Failed(why),
+            }))?,
+            end = kept => return Err(end),
+            _ = stop.cancelled() => return Err(Some(Finish::Retry("the runner stopped".into()))),
+        }
+        let path = folder.0.to_str().ok_or_else(|| wrong("the runner's folder has no name for a variable"))?;
+        let path = serde_json::Value::from(path);
+        match job.payload.get_mut("env").and_then(|env| env.as_object_mut()) {
+            Some(env) => _ = env.insert("PLEKTARO_RESULTS".into(), path),
+            None => return Err(wrong("the job has no variables")),
+        }
+        Ok(Some(folder))
     }
 }
 
@@ -258,6 +417,18 @@ pub async fn run(client: Client, config: Config, machine: Machine, stop: Cancell
                 match claimed {
                     Ok(Some(mut job)) => {
                         pause = Duration::from_secs(1);
+                        // Until the job is over.
+                        let _handed = match machine.hand(client, &config.work_dir, &mut job, &stop).await {
+                            Ok(folder) => folder,
+                            Err(end) => {
+                                if let Some(end) = end
+                                    && let Err(error) = client.finish(&job, &end).await
+                                {
+                                    eprintln!("ending a job that did not get its files: {error}");
+                                }
+                                continue;
+                            }
+                        };
                         let cache = machine.equip(&mut job);
                         exec::run_job(client, config, job, &stop).await;
                         if cache.is_some() {
@@ -320,7 +491,8 @@ mod tests {
         let dir = folder("equip");
         let caches = Some(Caches::open(dir.clone(), "https://code.example.org/", u64::MAX).unwrap());
         let variables = [("A", "machine"), ("B", "machine")].map(|(name, value)| (name.into(), value.into()));
-        let machine = Machine { variables: variables.into(), caches };
+        let fetcher = Fetcher::new("http://localhost").unwrap();
+        let machine = Machine { variables: variables.into(), caches, fetcher };
         let env = |environment: &str| {
             serde_json::json!({"A": "job", "PLEKTARO_REPOSITORY": "ada/notes",
                 "PLEKTARO_ENVIRONMENT": environment, "PLEKTARO_CACHE_NAME": "cargo"})

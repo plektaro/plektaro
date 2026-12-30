@@ -37,8 +37,8 @@ use tokio_util::io::ReaderStream;
 use utoipa::{OpenApi, ToSchema};
 
 use plektaro_service::{
-    Account, AccountError, Accounts, AppError, Git, IssueError, JOB_TOKEN, JobError, Jobs, Permission, PullError,
-    Pulls, RepoInfo, Service, Workspace,
+    Account, AccountError, Accounts, AppError, BlobError, Git, IssueError, JOB_TOKEN, JobError, Jobs, Permission,
+    PullError, Pulls, RepoInfo, Service, Workspace,
 };
 
 use access::PermissionView;
@@ -109,6 +109,7 @@ pub use pulls::{CheckStateView, CompareView, PullDetailView, PullView, StateView
         jobs::runs,
         jobs::run,
         jobs::log,
+        jobs::result,
         jobs::again,
         jobs::cancel,
         jobs::secrets,
@@ -208,6 +209,13 @@ impl From<AppError> for ApiError {
             AppError::Jobs(JobError::NotFound(_)) => StatusCode::NOT_FOUND,
             AppError::Jobs(JobError::Invalid(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             AppError::Jobs(JobError::Key(_)) => StatusCode::INTERNAL_SERVER_ERROR,
+            AppError::Jobs(JobError::Blob(BlobError::NotFound)) => {
+                return ApiError(StatusCode::NOT_FOUND, "the file is missing from the store".into());
+            }
+            AppError::Jobs(JobError::Blob(_)) => {
+                eprintln!("plektaro: {error}");
+                return ApiError(StatusCode::INTERNAL_SERVER_ERROR, "the server's store of results failed".into());
+            }
             AppError::NoRepositories => StatusCode::SERVICE_UNAVAILABLE,
             AppError::Account(
                 AccountError::Handle(_)
@@ -954,6 +962,7 @@ pub fn router_full(
         .route("/repos/{owner}/{name}/runs/{number}/again", post(jobs::again))
         .route("/repos/{owner}/{name}/runs/{number}/cancel", post(jobs::cancel))
         .route("/repos/{owner}/{name}/runs/{number}/jobs/{job}/log", get(jobs::log))
+        .route("/repos/{owner}/{name}/runs/{number}/jobs/{job}/results/{result}", get(jobs::result))
         .route("/repos/{owner}/{name}/secrets", get(jobs::secrets))
         .route(
             "/repos/{owner}/{name}/secrets/{environment}/{secret}",
@@ -961,12 +970,15 @@ pub fn router_full(
         )
         .route("/owners/{owner}/runners", get(jobs::runners).post(jobs::add_runner_token))
         .route("/owners/{owner}/runners/{id}", delete(jobs::remove_runner_token))
-        // The routes of runners (KPR 0018, 4.2). OPEN: results of jobs.
+        // The routes of runners (KPR 0018, 4.2).
         .route("/queue/runners/register", post(jobs::register))
         .route("/queue/runners/{id}/claim", post(jobs::ask))
         .route("/queue/jobs/{id}/heartbeat", post(jobs::ask))
         .route("/queue/jobs/{id}/logs", post(jobs::append))
         .route("/queue/jobs/{id}/finish", post(jobs::finish))
+        .route("/queue/jobs/{id}/results/{name}", put(jobs::put_result))
+        // Not of the protocol: what a job is handed of others' results.
+        .route("/queue/inputs/{job}/{name}", get(jobs::input))
         .route("/user/orgs", get(access::user_orgs))
         .route("/orgs", post(access::create_org))
         .route("/orgs/{org}", get(access::org))

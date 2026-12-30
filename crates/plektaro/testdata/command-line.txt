@@ -17,6 +17,7 @@ serve
   --blobs env=PLEKTARO_BLOBS
   --max-blob-size
   --no-blob-links switch
+  --keep-results env=PLEKTARO_KEEP_RESULTS default=30
 account
   --data default=plektaro-data
   --database env=PLEKTARO_DATABASE_URL

@@ -745,6 +745,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repos/{owner}/{name}/runs/{number}/jobs/{job}/results/{result}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A file a job built, for those who may read the repository. */
+        get: operations["result"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repos/{owner}/{name}/secrets": {
         parameters: {
             query?: never;
@@ -962,6 +979,15 @@ export interface components {
             /** @description Whether it was withdrawn. */
             withdrawn: boolean;
         };
+        /** @description A file an earlier job of the run built. */
+        BuiltView: {
+            /** @description The job that built it. */
+            job: string;
+            /** @description The file's name. */
+            name: string;
+            /** @description The SHA-256 of its bytes, in lower-case hexadecimal. */
+            sha256: string;
+        };
         /**
          * @description How a file changed.
          * @enum {string}
@@ -1102,6 +1128,8 @@ export interface components {
             reasons: string[];
             /** @description Who asked: a person's handle, or `work` for a run that names no one. */
             requester: string;
+            /** @description The files it is handed: an approval is of these, too. */
+            results: components["schemas"]["BuiltView"][];
             run?: components["schemas"]["RunView"] | null;
             /** @description Where it stands. */
             state: components["schemas"]["DeploymentState"];
@@ -1308,6 +1336,8 @@ export interface components {
             finished?: number | null;
             /** @description Its deployment, `sha256:…`: the request in the work's log that approvals name. */
             request?: string | null;
+            /** @description The files it built, if it ended well. */
+            results: components["schemas"]["ResultView"][];
             /**
              * Format: int64
              * @description When a runner took it, in seconds since 1970.
@@ -1646,6 +1676,20 @@ export interface components {
             permission?: components["schemas"]["PermissionView"] | null;
             /** @description Whether only those with a permission on it see it. */
             private: boolean;
+        };
+        /** @description A file a job built. */
+        ResultView: {
+            /** @description Its name: its path in `.plektaro/ci.toml` with `/` as `_`. */
+            name: string;
+            /** @description Whether its time was over, and it is gone. */
+            removed: boolean;
+            /** @description The SHA-256 of its bytes, in lower-case hexadecimal. */
+            sha256: string;
+            /**
+             * Format: int64
+             * @description Its size in bytes.
+             */
+            size: number;
         };
         /** @description A review. */
         ReviewView: {
@@ -4413,6 +4457,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LogLineView"][];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    result: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+                number: number;
+                job: string;
+                result: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": number[];
                 };
             };
             404: {

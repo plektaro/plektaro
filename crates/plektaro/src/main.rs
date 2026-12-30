@@ -112,6 +112,9 @@ kernoid_runtime::commands! {
             /// and send them from and to S3 directly, with links the server signs.
             #[arg(long)]
             no_blob_links: bool,
+            /// How many days the server keeps what jobs built (RFC 0002, 7), in the same place as large files.
+            #[arg(long, env = "PLEKTARO_KEEP_RESULTS", default = "30", value_name = "DAYS")]
+            keep_results: NonZeroU32,
         },
         /// The accounts of a server, for its operator – who works on the server's folder directly.
         Account {
@@ -665,6 +668,7 @@ fn main() -> Result<()> {
             blobs,
             max_blob_size,
             no_blob_links,
+            keep_results,
         } => {
             let runtime = tokio::runtime::Runtime::new()?;
             let _inside = runtime.enter();
@@ -680,6 +684,7 @@ fn main() -> Result<()> {
             if adopted > 0 {
                 eprintln!("plektaro: {adopted} repositories on disk are now in the database, as public ones");
             }
+            let results = plektaro_service::Blobs::open_results(&data, blobs.as_deref())?;
             let blobs = plektaro_service::Blobs::open(&data, blobs.as_deref())?
                 .with_max_size(max_blob_size)
                 .with_links(!no_blob_links);
@@ -688,7 +693,10 @@ fn main() -> Result<()> {
             // Pushes start jobs through the hooks; without them there are none.
             let jobs = match no_rules {
                 true => None,
-                false => Some(Jobs::open(workspace.git()?, accounts.database().clone(), &data)?),
+                false => Some(
+                    Jobs::open(workspace.git()?, accounts.database().clone(), &data)?
+                        .keep_results(results, Duration::from_secs(u64::from(keep_results.get()) * 24 * 3600)),
+                ),
             };
             if let (Some(jobs), Some(url)) = (&jobs, &public_url) {
                 jobs.set_url(url);
@@ -945,6 +953,7 @@ fn main() -> Result<()> {
             let client = Client::new(&url, Credentials::Token(token.trim().to_owned()))
                 .map_err(|error| format_err!("{error}"))?;
             capabilities.push(format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH));
+            capabilities.push(plektaro_service::RESULTS.into());
             let mut kinds: Vec<String> = Vec::new();
             kinds.extend((!containers_only).then(|| "process".into()));
             kinds.extend(container_tool.as_ref().map(|_| "container".into()));
@@ -953,7 +962,8 @@ fn main() -> Result<()> {
             let caches = (cache_size > 0)
                 .then(|| runner::Caches::open(cache_dir, &server, cache_size.saturating_mul(1 << 30)))
                 .transpose()?;
-            let machine = runner::Machine { variables: runner::variables(&env)?, caches };
+            let machine =
+                runner::Machine { variables: runner::variables(&env)?, caches, fetcher: runner::Fetcher::new(&url)? };
             let config = Config { name, capabilities, kinds, work_dir, container_tool, concurrency, max_log: 16 << 20 };
             let stop = CancellationToken::new();
             tokio::runtime::Runtime::new()?.block_on(async {

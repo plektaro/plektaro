@@ -431,7 +431,7 @@ run = "true"
     world.until(2, "fails", "ready");
     drop(only);
 
-    // The routes of runners: without a token, with another's, and for what is not there. No results are taken.
+    // The routes of runners: without a token, with another's, and for what is not there.
     let nothing = "00000000-0000-7000-8000-000000000000";
     let logs = json!({"lines": [{"seq": 1, "stream": "stdout", "text": "x"}]});
     let plain = Person { handle: String::new(), token: world.runner_token(false), seed: String::new() };
@@ -441,7 +441,7 @@ run = "true"
         world.expect(401, "POST", &path, Some(ada), body.clone());
         world.expect(409, "POST", &path, Some(&plain), body);
     }
-    world.expect(404, "PUT", &format!("/queue/jobs/{nothing}/results/x"), Some(&plain), json!({}));
+    world.expect(409, "PUT", &format!("/queue/jobs/{nothing}/results/x?attempt=1"), Some(&plain), json!({}));
     world.expect(404, "POST", &format!("/queue/runners/{nothing}/claim"), Some(&plain), json!({}));
     let new = json!({"name": "by hand", "capabilities": [], "kinds": ["process"]});
     let id = world.expect(200, "POST", "/queue/runners/register", Some(&plain), new)["id"].as_str().unwrap().to_owned();
@@ -753,5 +753,128 @@ run = "sleep 600 & wait"
     for number in [1, 6] {
         world.expect(200, "POST", &world.repo(&format!("/runs/{number}/cancel")), Some(ada), Value::Null);
         world.until(number, "slow", "cancelled");
+    }
+}
+
+/// Files a job built reach the job that needs it and people, and a deployment gets those its approval names, or none.
+#[test]
+fn a_deployment_is_handed_the_files_that_were_approved() {
+    let world = World::new("results");
+    let [ada, lin] = &world.people;
+    let out = world.path("deployed");
+    let file = format!(
+        r#"
+[job.build]
+results = ["dist/app.json", "notes"]
+run = """
+mkdir dist
+printf '"built from %s"' "$PLEKTARO_COMMIT" > dist/app.json
+echo notes > notes
+"""
+
+[job.look]
+needs = ["build"]
+run = """
+grep -qx ".built from $PLEKTARO_COMMIT." "$PLEKTARO_RESULTS/build/dist_app.json"
+test "$(cat "$PLEKTARO_RESULTS/build/notes")" = notes
+test -z "$(git status --porcelain)"
+echo "looked in $PLEKTARO_RESULTS"
+"""
+
+[job.lacks]
+results = ["nowhere"]
+run = "test -z \"$PLEKTARO_RESULTS\""
+
+[job.deploy]
+needs = ["build"]
+environment = "production"
+run = "cat \"$PLEKTARO_RESULTS/build/dist_app.json\" >> '{}'"
+"#,
+        out.display()
+    );
+    world.push(&file);
+    let token = world.runner_token(false);
+    let _runner = world.runner(&token);
+    let built = world.until(1, "build", "done")["results"].clone();
+    assert_eq!((&built[0]["name"], &built[1]["name"]), (&json!("dist_app.json"), &json!("notes")));
+    assert_eq!((&built[1]["size"], &built[1]["removed"]), (&json!(6), &json!(false)));
+    world.until(1, "look", "done");
+    let lacks = world.until(1, "lacks", "failed");
+    assert!(lacks["error"].as_str().unwrap().contains("no result nowhere"), "{lacks}");
+    assert_eq!(lacks["results"], json!([]));
+    // What it was handed went with the job.
+    let log = world.log(1, "look");
+    let folder = log.lines().find_map(|line| line.strip_prefix("looked in ")).unwrap();
+    assert!(!Path::new(folder).exists(), "{folder} is still there");
+
+    // Whoever reads the repository may fetch them; what jobs are handed is for their tokens.
+    let path = |name: &str| world.repo(&format!("/runs/1/jobs/build/results/{name}"));
+    let commit = String::from_utf8(git(&world.path("work"), &["rev-parse", "HEAD"]).stdout).unwrap();
+    let content = json!(format!("built from {}", commit.trim()));
+    assert_eq!(world.expect(200, "GET", &path("dist_app.json"), None, Value::Null), content);
+    world.expect(404, "GET", &path("other"), None, Value::Null);
+    world.expect(401, "GET", "/queue/inputs/build/notes", Some(ada), Value::Null);
+    let put = "/queue/jobs/00000000-0000-7000-8000-000000000000/results/notes";
+    world.expect(401, "PUT", put, Some(ada), json!("not a runner's"));
+
+    // The signed request names them, and says the same to the server and to the approver's browser.
+    let asked = |run: i64| {
+        let started = Instant::now();
+        loop {
+            if let Some(request) = world.until(run, "deploy", "waiting")["request"].as_str() {
+                return request.to_owned();
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "not asked for");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let request = asked(1);
+    let named: Vec<Value> = built
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|of| json!({"job": "build", "name": of["name"], "sha256": of["sha256"]}))
+        .collect();
+    let all = world.expect(200, "GET", &world.repo("/deployments"), None, Value::Null);
+    assert_eq!(all["deployments"][0]["results"], json!(named));
+    let work = world.expect(200, "GET", &world.repo("/work"), Some(lin), Value::Null);
+    let shown = json!({"records": work["records"], "request": request}).to_string();
+    let shown: Value = serde_json::from_str(&plektaro_wasm::deployment(shown.as_bytes()).unwrap()).unwrap();
+    assert_eq!(shown["results"], json!(named));
+    assert_eq!(world.approve(lin, &request).0, 201);
+    world.until(1, "deploy", "done");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), content.to_string());
+
+    // A file that is another one by the time it is approved, or gone: nothing is deployed.
+    let store = world.path("data/.plektaro/blobs/results");
+    let sha256 = built[0]["sha256"].as_str().unwrap().to_owned();
+    let mut known = Vec::new();
+    for entry in std::fs::read_dir(&store).unwrap() {
+        known.push(entry.unwrap().path());
+    }
+    for (run, why) in [(2, "is not the file the server names"), (3, "is gone")] {
+        let again = world.expect(201, "POST", &world.repo(&format!("/runs/{}/again", run - 1)), Some(ada), Value::Null);
+        assert_eq!(again["number"], run);
+        world.until(run, "look", "done");
+        let request = asked(run);
+        let new = std::fs::read_dir(&store).unwrap().map(|entry| entry.unwrap().path());
+        let new: Vec<_> = new.filter(|path| !known.contains(path)).collect();
+        known.extend(new.iter().cloned());
+        let kept = new.iter().map(|job| job.join("sha256").join(&sha256[..2]).join(&sha256));
+        let kept: Vec<_> = kept.filter(|file| file.exists()).collect();
+        assert_eq!(kept.len(), 1, "{new:?}");
+        match run {
+            2 => {
+                let size = std::fs::metadata(&kept[0]).unwrap().len() as usize;
+                let _ = std::fs::remove_file(&kept[0]);
+                std::fs::write(&kept[0], "x".repeat(size)).unwrap();
+            }
+            _ => std::fs::remove_file(&kept[0]).unwrap(),
+        }
+        assert_eq!(world.approve(lin, &request).0, 201);
+        let failed = world.until(run, "deploy", "failed");
+        let error = failed["error"].as_str().unwrap();
+        assert!(error.contains(why) || (run == 2 && error.contains("fetching")), "{error}");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), content.to_string(), "deployed all the same");
     }
 }

@@ -2,7 +2,7 @@
 //! The example of RFC 0001, 15, and what must not pass.
 
 use crate::{
-    events::{Founder, Outcome as Reported, Payload, Revocation, Stand, Verdict},
+    events::{Built, Founder, Outcome as Reported, Payload, Revocation, Stand, Verdict},
     log::{Device, LogError, WorkLog, id_of_path, path_of},
     rules::RuleSet,
     verify::{Outcome, Verifier},
@@ -104,6 +104,7 @@ impl World {
             commit: C.into(),
             run: None,
             by: Some("sam".into()),
+            results: Vec::new(),
         };
         self.by("runner", payload)
     }
@@ -174,6 +175,7 @@ fn the_requester_and_a_compromised_key_do_not_count() {
         commit: C.into(),
         run: None,
         by: Some("lin".into()),
+        results: Vec::new(),
     };
     let request = world.by("runner", payload);
     world.approve("lin", request);
@@ -668,4 +670,23 @@ fn a_signature_that_held_is_remembered_for_the_same_bytes_only() {
     assert_eq!(forged.checked().count(), log.len() - 1);
     assert_eq!(Verifier::new(&forged).log().outcome, Outcome::Invalid);
     assert_eq!(forged.checked().count(), log.len() - 1, "a signature that does not hold is not remembered");
+}
+
+#[test]
+fn a_request_names_the_files_it_is_handed() {
+    let mut world = World::new();
+    world.tag("sam", C);
+    let built = Built { job: "build".into(), name: "app.tar.gz".into(), sha256: "ab".repeat(32) };
+    let request = |results: &[Built]| Payload::DeploymentRequest {
+        environment: "production".into(),
+        commit: C.into(),
+        run: None,
+        by: None,
+        results: results.to_vec(),
+    };
+    let with = world.by("runner", request(std::slice::from_ref(&built)));
+    assert_eq!(Verifier::new(&world.log).deployment(&with).unwrap().results, [built]);
+    // Without any, the event is as it was before there were results.
+    let without = serde_json::to_value(request(&[])).unwrap();
+    assert!(without.get("results").is_none(), "{without}");
 }

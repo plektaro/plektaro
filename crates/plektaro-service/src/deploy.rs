@@ -105,6 +105,7 @@ pub fn request_deployment(
         commit: commit.clone(),
         run: request.run.clone(),
         by: request.by.clone(),
+        results: Vec::new(),
     };
     sign_and_push(repo, remote, device, &payload, "Ask for a deployment", |verifier, signer| {
         match (signer, &request.by) {

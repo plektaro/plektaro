@@ -223,12 +223,15 @@ not those of the new one – a change of the rules needs the consent of the old 
 
 | Kind | Members | Meaning |
 |---|---|---|
-| `deployment_request` | `environment`, `commit` (`git:…`), `run` (optional – the CI run's id and URL), `by` (optional, a handle – the person behind the run when a key of the work signs; proposed 2026-12-19, **OPEN**) | a deployment is asked for |
+| `deployment_request` | `environment`, `commit` (`git:…`), `run` (optional – the CI run's id and URL), `by` (optional, a handle – the person behind the run when a key of the work signs; proposed 2026-12-19, **OPEN**), `results` (optional – a list of `job`, `name` and `sha256`: the files the deployment is handed) | a deployment is asked for |
 | `approval` | `request` (the id of a `deployment_request`), `expires` (optional) | the signer approves it |
 | `approval_withdrawn` | `approval` | an approval no longer stands |
 | `deployed` | `request`, `result` (`done`, `failed`) | what happened, signed by the runner |
 
-An approval names a request, not only a commit: it holds for that environment, that commit and that run.
+An approval names a request, not only a commit: it holds for that environment, that commit and that run – and for the
+`results` the request names, files that earlier jobs of the run built. `sha256` is in lower-case hexadecimal. The server
+hands the deployment no others; if one is gone, it fails. (`results` added 2026-12-30; a verifier from before ignores it, so
+whoever approves with an older program is not shown the files.)
 
 ### 7.7 Checks
 

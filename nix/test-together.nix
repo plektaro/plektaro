@@ -202,8 +202,8 @@ in
 
     def change(name):
         """A change from Ada's branch to what runs in production; the new main."""
-        at("ada", f"git checkout -q -b {name} origin/main && echo {name} >> notes.txt && cp -r /etc/plektaro-jobs .plektaro"
-                  f" && git add . && git commit -q -s -m {name} && git push -q origin {name}")
+        at("ada", f"git checkout -q -b {name} origin/main && echo {name} >> notes.txt && mkdir -p .plektaro"
+                  f" && cp /etc/plektaro-jobs/ci.toml .plektaro/ && git add . && git commit -q -s -m {name} && git push -q origin {name}")
         head = at("ada", "git rev-parse HEAD").strip()
         number = plk("ada", f"pr create --title {name} --key {key.format('ada')}").split()[0].lstrip("#")
         job(head, "test", "done")
@@ -340,7 +340,20 @@ in
         # Nobody has to log in again, and the runner goes on by itself.
         for who in people:
             desk.succeed(f"curl -sSf -b '{people[who]['code']}' https://code.example.org/api/v1/user | grep {who}")
+        # From now on the tests hand the deployment a file, which Lin approves with it.
+        jobs = jobs.replace("test -s notes.txt", "cp notes.txt paper.txt").replace(
+            "[job.deploy]", 'results = ["paper.txt"]\n\n            [job.deploy]'
+        ).replace("run = 'test", "run = 'test \"$(cat notes.txt)\" = \"$(cat $PLEKTARO_RESULTS/test/paper.txt)\" && test")
+        desk.succeed(f"echo {shlex.quote(jobs)} > /etc/plektaro-jobs/ci.toml")
         second = change("second")
+        deployed = api("GET", "/repos/ada/notes/deployments")["deployments"][0]
+        assert deployed["commit"] == second and len(deployed["results"]) == 1, deployed
+        run = job(second, "deploy", "done")
+        paper = desk.succeed(
+            f"curl -sSf -H 'Authorization: Bearer {people['lin']['token']}'"
+            f" https://code.example.org/api/v1/repos/ada/notes/runs/{run}/jobs/test/results/paper.txt | sha256sum"
+        )
+        assert paper.split()[0] == deployed["results"][0]["sha256"], paper
 
     with subtest("the way back: the backup from before the update, with the program it is of"):
         code.succeed(f"sudo -u git plektaro-before restore {old_backup} --data /tmp/back")

@@ -8,6 +8,12 @@ What changes from release to release, newest first. The format follows
 
 ### Added
 
+- **Jobs hand files on**: `results` in `.plektaro/ci.toml` names what a job builds; the jobs that need it find it in
+  `$PLEKTARO_RESULTS`, and people on the run's page ([Results](docs/jobs.md#results)). A deployment's signed request names each file
+  with its SHA-256, so **an approval is of these files, not only of the commit** (RFC 0001, 7.6; RFC 0002, 7). Update the
+  server, then the runners: an older one never gets a job that is handed files. An older `plektaro verify` ignores the new
+  member. For `plektaro-core`: `Payload::DeploymentRequest` and `Deployment` have a new field `results`.
+- `plektaro serve --keep-results <days>` (`PLEKTARO_KEEP_RESULTS`): how long the server keeps them, 30 days by default.
 - `plektaro account block` and `unblock`: a blocked account gets in with nothing, no login, token or SSH key
   ([Keeping someone out](docs/server.md#keeping-someone-out)). The database gets a new column at the first start; an older
   plektaro does not open it afterwards, so make a backup before the update.

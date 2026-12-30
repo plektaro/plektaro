@@ -3,7 +3,7 @@
   import { onDestroy } from "svelte";
   import { api } from "../lib/api";
   import type { components } from "../lib/api-types";
-  import { ago, short, when } from "../lib/format";
+  import { ago, short, size, when } from "../lib/format";
   import { go, href } from "../lib/router.svelte";
 
   type Run = components["schemas"]["JobRunView"];
@@ -83,6 +83,12 @@
     if (data) run = data;
   }
 
+  /** Where a file a job built is fetched. */
+  function file(job: string, result: string) {
+    const path = ["repos", owner, name, "runs", String(number), "jobs", job, "results", result];
+    return `/api/v1/${path.map(encodeURIComponent).join("/")}`;
+  }
+
   function took(job: Job) {
     return job.started && job.finished ? `${job.finished - job.started} s` : "";
   }
@@ -122,6 +128,21 @@
         {/if}
       </div>
       {#if job.error}<p class="error">{job.error}</p>{/if}
+      {#if job.results.length > 0}
+        <ul class="list" aria-label={`Files ${job.title} built`}>
+          {#each job.results as result (result.name)}
+            <li>
+              {#if result.removed}
+                <span class="muted">{result.name} – removed, its time was over</span>
+              {:else}
+                <a class="mono" href={file(job.title, result.name)} download={result.name}>{result.name}</a>
+              {/if}
+              <span class="muted">{size(result.size)}</span>
+              <span class="muted mono digest" title="SHA-256">{result.sha256}</span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
       {#if shown.includes(job.title)}
         <pre class="job-log">{#each logs[job.title] ?? [] as line (line.seq)}<span class={`from-${line.stream}`}>{line.text}
 </span>{:else}<span class="from-event">Nothing yet.</span>{/each}</pre>

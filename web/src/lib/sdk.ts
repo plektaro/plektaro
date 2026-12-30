@@ -100,6 +100,8 @@ export interface Deployment {
   environment: string;
   commit: string;
   requester: string;
+  /** The files it is handed. */
+  results: { job: string; name: string; sha256: string }[];
 }
 
 /** The deployment `request` (its event's id) in the log's `records`, read and checked here rather than by the server. */

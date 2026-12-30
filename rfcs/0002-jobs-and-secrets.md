@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: CC-BY-4.0 -->
 # RFC 0002 – Jobs and secrets
 
-- **Status:** draft, 2026-12-22; jobs of pull requests and superseded runs added 2026-12-26
+- **Status:** draft, 2026-12-22; jobs of pull requests and superseded runs added 2026-12-26,
+  results 2026-12-30
 - **Builds on:** RFC 0001 (sections 7.6 and 9); kernoid's KPR 0018, sections 3 (the queue) and 4 (the runners'
   protocol)
 
@@ -36,19 +37,20 @@ secrets = ["DEPLOY_KEY"]          # of that environment, as variables
 run = "./deploy.sh"
 ```
 
-Further members: `needs` (jobs that must be done first), `env` (variables), `image` with `memory` and `cpus` (a
-container), `cache` (section 6), `requires` (what the runner must offer), `timeout_minutes` (60 by default, a day at most). Unknown
-members are errors. A file that is wrong starts a run that says why. `secrets` without `environment` is an error.
+Further members: `needs` (jobs that must be done first), `env` (variables), `image` with `memory` and `cpus` (a container),
+`cache` (section 6), `results` (section 7), `requires` (what the runner must offer), `timeout_minutes` (60 by default, a day
+at most). Unknown members are errors. A file that is wrong starts a run that says why. `secrets` without `environment` is an
+error.
 
 **Pull requests.** A job with `pull` in `on` runs when a pull request is opened, when its branch moves, and when it is opened
 again at a commit it had no run of. `refs` are then the refs it is to be brought into. The file is the one at the head of
 its branch, and so is the checkout: not a merge with the base, which moves on by itself. Such a job cannot have an
 `environment`: nothing deploys that is not merged. A job on both runs twice, once for each.
 
-A job runs `run` with `sh -e` in a fresh checkout of the commit. It finds `PLEKTARO_REPOSITORY`,
-`PLEKTARO_REPOSITORY_URL`, `PLEKTARO_COMMIT`, `PLEKTARO_REF`, `PLEKTARO_RUN`, `PLEKTARO_JOB` and
-`PLEKTARO_ENVIRONMENT`, for a pull request also `PLEKTARO_PULL` (its number) and `PLEKTARO_BASE` (the ref it is to be brought
-into), and reads its own repository, and only that, with a token that ends with the job.
+A job runs `run` with `sh -e` in a fresh checkout of the commit. It finds `PLEKTARO_REPOSITORY`, `PLEKTARO_REPOSITORY_URL`,
+`PLEKTARO_COMMIT`, `PLEKTARO_REF`, `PLEKTARO_RUN`, `PLEKTARO_JOB` and `PLEKTARO_ENVIRONMENT`, for a pull request also
+`PLEKTARO_PULL` (its number) and `PLEKTARO_BASE` (the ref it is to be brought into), with results of other jobs
+`PLEKTARO_RESULTS` (section 7), and reads its own repository, and only that, with a token that ends with the job.
 
 ## 3. From the push to the end
 
@@ -63,10 +65,10 @@ into), and reads its own repository, and only that, with a token that ends with 
 
 1. The push is checked and recorded as before (RFC 0001, 7.3 and 11). Then its runs start.
 2. For a job with an environment the server signs a `deployment_request` with its own key – `by` is the person who
-   pushed, `run` the run. If the rules do not know the environment or do not take the commit, or the work has not added
-   the server's key, the job fails.
+   pushed, `run` the run, `results` the files it is handed (section 7). If the rules do not know the environment or do
+   not take the commit, or the work has not added the server's key, the job fails.
 3. Once the request is approved, the job is `ready`.
-4. When a runner takes it, **the verifier is asked again, at that moment**, for that request, environment and commit.
+4. When a runner takes it, **the verifier is asked again, at that moment**, for that request, environment, commit and results.
    If an approval was withdrawn or has expired, the job goes back to `waiting`; no secret has left the server. This is
    the queue's hand-over (KPR 0018, 4.4), and what the runner gets there is stored nowhere.
 5. The server signs `deployed` with the result. A job that never ran `failed`.
@@ -129,12 +131,39 @@ A cache carries what one job wrote into the next, across branches: whoever may p
 cache with those that have none; what keeps the two apart for good is a runner for approved deployments only. Such a job
 should not write secrets into its cache.
 
-## 7. Open
+## 7. Results
+
+`results = ["dist/app.tar.gz"]` names files of the checkout, by relative path, that the runner sends when the job ended well
+(KPR 0018, 4.2). One that is missing, is a link, or is larger than 256 MiB fails the job. A folder is packed by the job
+itself. A result's name is its path with `/` written as `_`, here `dist_app.tar.gz`; no two of a job may have the same. The
+server keeps the bytes in its store of large files under their SHA-256, and in its database job, name, SHA-256 and size.
+
+A job finds the results of the jobs it names in `needs` in `$PLEKTARO_RESULTS/<job>/<name>`, a folder outside the checkout.
+
+1. As it hands the job over, the server names each file with its SHA-256 and size. The runner fetches them with the token of the
+   job, which opens these results and no others.
+2. The job starts only if every file has its SHA-256.
+3. A runner that cannot do this never gets such a job: it requires the capability `results`, which the server adds.
+
+If the job deploys, its `deployment_request` names the same files (RFC 0001, 7.6). It is signed once the jobs in `needs` are
+done, so what was built is known by then, and **an approval is of these files, not only of the commit**. If what the server
+has is not what the request says, the job fails.
+
+Whoever may read the repository may fetch the results of its runs. They are removed 30 days after their job ended – the
+operator may say otherwise –, but not while a job of the run is not over. What is to stay is not a result.
+
+**What a result does not prove.** The SHA-256 says what was built, not how: whoever can change a runner's machine can change
+what it sends (section 5). And secrets are not looked for in results, so a job must not write them there.
+
+A job in a container has no `PLEKTARO_RESULTS` yet, and a deployment in one names no results; its own it can send.
+
+## 8. Open
 
 - Jobs of untrusted code: isolation (KPR 0018 has it open as well).
 - Caches in containers, and shared between machines.
 - Stopping the runs of a pull request that is closed; running jobs on the merge with the base.
-- Results (files) of jobs; schedules; starting jobs by hand; a matrix.
+- Results for jobs in containers, larger than 256 MiB, and signed by the runner that built them.
+- Schedules; starting jobs by hand; a matrix.
 - An annotated tag as the commit of a deployment: the log records the tag's own id, so only lightweight tags match.
 - How long runs and logs are kept.
 - Service accounts for runners (KPR 0018, 4.1) instead of tokens.

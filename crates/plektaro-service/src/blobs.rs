@@ -9,7 +9,12 @@
 //! may also fetch and send objects directly, with links the server signs ([`Blobs::download_url`],
 //! [`Blobs::upload_url`]) – S3 then checks what is sent against its SHA-256.
 
-use std::{path::Path, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
@@ -50,6 +55,8 @@ impl From<kernoid_blob::BlobError> for BlobError {
 
 /// The objects of Git LFS, below this prefix of the store.
 const PREFIX: &str = "lfs";
+/// The results of jobs, each job's below its id.
+const RESULTS: &str = "results";
 
 /// The size of the parts an object is read in from a folder.
 const PART: usize = 1 << 20;
@@ -59,7 +66,8 @@ pub type ObjectStream = Pin<Box<dyn Stream<Item = Result<Bytes, BlobError>> + Se
 
 #[derive(Debug, Clone)]
 enum Store {
-    Folder(FolderBlobs),
+    /// The store, and the folder it is in.
+    Folder(FolderBlobs, PathBuf),
     Objects(ObjectBlobs),
 }
 
@@ -105,7 +113,7 @@ fn env(name: &str) -> Option<String> {
 }
 
 /// Where the S3 bucket of `url` (`s3://bucket/prefix`) is and how to reach it, from the environment.
-fn s3_config(url: &str) -> Result<(S3Config, String), BlobError> {
+fn s3_config(url: &str, below: &str) -> Result<(S3Config, String), BlobError> {
     let rest = url.strip_prefix("s3://").expect("an s3:// URL");
     let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
     if bucket.is_empty() {
@@ -117,7 +125,7 @@ fn s3_config(url: &str) -> Result<(S3Config, String), BlobError> {
     config.endpoint = env("AWS_ENDPOINT_URL").or_else(|| env("AWS_ENDPOINT"));
     config.allow_http = env("AWS_ALLOW_HTTP").is_some_and(|value| value == "true" || value == "1");
     let prefix = prefix.trim_matches('/');
-    let prefix = if prefix.is_empty() { PREFIX.to_owned() } else { format!("{prefix}/{PREFIX}") };
+    let prefix = if prefix.is_empty() { below.to_owned() } else { format!("{prefix}/{below}") };
     Ok((config, prefix))
 }
 
@@ -127,9 +135,18 @@ impl Blobs {
     /// or `AWS_ENDPOINT`, `AWS_ALLOW_HTTP`), otherwise the folder `.plektaro/blobs` in it. S3 must be opened within the
     /// program's runtime, whose threads it uses.
     pub fn open(data: &Path, url: Option<&str>) -> Result<Self, BlobError> {
+        Self::open_below(data, url, PREFIX)
+    }
+
+    /// The store of the results of jobs, beside that of [`Self::open`]: `.plektaro/blobs/results` in the folder.
+    pub fn open_results(data: &Path, url: Option<&str>) -> Result<Self, BlobError> {
+        Self::open_below(data, url, RESULTS)
+    }
+
+    fn open_below(data: &Path, url: Option<&str>, below: &str) -> Result<Self, BlobError> {
         let store = match url {
             Some(url) if url.starts_with("s3://") => {
-                let (config, prefix) = s3_config(url)?;
+                let (config, prefix) = s3_config(url, below)?;
                 let objects = kernoid_blob::objects::s3::S3Objects::new(&config)
                     .map_err(|error| BlobError::Store(error.to_string()))?;
                 let handle = tokio::runtime::Handle::try_current()
@@ -137,9 +154,46 @@ impl Blobs {
                 Store::Objects(ObjectBlobs::with_handle(Arc::new(objects), &prefix, handle))
             }
             Some(other) => return Err(BlobError::Store(format!("only s3:// URLs – without one, a folder: {other}"))),
-            None => Store::Folder(FolderBlobs::open(&data.join(".plektaro").join("blobs").join(PREFIX))?),
+            None => {
+                let folder = data.join(".plektaro").join("blobs").join(below);
+                Store::Folder(FolderBlobs::open(&folder)?, folder)
+            }
         };
         Ok(Blobs { store, max_size: None, links: true })
+    }
+
+    /// The part of the store below `name`: what is kept there is apart from the rest, and goes with [`Self::clear`].
+    pub fn part(&self, name: &str) -> Result<Self, BlobError> {
+        let store = match &self.store {
+            Store::Folder(_, folder) => {
+                let folder = folder.join(name);
+                Store::Folder(FolderBlobs::open(&folder)?, folder)
+            }
+            Store::Objects(objects) => {
+                Store::Objects(objects.with_prefix(&format!("{}/{name}", objects.prefix().trim_end_matches('/'))))
+            }
+        };
+        Ok(Blobs { store, ..self.clone() })
+    }
+
+    /// Removes everything in this store.
+    pub async fn clear(&self) -> Result<(), BlobError> {
+        use kernoid_blob::Blobs as _;
+        self.blocking(|store| match store {
+            Store::Folder(_, folder) => match std::fs::remove_dir_all(&folder) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    Err(BlobError::Store(format!("{}: {error}", folder.display())))
+                }
+                _ => Ok(()),
+            },
+            Store::Objects(objects) => {
+                for hash in objects.list()? {
+                    objects.remove(&hash)?;
+                }
+                Ok(())
+            }
+        })
+        .await
     }
 
     /// Takes no object larger than `max` bytes.
@@ -176,9 +230,9 @@ impl Blobs {
         let hash = hash(oid)?;
         match &self.store {
             Store::Objects(objects) => Ok(objects.size_async(&hash).await?),
-            Store::Folder(_) => {
+            Store::Folder(..) => {
                 self.blocking(move |store| match store {
-                    Store::Folder(folder) => Ok(folder.size(&hash)?),
+                    Store::Folder(folder, _) => Ok(folder.size(&hash)?),
                     Store::Objects(_) => unreachable!(),
                 })
                 .await
@@ -200,7 +254,7 @@ impl Blobs {
             return Err(BlobError::TooLarge(max));
         }
         let store: Arc<dyn kernoid_blob::Blobs> = match &self.store {
-            Store::Folder(folder) => Arc::new(folder.clone()),
+            Store::Folder(folder, _) => Arc::new(folder.clone()),
             Store::Objects(objects) => Arc::new(objects.clone()),
         };
         Ok(put_stream_verified(store, &hash, size, body).await?)
@@ -214,10 +268,10 @@ impl Blobs {
                 let (size, stream) = objects.stream(&hash, None).await?.ok_or(BlobError::NotFound)?;
                 Ok((size, Box::pin(stream.map(|part| part.map_err(BlobError::from)))))
             }
-            Store::Folder(_) => {
+            Store::Folder(..) => {
                 let (size, reader) = self
                     .blocking(move |store| {
-                        let Store::Folder(folder) = store else { unreachable!() };
+                        let Store::Folder(folder, _) = store else { unreachable!() };
                         let size = folder.size(&hash)?.ok_or(BlobError::NotFound)?;
                         Ok((size, folder.open(&hash)?.ok_or(BlobError::NotFound)?))
                     })
@@ -305,6 +359,16 @@ mod tests {
         assert_eq!((size, read.as_slice()), (data.len() as u64, data));
         // Kept again, it is the same object.
         blobs.put_verified(&oid, data.len() as u64, body(data)).await.unwrap();
+        // A part is apart: the same content there goes without the other.
+        let part = blobs.part("job").unwrap();
+        assert_eq!(part.size(&oid).await.unwrap(), None);
+        part.put_verified(&oid, data.len() as u64, body(data)).await.unwrap();
+        assert_eq!(part.size(&oid).await.unwrap(), Some(data.len() as u64));
+        part.clear().await.unwrap();
+        part.clear().await.unwrap();
+        assert_eq!(blobs.part("job").unwrap().size(&oid).await.unwrap(), None);
+        blobs.part("job").unwrap().clear().await.unwrap();
+        assert_eq!(blobs.size(&oid).await.unwrap(), Some(data.len() as u64));
         let limited = blobs.clone().with_max_size(Some(4));
         assert!(matches!(limited.put_verified(&oid, data.len() as u64, body(data)).await, Err(BlobError::TooLarge(4))));
     }

@@ -2147,12 +2147,14 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 name = "plektaro"
 version = "0.1.0"
 dependencies = [
+ "kernoid-http",
  "kernoid-runner",
  "kernoid-runtime",
  "plektaro-api",
  "plektaro-service",
  "plektaro-tui",
  "plektaro-wasm",
+ "serde",
  "serde_json",
  "sha2 0.11.1",
  "tokio",

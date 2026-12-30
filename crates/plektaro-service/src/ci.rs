@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 pub const CI_FILE: &str = ".plektaro/ci.toml";
 /// The most jobs of one file.
 const JOBS_MAX: usize = 100;
+/// The most results of one job.
+const RESULTS_MAX: usize = 50;
+/// What a runner offers that hands a job the results of others: the server asks for it.
+pub const RESULTS: &str = "results";
 /// The longest a job runs unless it says otherwise, and the longest it may say, in minutes.
 const MINUTES: (u64, u64) = (60, 24 * 60);
 
@@ -85,6 +89,10 @@ pub struct JobSpec {
     /// names the same.
     #[serde(default)]
     pub cache: Option<String>,
+    /// Files of the checkout, by relative path, that its runner sends when it ended well: for the jobs that need it, and
+    /// for people.
+    #[serde(default)]
+    pub results: Vec<String>,
     /// The container image it runs in, which needs `sh` and `git`; without one, it runs on the runner itself.
     #[serde(default)]
     pub image: Option<String>,
@@ -114,6 +122,14 @@ impl JobSpec {
     pub fn timeout_seconds(&self) -> u64 {
         self.timeout_minutes.unwrap_or(MINUTES.0) * 60
     }
+}
+
+/// The name of the result at `path`: with `/` as `_` (KPR 0018, 4.2). None if there can be none there.
+pub fn result_name(path: &str) -> Option<String> {
+    let name = path.replace('/', "_");
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
+    let relative = path.split('/').all(|part| !matches!(part, "" | "." | ".."));
+    (relative && name.len() <= 200 && !name.starts_with('.') && name.bytes().all(plain)).then_some(name)
 }
 
 /// Whether `name` may name a job, or an environment's secrets on the server.
@@ -161,6 +177,20 @@ fn check(title: &str, spec: &JobSpec, all: &BTreeMap<String, JobSpec>) -> Result
     if let Some(cache) = spec.cache.as_ref().filter(|cache| !plain(cache)) {
         return wrong(format!("a cache is named with 1–64 letters, digits, '-' and '_', not {cache:?}"));
     }
+    let mut results = BTreeSet::new();
+    for path in &spec.results {
+        let Some(name) = result_name(path) else {
+            return wrong(format!(
+                "a result is a file's relative path of letters, digits, '.', '-' and '_', not {path:?}"
+            ));
+        };
+        if !results.insert(name) {
+            return wrong(format!("two results have the name of {path:?}, as '/' becomes '_'"));
+        }
+    }
+    if results.len() > RESULTS_MAX {
+        return wrong(format!("at most {RESULTS_MAX} results"));
+    }
     if spec.timeout_minutes.is_some_and(|m| m == 0 || m > MINUTES.1) {
         return wrong(format!("timeout_minutes is 1 to {}", MINUTES.1));
     }
@@ -205,6 +235,12 @@ pub fn jobs(text: &str, event: Event<'_>) -> Result<Vec<(String, JobSpec)>, Stri
     for (title, spec) in &order {
         if let Some(needed) = spec.needs.iter().find(|n| !order.iter().any(|(t, _)| t == *n)) {
             return Err(format!("{CI_FILE}: job {title} needs {needed}, which does not run for {event}"));
+        }
+    }
+    // Not every runner hands a job the results of others.
+    for (_, spec) in &mut order {
+        if spec.image.is_none() && spec.needs.iter().any(|needed| !all[needed].results.is_empty()) {
+            spec.requires.push(RESULTS.into());
         }
     }
     Ok(order)
@@ -252,6 +288,16 @@ mod tests {
     }
 
     #[test]
+    fn who_needs_results_needs_a_runner_that_hands_them_over() {
+        let file = "[job.a]\nrun = 'x'\nresults = ['dist/app.gz']\n[job.b]\nrun = 'x'\nneeds = ['a']\n\
+                    [job.c]\nrun = 'x'\nneeds = ['b']\n[job.d]\nrun = 'x'\nneeds = ['a']\nimage = 'alpine'";
+        let asks = |(title, spec): (String, JobSpec)| (spec.requires == [RESULTS]).then_some(title);
+        let found: Vec<_> = jobs(file, Event::Push("refs/heads/main")).unwrap().into_iter().filter_map(asks).collect();
+        assert_eq!(found, ["b"]);
+        assert_eq!(result_name("dist/app.gz").as_deref(), Some("dist_app.gz"));
+    }
+
+    #[test]
     fn a_file_that_makes_no_sense_says_why() {
         for (text, why) in [
             ("[job.a]", "missing field `run`"),
@@ -264,6 +310,11 @@ mod tests {
             ("[job.a]\nrun = 'x'\nenv = { ld_preload = 'y' }", "may not name a variable"),
             ("[job.a]\nrun = 'x'\nimage = '--privileged'", "is no image"),
             ("[job.a]\nrun = 'x'\ncache = '../b'", "a cache is named"),
+            ("[job.a]\nrun = 'x'\nresults = ['/etc/passwd']", "a result is"),
+            ("[job.a]\nrun = 'x'\nresults = ['a/../../b']", "a result is"),
+            ("[job.a]\nrun = 'x'\nresults = ['.env']", "a result is"),
+            ("[job.a]\nrun = 'x'\nresults = ['*.gz']", "a result is"),
+            ("[job.a]\nrun = 'x'\nresults = ['a/b', 'a_b']", "two results"),
             ("[job.a]\nrun = 'x'\non = []", "on names"),
             ("[job.a]\nrun = 'x'\non = ['merge']", "unknown variant"),
             ("[job.a]\nrun = 'x'\non = ['pull']\nenvironment = 'p'", "deploys nothing"),

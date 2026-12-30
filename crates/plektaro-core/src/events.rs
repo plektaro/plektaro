@@ -31,6 +31,17 @@ pub struct Run {
     pub url: String,
 }
 
+/// A file a job of a CI built, which a deployment is handed.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Built {
+    /// The job that built it.
+    pub job: String,
+    /// The file's name.
+    pub name: String,
+    /// The SHA-256 of its bytes, in lower-case hexadecimal.
+    pub sha256: String,
+}
+
 /// What happened – one kind of event with its members. Optional members are left out when absent; members whose
 /// absence means something (`from`, `to`, `proposal`, `merged`) are written as `null`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +187,9 @@ pub enum Payload {
         /// The person behind the run, when a key of the work signs (OPEN in RFC 0001: proposed member).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
+        /// The files it is handed: an approval is of these, too.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        results: Vec<Built>,
     },
     /// The signer approves a deployment request.
     Approval {

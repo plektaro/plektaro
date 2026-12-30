@@ -219,6 +219,9 @@ still closed to them –:
 3. **Look at who may do what.** Tokens, keys and permissions taken away since the backup are back, and so are sessions
    that have not run out.
 
+Not in a backup: the [results of jobs](jobs.md#results), which the server keeps for a while only. A deployment that waited for its
+approval at the time of the backup fails if it was to be handed any; run it again.
+
 **OPEN:** servers with PostgreSQL (`plektaro backup` refuses them), large files in S3, backups that share what did not
 change, encryption of its own.
 

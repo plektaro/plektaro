@@ -10,14 +10,17 @@ pub use adopt::{
     Adoption, Known, Standing, Unconfirmed, Waiting, adopt, approve_baseline, pending_baseline, to_adopt, unconfirmed,
 };
 pub use backup::{Backup, BackupError, backup, restore};
-pub use blobs::{BlobError, Blobs, MAX_DIRECT_UPLOAD, UploadLink, valid_oid};
+pub use blobs::{BlobError, Blobs, MAX_DIRECT_UPLOAD, ObjectStream, UploadLink, valid_oid};
+pub use ci::RESULTS;
 pub use database::{Database, DatabaseError, database_file, database_url, database_url_file};
 pub use deploy::{DeployRequest, report_deployment, request_deployment, wait_for_approval};
 pub use import::{GITHUB_API, Import, ImportError, Imported, import};
 pub use issues::{
     ISSUES_PAGE, Issue, IssueChange, IssueComment, IssueError, IssueFilter, IssueState, Issues, Label, closed_by_text,
 };
-pub use jobs::{JOB_TOKEN, Job, JobError, JobLine, JobRun, JobState, Jobs, LEASE, PullOf, RunnerInfo, RunnerToken};
+pub use jobs::{
+    JOB_TOKEN, Job, JobError, JobLine, JobResult, JobRun, JobState, Jobs, LEASE, PullOf, RunnerInfo, RunnerToken,
+};
 pub use lfs::{Lfs, LfsError};
 use plektaro_core::NameError;
 #[cfg(test)]
@@ -495,6 +498,7 @@ mod tests {
             commit: commit.clone(),
             run: None,
             by: Some("sam".into()),
+            results: Vec::new(),
         };
         let request = write(&mut runner, &mut log, request);
         write(&mut kim, &mut log, Payload::Approval { request: request.to_string(), expires: None });
