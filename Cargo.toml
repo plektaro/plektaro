@@ -4,7 +4,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 license = "AGPL-3.0-or-later"
@@ -14,11 +14,11 @@ homepage = "https://plektaro.dev/"
 # Open ranges, so that other programs can build the crates in; Cargo.lock pins the versions, each the newest that is at
 # least 14 days old (scripts/check-age.py).
 [workspace.dependencies]
-plektaro-api = { path = "crates/plektaro-api", version = "0.1.0" }
-plektaro-core = { path = "crates/plektaro-core", version = "0.1.0" }
-plektaro-git = { path = "crates/plektaro-git", version = "0.1.0" }
-plektaro-service = { path = "crates/plektaro-service", version = "0.1.0" }
-plektaro-tui = { path = "crates/plektaro-tui", version = "0.1.0" }
+plektaro-api = { path = "crates/plektaro-api", version = "0.2.0" }
+plektaro-core = { path = "crates/plektaro-core", version = "0.2.0" }
+plektaro-git = { path = "crates/plektaro-git", version = "0.2.0" }
+plektaro-service = { path = "crates/plektaro-service", version = "0.2.0" }
+plektaro-tui = { path = "crates/plektaro-tui", version = "0.2.0" }
 plektaro-wasm = { path = "crates/plektaro-wasm" }
 aws-lc-rs = "1.19.0"
 axum = "0.8.9"

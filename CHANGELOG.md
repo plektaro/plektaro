@@ -4,7 +4,14 @@ What changes from release to release, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the versions [Semantic Versioning](https://semver.org) – before
 1.0 a minor version (0.2) may break things, and says here what to do.
 
-## [Unreleased]
+## [0.2.0] – 2026-12-30
+
+What it takes to run plektaro oneself: jobs that build and release, imports that can have rules, and nothing that gets lost
+unnoticed. plektaro can check and release itself with it (`.plektaro/ci.toml`).
+
+**To update:** make a [backup](docs/server.md#backup-and-restore) first – the database gets new tables and columns at the first
+start, and 0.1.0 does not open it afterwards –, then update the server, then the runners. It closes a hole of 0.1.0: see
+Security.
 
 ### Added
 
@@ -40,9 +47,9 @@ What changes from release to release, newest first. The format follows
   locks a branch to its commit ([Archives](docs/releases.md#archives)).
 - `plektaro serve --keep-results <days>` (`PLEKTARO_KEEP_RESULTS`): how long the server keeps them, 30 days by default.
 - `plektaro account block` and `unblock`: a blocked account gets in with nothing, no login, token or SSH key
-  ([Keeping someone out](docs/server.md#keeping-someone-out)). The database gets a new column at the first start; an older
-  plektaro does not open it afterwards, so make a backup before the update.
+  ([Keeping someone out](docs/server.md#keeping-someone-out)).
 - A runner as a service on NixOS: `services.plektaro-runner` ([A runner](docs/jobs.md#a-runner)).
+- `nix build path:.#portable` makes the program for machines without Nix: one file, for Linux and macOS.
 
 ### Changed
 
@@ -64,6 +71,7 @@ What changes from release to release, newest first. The format follows
 
 ### Fixed
 
+- `plk sign` refuses a `key_added` whose key is none; it would have stayed in the log for good.
 - NixOS: `restic-plektaro` works on a new machine before its first backup, so that a restore can come first.
 - **A repository stood still for good after about a thousand pushes**: with some two thousand records in its log, reading the
   log never ended, and every push with it.
