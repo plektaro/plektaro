@@ -44,6 +44,7 @@ mod accounts;
 mod adopt;
 mod backup;
 mod blobs;
+mod checked;
 mod ci;
 mod database;
 mod deploy;

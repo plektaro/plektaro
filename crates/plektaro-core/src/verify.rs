@@ -14,7 +14,7 @@ use kernoid_crypt::pq::HybridVerifyingKey;
 
 use crate::{
     events::{self, Payload, Revocation, Run, Stand, Verdict, valid_baseline_ref, valid_git_id, valid_handle},
-    log::{PLEKTARO, WorkLog, verifying_key},
+    log::{WorkLog, verifying_key},
     rules::{Approvals, Environment, RuleSet, glob},
     time::{day, duration_ms, rfc3339_ms},
 };
@@ -378,7 +378,7 @@ impl Verifier {
                 continue;
             }
             let record = log.get(&id).expect("every event of a work log has its record");
-            verifier.replay(id, record, event.time.wall_ms);
+            verifier.replay(log, id, record, event.time.wall_ms);
         }
         match verifier.work.is_none() {
             true => verifier.missing.push(match log.is_empty() {
@@ -459,7 +459,7 @@ impl Verifier {
         self.problems.push(Problem { event, text: text.into() });
     }
 
-    fn replay(&mut self, id: EventHash, record: &kernoid_crypt::signed::Signed, wall_ms: u64) {
+    fn replay(&mut self, log: &WorkLog, id: EventHash, record: &kernoid_crypt::signed::Signed, wall_ms: u64) {
         let event = record.event();
         let payload: Payload = match event.payload() {
             Ok(payload) => payload,
@@ -489,7 +489,7 @@ impl Verifier {
             let Some(signer) = keys.get(record.key()) else {
                 return self.problem(Some(id), "the genesis is not signed by a founder");
             };
-            if record.verify(PLEKTARO, &signer.key).is_err() {
+            if !log.signed_by(&id, &signer.key) {
                 return self.problem(Some(id), "the signature of the genesis is not valid");
             }
             for key in keys.values() {
@@ -506,7 +506,7 @@ impl Verifier {
         let Some(key) = self.keys.get(record.key()).cloned() else {
             return self.problem(Some(id), "signed by a key the work does not know");
         };
-        if record.verify(PLEKTARO, &key.key).is_err() {
+        if !log.signed_by(&id, &key.key) {
             return self.problem(Some(id), "the signature is not valid");
         }
         if let Some((reason, at, from)) = key.revoked {

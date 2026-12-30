@@ -20,6 +20,9 @@ What changes from release to release, newest first. The format follows
   some, and the branches counted as invalid from then on. The log is now written under a lock.
 - **A push cut off before it was recorded** – the server stopped, or the client went away – left the same gap, and its jobs
   never started. The server now makes up for both ([When the machine stops](docs/server.md#when-the-machine-stops-in-the-middle)).
+- **Pushes got slower with every push before them**, as the server checked every signature of the log anew, once per branch: 500
+  new branches at once took 87 seconds, now 33. The server remembers which signatures it checked (`plektaro-checked` in the
+  repository); `plektaro verify` still checks all of them itself.
 - Git's objects and references are written through to the disk before a push is confirmed.
 - Restarting the service no longer cuts off pushes under way: `KillMode=mixed` in `setup/plektaro.service` and in the module
   for NixOS. Copy the unit again if you set up a machine by hand.

@@ -2,7 +2,7 @@
 //! A work in a Git repository: its log in `refs/plektaro/log` read and verified (`plk verify`), events signed into it
 //! by this device, and every push checked against it on a server (RFC 0001, 11).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use plektaro_core::{
@@ -20,10 +20,10 @@ use plektaro_git::{
     merge,
 };
 
-use kernoid_core::log::EventHash;
+use kernoid_core::{Sha256Hash, log::EventHash};
 
 use crate::{
-    AppError,
+    AppError, checked,
     pushes::{self, By, Push},
 };
 
@@ -43,15 +43,34 @@ pub struct LocalWork {
 }
 
 impl LocalWork {
-    /// Reads the log of the repository at `repo` (a work tree or a bare repository).
+    /// Reads the log of the repository at `repo` (a work tree or a bare repository). On a server, signatures it checked
+    /// before are not checked again ([`crate::checked`]).
     pub fn open(repo: impl Into<PathBuf>) -> Result<Self, AppError> {
         let repo = repo.into();
         let head = log_head(&repo)?;
-        Self::at(repo, head.as_deref(), None)
+        let checked = checked::read(&repo);
+        Self::read(repo, head.as_deref(), None, &checked)
+    }
+
+    /// As [`Self::open`], but believes nothing that was checked before: to verify a log for oneself.
+    pub fn open_afresh(repo: impl Into<PathBuf>) -> Result<Self, AppError> {
+        let repo = repo.into();
+        let head = log_head(&repo)?;
+        Self::read(repo, head.as_deref(), None, &HashSet::new())
     }
 
     /// Reads the log at a commit of it; `since`: a commit whose changes were checked already.
     fn at(repo: PathBuf, commit: Option<&str>, since: Option<&str>) -> Result<Self, AppError> {
+        let checked = checked::read(&repo);
+        Self::read(repo, commit, since, &checked)
+    }
+
+    fn read(
+        repo: PathBuf,
+        commit: Option<&str>,
+        since: Option<&str>,
+        checked: &HashSet<Sha256Hash>,
+    ) -> Result<Self, AppError> {
         let mut log = WorkLog::new();
         let mut unreadable = Vec::new();
         let mut rewritten = Vec::new();
@@ -65,6 +84,7 @@ impl LocalWork {
             }
             rewritten = log_rewrites_since(&repo, commit, since)?;
         }
+        log.trust(checked);
         Ok(LocalWork {
             verifier: Verifier::new(&log),
             head: commit.map(str::to_owned),
@@ -425,6 +445,7 @@ fn record(repo: &Path, push: Option<(&By, &[RefChange])>, server: &mut Device) -
         let files: Vec<_> = log.files().collect();
         match append_log(repo, work.head.as_deref(), &files, "Record a push") {
             Ok(_) => {
+                checked::add(repo, &log);
                 done.push("signed a head of the log".into());
                 return Ok(done);
             }

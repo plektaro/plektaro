@@ -635,3 +635,37 @@ fn a_branch_may_come_and_go() {
     let verifier = Verifier::new(&world.log);
     assert!(verifier.problems().iter().any(|p| p.text.contains("diverges")));
 }
+
+#[test]
+fn a_signature_that_held_is_remembered_for_the_same_bytes_only() {
+    let mut world = World::new();
+    world.review("ada", C, Verdict::Approve);
+    let read = |files: &[(String, Vec<u8>)]| {
+        let mut log = WorkLog::new();
+        for (_, content) in files {
+            log.insert(content).unwrap();
+        }
+        log
+    };
+    let files: Vec<(String, Vec<u8>)> = world.log.files().collect();
+    let log = read(&files);
+    assert_eq!(log.checked().count(), 0);
+    assert_eq!(Verifier::new(&log).log().outcome, Outcome::Valid);
+    let checked: std::collections::HashSet<_> = log.checked().collect();
+    assert_eq!(checked.len(), log.len());
+    assert_eq!(log.clone().checked().count(), log.len(), "a copy of the log knows it too");
+
+    // The same event with another signature: what held before says nothing about it.
+    let mut forged = files.clone();
+    let last = forged.last_mut().unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&last.1).unwrap();
+    let signature = record["sig"].as_str().unwrap();
+    let first = if signature.starts_with('A') { "B" } else { "A" };
+    record["sig"] = format!("{first}{}", &signature[1..]).into();
+    last.1 = serde_json::to_vec(&record).unwrap();
+    let forged = read(&forged);
+    forged.trust(&checked);
+    assert_eq!(forged.checked().count(), log.len() - 1);
+    assert_eq!(Verifier::new(&forged).log().outcome, Outcome::Invalid);
+    assert_eq!(forged.checked().count(), log.len() - 1, "a signature that does not hold is not remembered");
+}

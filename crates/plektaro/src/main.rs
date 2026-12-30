@@ -860,7 +860,7 @@ fn main() -> Result<()> {
         Command::Openapi => println!("{}", plektaro_api::openapi()),
         Command::Licenses => cli::print_text(&licenses()),
         Command::Verify { what: Verify { repo, what } } => {
-            let work = LocalWork::open(repo)?;
+            let work = LocalWork::open_afresh(repo)?;
             let log_only = matches!(what, VerifyCommand::Log);
             let answer = match what {
                 VerifyCommand::Log => work.verify_log(),

@@ -2,7 +2,10 @@
 //! The log of a work (RFC 0001, 4–6): a set of signed records – kernoid's signed events (KPR 0013) – merged by
 //! union, and the device that writes them.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::OnceLock,
+};
 
 use kernoid_core::log::{Clock, EventError, EventHash, Log};
 use kernoid_core::{Sha256Hash, base64url, from_base64url};
@@ -77,7 +80,7 @@ impl Device {
         let id = log.events.append(&mut self.clock, now_ms, payload)?;
         let event = log.events.get(&id).expect("just appended").clone();
         let signed = Signed::sign(event, &self.keys)?;
-        log.records.insert(id, signed);
+        log.records.insert(id, Kept::from(signed));
         Ok(id)
     }
 }
@@ -92,7 +95,26 @@ pub fn verifying_key(public: &str) -> Option<HybridVerifyingKey> {
 #[derive(Debug, Clone, Default)]
 pub struct WorkLog {
     events: Log,
-    records: BTreeMap<EventHash, Signed>,
+    records: BTreeMap<EventHash, Kept>,
+}
+
+/// A record, and whether its signature was checked and holds.
+#[derive(Debug, Clone)]
+struct Kept {
+    signed: Signed,
+    holds: OnceLock<()>,
+}
+
+impl From<Signed> for Kept {
+    fn from(signed: Signed) -> Self {
+        Kept { signed, holds: OnceLock::new() }
+    }
+}
+
+impl Kept {
+    fn hash(&self) -> Sha256Hash {
+        Sha256Hash::of(&self.signed.to_canonical())
+    }
 }
 
 impl WorkLog {
@@ -107,13 +129,13 @@ impl WorkLog {
         let signed = Signed::read(json)?;
         let id = signed.id();
         if let Some(known) = self.records.get(&id) {
-            return match known.to_canonical() == signed.to_canonical() {
+            return match known.signed.to_canonical() == signed.to_canonical() {
                 true => Ok((id, false)),
                 false => Err(LogError::Conflict(id)),
             };
         }
         self.events.receive(signed.event_canonical())?;
-        self.records.insert(id, signed);
+        self.records.insert(id, Kept::from(signed));
         Ok((id, true))
     }
 
@@ -121,19 +143,55 @@ impl WorkLog {
     pub fn merge(&mut self, other: &WorkLog) -> Result<usize, LogError> {
         let mut new = 0;
         for record in other.records.values() {
-            new += usize::from(self.insert(&record.to_canonical())?.1);
+            new += usize::from(self.insert(&record.signed.to_canonical())?.1);
         }
         Ok(new)
     }
 
     /// A record.
     pub fn get(&self, id: &EventHash) -> Option<&Signed> {
-        self.records.get(id)
+        self.records.get(id).map(|kept| &kept.signed)
+    }
+
+    /// Whether the signature of record `id` is that of `key`. A signature that holds is checked once: the log and its
+    /// copies remember it, so replaying a log with one more event costs one check and not all of them again.
+    pub(crate) fn signed_by(&self, id: &EventHash, key: &HybridVerifyingKey) -> bool {
+        let Some(kept) = self.records.get(id) else { return false };
+        // The record names its key by the hash of it, so what held once holds for no other key.
+        if *kept.signed.key() != key.id() {
+            return false;
+        }
+        if kept.holds.get().is_some() {
+            return true;
+        }
+        let holds = kept.signed.verify(PLEKTARO, key).is_ok();
+        if holds {
+            let _ = kept.holds.set(());
+        }
+        holds
+    }
+
+    /// The records whose signatures were checked and hold, each as the hash of all of it, with its signature: what a
+    /// server keeps to give to [`Self::trust`] the next time it reads the log.
+    pub fn checked(&self) -> impl Iterator<Item = Sha256Hash> {
+        self.records.values().filter(|kept| kept.holds.get().is_some()).map(Kept::hash)
+    }
+
+    /// Takes the signatures of these records as checked, by what [`Self::checked`] said of the same bytes before. Only for
+    /// what this device checked itself and kept where nobody else writes; whoever verifies a log for themselves
+    /// does without.
+    pub fn trust(&self, checked: &HashSet<Sha256Hash>) {
+        if checked.is_empty() {
+            return;
+        }
+        for kept in self.records.values().filter(|kept| checked.contains(&kept.hash())) {
+            let _ = kept.holds.set(());
+        }
     }
 
     /// Every record, by id.
     pub fn records(&self) -> impl Iterator<Item = (&EventHash, &Signed)> {
-        self.records.iter()
+        self.records.iter().map(|(id, kept)| (id, &kept.signed))
     }
 
     /// How many records.
@@ -153,7 +211,7 @@ impl WorkLog {
 
     /// The files of `refs/plektaro/log` (RFC 0001, 6.1): path and content of each record.
     pub fn files(&self) -> impl Iterator<Item = (String, Vec<u8>)> + '_ {
-        self.records.iter().map(|(id, record)| (path_of(id), record.to_canonical()))
+        self.records.iter().map(|(id, record)| (path_of(id), record.signed.to_canonical()))
     }
 }
 
