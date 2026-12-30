@@ -1078,7 +1078,8 @@ impl Jobs {
             return Ok(None);
         }
         let found: Option<(String, String, bool)> = with_pool!(&self.database, pool => {
-            sqlx::query_as("SELECT id, owner, deployments FROM plektaro_runner_tokens WHERE hash = $1")
+            sqlx::query_as("SELECT id, owner, deployments FROM plektaro_runner_tokens WHERE hash = $1
+                 AND owner NOT IN (SELECT handle FROM plektaro_accounts WHERE blocked IS NOT NULL)")
                 .bind(hash(token)).fetch_optional(pool).await.map_err(failed)?
         });
         Ok(found.map(|(id, owner, deployments)| (id, account(&owner, deployments))))
@@ -1684,6 +1685,14 @@ mod tests {
         let (made, token) = jobs.add_runner_token(&owner, "here", false).await.unwrap();
         assert_eq!(jobs.runner_token(&token).await.unwrap(), Some((made.id.clone(), owner.clone())));
         assert_eq!(jobs.runner_token("plr_other").await.unwrap(), None);
+        // Once an account is blocked, its runners get in no more.
+        let accounts = crate::Accounts::open(database.clone(), root).await.unwrap();
+        let blocked = format!("b{}", now());
+        accounts.create(&blocked, None, None).await.unwrap();
+        let (_, its) = jobs.add_runner_token(&blocked, "its", false).await.unwrap();
+        assert!(jobs.runner_token(&its).await.unwrap().is_some());
+        accounts.set_blocked(&blocked, true).await.unwrap();
+        assert_eq!(jobs.runner_token(&its).await.unwrap(), None);
         let runner = async |capabilities: &[&str], kinds: &[&str]| {
             let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect();
             let new = Registration {

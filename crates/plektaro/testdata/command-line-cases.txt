@@ -170,6 +170,9 @@ tui --bogus	exit 2
 tui x	exit 2
 -- account	exit 2
 account -- list	Account { what: Account { data: "plektaro-data", database: DatabaseArg { url: None }, what: List } }
+account block ada	Account { what: Account { data: "plektaro-data", database: DatabaseArg { url: None }, what: Block { handle: "ada" } } }
+account block	exit 2
+account unblock ada	Account { what: Account { data: "plektaro-data", database: DatabaseArg { url: None }, what: Unblock { handle: "ada" } } }
 key --key -- new	exit 2
 issue comment 1 -b -x	exit 2
 issue comment 1 --body=-x	Issue { what: Issue { place: Place { repo: ".", remote: "origin", server: None }, what: Comment { number: 1, text: Text { body: Some("-x"), body_file: None } } } }

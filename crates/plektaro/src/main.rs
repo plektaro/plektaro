@@ -371,6 +371,11 @@ kernoid_runtime::commands! {
             #[arg(long, default = "key")]
             title: String,
         },
+        /// Keeps an account out: no login, token or SSH key of it works, and its runners get no jobs. What belongs to it
+        /// stays. Tokens it made for the runners of organisations stay valid.
+        Block { handle: String },
+        /// Lets a blocked account in again.
+        Unblock { handle: String },
         /// Makes an access token for an account and prints it – the one time it is shown.
         Token {
             handle: String,
@@ -731,10 +736,11 @@ fn main() -> Result<()> {
                     for account in runtime.block_on(accounts.list())? {
                         let login = if account.login.is_some() { "login" } else { "-" };
                         println!(
-                            "{}\t{login}\t{} keys\t{} tokens",
+                            "{}\t{login}\t{} keys\t{} tokens{}",
                             account.handle,
                             account.keys.len(),
-                            account.tokens.len()
+                            account.tokens.len(),
+                            if account.blocked.is_some() { "\tblocked" } else { "" }
                         );
                     }
                 }
@@ -748,6 +754,14 @@ fn main() -> Result<()> {
                         false => line = std::fs::read_to_string(&file)?,
                     }
                     println!("key {}", runtime.block_on(accounts.add_key(&handle, &title, &line))?.fingerprint);
+                }
+                AccountCommand::Block { handle } => {
+                    runtime.block_on(accounts.set_blocked(&handle, true))?;
+                    println!("{handle} is blocked");
+                }
+                AccountCommand::Unblock { handle } => {
+                    runtime.block_on(accounts.set_blocked(&handle, false))?;
+                    println!("{handle} is let in again");
                 }
                 AccountCommand::Token { handle, title } => {
                     println!("{}", runtime.block_on(accounts.add_token(&handle, &title))?.1)

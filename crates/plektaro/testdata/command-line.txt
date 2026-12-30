@@ -28,6 +28,10 @@ account key
   <handle> required
   <file> required
   --title default=key
+account block
+  <handle> required
+account unblock
+  <handle> required
 account token
   <handle> required
   --title default=token
@@ -229,6 +233,10 @@ key
   <handle> required
   <file> required
   --title default=key
+block
+  <handle> required
+unblock
+  <handle> required
 token
   <handle> required
   --title default=token

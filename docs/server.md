@@ -350,6 +350,27 @@ plektaro account --data /srv/plektaro token ada --title git     # prints the tok
 plektaro account --data /srv/plektaro list
 ```
 
+### Keeping someone out
+
+```sh
+plektaro account --data /srv/plektaro block ada
+plektaro account --data /srv/plektaro unblock ada
+```
+
+From the next request on a blocked account gets in with nothing: no login, session, token or SSH key of it works, and
+runners with its tokens get no new jobs. Its repositories stay, and others reach them as before. `list` marks it.
+
+**Blocking someone at the provider is not enough.** That ends their sessions here, if it reaches plektaro
+([back-channel logout](#accounts-and-logging-in)), but not their tokens and SSH keys: block the account here as well.
+What blocking does not touch:
+
+- tokens they made for the runners of an organisation, and secrets they know: take those back there;
+- their signing keys in the works: a member of the work revokes them with a `key_revoked`
+  ([RFC 0001](https://github.com/plektaro/plektaro/blob/main/rfcs/0001-events-and-rules.md), 7). Until then a record they
+  signed counts, whoever pushes it.
+
+**OPEN:** blocking by itself when the provider blocks someone; tokens that expire or may do only some things.
+
 ## Access tokens
 
 A token (`plk_…`) logs in git over HTTP and programs on the API:

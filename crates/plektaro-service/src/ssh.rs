@@ -52,6 +52,9 @@ pub async fn ssh_command(
 ) -> Result<std::process::Command, AppError> {
     let request = SshRequest::parse(request)?;
     let account = accounts.get(account).await.map_err(|e| AppError::Work(e.to_string()))?;
+    if account.blocked.is_some() {
+        return Err(crate::AccountError::Blocked(account.handle).into());
+    }
     let needed = match request.service {
         Service::UploadPack => Permission::Read,
         Service::ReceivePack => Permission::Write,

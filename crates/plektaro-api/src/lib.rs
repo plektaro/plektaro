@@ -225,7 +225,7 @@ impl From<AppError> for ApiError {
                 | AccountError::LastOwner(_)
                 | AccountError::RepoExists(..),
             ) => StatusCode::CONFLICT,
-            AppError::Account(AccountError::Forbidden(_)) => StatusCode::FORBIDDEN,
+            AppError::Account(AccountError::Forbidden(_) | AccountError::Blocked(_)) => StatusCode::FORBIDDEN,
             AppError::Account(
                 AccountError::NoAccount(_)
                 | AccountError::NotFound(..)

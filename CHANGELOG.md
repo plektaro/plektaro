@@ -6,6 +6,12 @@ What changes from release to release, newest first. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `plektaro account block` and `unblock`: a blocked account gets in with nothing, no login, token or SSH key
+  ([Keeping someone out](docs/server.md#keeping-someone-out)). The database gets a new column at the first start; an older
+  plektaro does not open it afterwards, so make a backup before the update.
+
 ### Fixed
 
 - **A repository stood still for good after about a thousand pushes**: with some two thousand records in its log, reading the

@@ -209,6 +209,7 @@ async fn accounts_push_with_their_tokens_only_to_their_own() {
     let ada = accounts.add_token("ada", "test").await.unwrap().1;
     let lin = accounts.add_token("lin", "test").await.unwrap().1;
     let database = accounts.database().clone();
+    let operator = accounts.clone();
     let router = router(workspace, Mode::Accounts { accounts, login: None });
     let bearer = |token: &str| format!("Bearer {token}");
     assert_eq!(call(&router, "GET", "/api/v1/ready", None).await.0, StatusCode::NO_CONTENT);
@@ -289,6 +290,16 @@ async fn accounts_push_with_their_tokens_only_to_their_own() {
     })
     .await
     .unwrap();
+
+    // Blocked by the operator, her token opens nothing, not even what everyone may read; hers is still there.
+    operator.set_blocked("ada", true).await.unwrap();
+    for path in ["/api/v1/user", "/api/v1/repos/ada/notes"] {
+        let (status, _, body) = send(&router, json_request("GET", path, as_ada, None)).await;
+        assert!(status == StatusCode::FORBIDDEN && body.contains("blocked"), "{path}: {status} {body}");
+    }
+    assert_eq!(call(&router, "GET", "/api/v1/repos/ada/notes", None).await.0, StatusCode::OK);
+    operator.set_blocked("ada", false).await.unwrap();
+    assert_eq!(send(&router, json_request("GET", "/api/v1/user", as_ada, None)).await.0, StatusCode::OK);
 
     // Without its database, the server is not ready – though it runs.
     if let plektaro_service::Database::Sqlite(pool) = &database {

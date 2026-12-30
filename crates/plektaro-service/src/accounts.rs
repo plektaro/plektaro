@@ -55,6 +55,9 @@ pub enum AccountError {
     /// There is no such account.
     #[error("no account {0}")]
     NoAccount(String),
+    /// The operator blocked the account.
+    #[error("the account {0} is blocked")]
+    Blocked(String),
     /// This login has an account already.
     #[error("this login has the account {0} already")]
     HasAccount(String),
@@ -123,6 +126,16 @@ pub struct Account {
     pub keys: Vec<SshKey>,
     #[serde(default)]
     pub tokens: Vec<Token>,
+    /// Since when the operator keeps it out, in milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<u64>,
+}
+
+impl Account {
+    /// The account, unless it is blocked.
+    fn let_in(self) -> Result<Self, AccountError> {
+        if self.blocked.is_some() { Err(AccountError::Blocked(self.handle)) } else { Ok(self) }
+    }
 }
 
 /// A login at an OpenID provider: the provider and its subject.
@@ -176,6 +189,7 @@ where
     for<'r> &'r str: sqlx::ColumnIndex<R>,
     for<'r> String: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     for<'r> Option<String>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> Option<i64>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
 {
     let issuer: Option<String> = row.try_get("issuer")?;
     let subject: Option<String> = row.try_get("subject")?;
@@ -185,6 +199,7 @@ where
         login: issuer.zip(subject).map(|(issuer, subject)| Login { issuer, subject }),
         keys: Vec::new(),
         tokens: Vec::new(),
+        blocked: row.try_get::<Option<i64>, _>("blocked")?.map(|at| at as u64),
     })
 }
 
@@ -298,7 +313,7 @@ impl Accounts {
     /// The account with this handle, if there is one.
     async fn find(&self, handle: &str) -> Result<Option<Account>, AccountError> {
         let found = with_pool!(&self.database, pool => {
-            let row = sqlx::query("SELECT handle, name, issuer, subject FROM plektaro_accounts WHERE handle = $1 AND kind = 'person'").bind(handle).fetch_optional(pool).await?;
+            let row = sqlx::query("SELECT handle, name, issuer, subject, blocked FROM plektaro_accounts WHERE handle = $1 AND kind = 'person'").bind(handle).fetch_optional(pool).await?;
             row.as_ref().map(account_of).transpose()?
         });
         match found {
@@ -310,7 +325,7 @@ impl Accounts {
     /// Every account, ordered by handle.
     pub async fn list(&self) -> Result<Vec<Account>, AccountError> {
         let accounts = with_pool!(&self.database, pool => {
-            let rows = sqlx::query("SELECT handle, name, issuer, subject FROM plektaro_accounts WHERE kind = 'person' ORDER BY handle").fetch_all(pool).await?;
+            let rows = sqlx::query("SELECT handle, name, issuer, subject, blocked FROM plektaro_accounts WHERE kind = 'person' ORDER BY handle").fetch_all(pool).await?;
             rows.iter().map(account_of).collect::<Result<Vec<_>, _>>()?
         });
         let mut complete = Vec::with_capacity(accounts.len());
@@ -334,14 +349,26 @@ impl Accounts {
         found.map(|_| ()).ok_or_else(|| AccountError::NoAccount(handle.into()))
     }
 
-    /// The account of a login at an OpenID provider, if it has one.
+    /// Keeps someone out, or lets them in again: a blocked account logs in with nothing – no session, token or SSH key –
+    /// and its runners get no jobs. What belongs to it stays as it is.
+    pub async fn set_blocked(&self, handle: &str, blocked: bool) -> Result<(), AccountError> {
+        self.get(handle).await?;
+        with_pool!(&self.database, pool => {
+            // One that is blocked stays blocked since then.
+            sqlx::query("UPDATE plektaro_accounts SET blocked = CASE WHEN $2 THEN COALESCE(blocked, $3) END WHERE handle = $1")
+                .bind(handle).bind(blocked).bind(now()).execute(pool).await?;
+        });
+        Ok(())
+    }
+
+    /// The account of a login at an OpenID provider, if it has one; an error if it is blocked.
     pub async fn by_login(&self, issuer: &str, subject: &str) -> Result<Option<Account>, AccountError> {
         let handle: Option<String> = with_pool!(&self.database, pool => {
             sqlx::query_scalar("SELECT handle FROM plektaro_accounts WHERE issuer = $1 AND subject = $2")
                 .bind(issuer).bind(subject).fetch_optional(pool).await?
         });
         match handle {
-            Some(handle) => self.find(&handle).await,
+            Some(handle) => self.find(&handle).await?.map(Account::let_in).transpose(),
             None => Ok(None),
         }
     }
@@ -362,7 +389,14 @@ impl Accounts {
                 .execute(pool).await.map(|_| ())
         });
         match inserted {
-            Ok(_) => Ok(Account { handle, name: name.map(str::to_owned), login, keys: Vec::new(), tokens: Vec::new() }),
+            Ok(_) => Ok(Account {
+                handle,
+                name: name.map(str::to_owned),
+                login,
+                keys: Vec::new(),
+                tokens: Vec::new(),
+                blocked: None,
+            }),
             // The database keeps handles and logins unique; which of the two was taken:
             Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
                 if let Some(login) = &login
@@ -415,7 +449,7 @@ impl Accounts {
     }
 
     /// The account an SSH key belongs to: `kind` and `base64` as `sshd` gives them to `AuthorizedKeysCommand`
-    /// (`%t %k`).
+    /// (`%t %k`); none if it is blocked.
     pub async fn by_key(&self, kind: &str, base64: &str) -> Result<Option<(Account, SshKey)>, AccountError> {
         let Ok((_, fingerprint)) = parse_key(&format!("{kind} {base64}")) else { return Ok(None) };
         let handle: Option<String> = with_pool!(&self.database, pool => {
@@ -425,7 +459,8 @@ impl Accounts {
         let Some(account) = (match handle {
             Some(handle) => self.find(&handle).await?,
             None => None,
-        }) else {
+        })
+        .filter(|account| account.blocked.is_none()) else {
             return Ok(None);
         };
         let key = account.keys.iter().find(|k| k.fingerprint == fingerprint).cloned();
@@ -462,7 +497,7 @@ impl Accounts {
         row.ok_or(AccountError::NotFound("token", id))
     }
 
-    /// The account a token belongs to, if it is one.
+    /// The account a token belongs to, if it is one; an error if it is blocked.
     pub async fn by_token(&self, secret: &str) -> Result<Option<Account>, AccountError> {
         if !secret.starts_with(TOKEN_PREFIX) {
             return Ok(None);
@@ -472,7 +507,7 @@ impl Accounts {
             sqlx::query_scalar("SELECT handle FROM plektaro_tokens WHERE hash = $1").bind(hash(secret)).fetch_optional(pool).await?
         });
         match handle {
-            Some(handle) => self.find(&handle).await,
+            Some(handle) => self.find(&handle).await?.map(Account::let_in).transpose(),
             None => Ok(None),
         }
     }
@@ -564,6 +599,19 @@ mod tests {
         let found = accounts.by_token(&secret).await.unwrap().unwrap();
         assert_eq!((found.handle.as_str(), found.keys.len(), found.tokens.len()), ("ada", 1, 1));
         assert_eq!(accounts.by_token("plk_nothing").await.unwrap(), None);
+        // Blocked, nothing lets her in, and all of it is there again afterwards.
+        accounts.set_blocked("ada", true).await.unwrap();
+        let since = accounts.get("ada").await.unwrap().blocked;
+        accounts.set_blocked("ada", true).await.unwrap();
+        assert!(since.is_some() && accounts.get("ada").await.unwrap().blocked == since);
+        assert!(matches!(accounts.by_token(&secret).await, Err(AccountError::Blocked(_))));
+        assert!(matches!(accounts.by_login(&login.issuer, &login.subject).await, Err(AccountError::Blocked(_))));
+        assert_eq!(accounts.by_key(kind, base64).await.unwrap(), None);
+        assert_eq!(accounts.get("lin").await.unwrap().blocked, None);
+        assert!(matches!(accounts.set_blocked("kim", true).await, Err(AccountError::NoAccount(_))));
+        accounts.set_blocked("ada", false).await.unwrap();
+        assert_eq!(accounts.by_token(&secret).await.unwrap().unwrap().handle, "ada");
+        assert!(accounts.by_key(kind, base64).await.unwrap().is_some());
         accounts.remove_token("ada", token.id).await.unwrap();
         assert_eq!(accounts.by_token(&secret).await.unwrap(), None);
         assert!(matches!(accounts.remove_key("lin", key.id).await, Err(AccountError::NotFound(..))));
