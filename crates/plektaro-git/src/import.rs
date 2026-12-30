@@ -52,22 +52,9 @@ impl Fetched {
     /// Which of `ids` are commits of it.
     pub async fn commits(&self, ids: Vec<String>) -> Result<HashSet<String>, GitError> {
         let folder = self.folder.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut check = std_git();
-            check.arg("-C").arg(&folder).args(["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
-            let mut child = check.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-            let mut stdin = child.stdin.take().expect("a pipe");
-            let writer = std::thread::spawn(move || {
-                let ids = ids.iter().filter(|id| id.bytes().all(|b| b.is_ascii_hexdigit()));
-                ids.map(|id| format!("{id}\n")).try_for_each(|line| stdin.write_all(line.as_bytes()))
-            });
-            let output = child.wait_with_output()?;
-            let _ = writer.join();
-            let text = String::from_utf8_lossy(&output.stdout).into_owned();
-            Ok(text.lines().filter_map(|line| line.strip_suffix(" commit")).map(str::to_owned).collect())
-        })
-        .await
-        .map_err(|e| GitError::Git(format!("a task failed: {e}")))?
+        tokio::task::spawn_blocking(move || commits(&folder, ids))
+            .await
+            .map_err(|e| GitError::Git(format!("a task failed: {e}")))?
     }
 
     /// The commit a ref names, if there is one.
@@ -150,7 +137,7 @@ impl Pointer {
 const POINTER_MAX: usize = 1024;
 
 /// How many digits the ids of a repository have.
-fn object_len(folder: &Path) -> Result<usize, GitError> {
+pub(crate) fn object_len(folder: &Path) -> Result<usize, GitError> {
     let output = std_git().arg("-C").arg(folder).args(["rev-parse", "--show-object-format"]).output()?;
     Ok(if output.stdout.trim_ascii() == b"sha1" { 40 } else { 64 })
 }
@@ -300,6 +287,22 @@ impl Repositories {
             false => Ok(()),
         }
     }
+}
+
+/// Which of `ids` are commits of the repository in `folder`.
+pub(crate) fn commits(folder: &Path, ids: Vec<String>) -> Result<HashSet<String>, GitError> {
+    let mut check = std_git();
+    check.arg("-C").arg(folder).args(["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
+    let mut child = check.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut stdin = child.stdin.take().expect("a pipe");
+    let writer = std::thread::spawn(move || {
+        let ids = ids.iter().filter(|id| id.bytes().all(|b| b.is_ascii_hexdigit()));
+        ids.map(|id| format!("{id}\n")).try_for_each(|line| stdin.write_all(line.as_bytes()))
+    });
+    let output = child.wait_with_output()?;
+    let _ = writer.join();
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    Ok(text.lines().filter_map(|line| line.strip_suffix(" commit")).map(str::to_owned).collect())
 }
 
 /// Removes what imports left that were killed: nobody holds their locks.

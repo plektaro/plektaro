@@ -14,10 +14,12 @@ pub use backup_watch::{BackupWatch, backup_copied};
 pub use blobs::{BlobError, Blobs, MAX_DIRECT_UPLOAD, ObjectStream, UploadLink, valid_oid, while_sent};
 pub use ci::RESULTS;
 pub use ci::Shared;
+pub use convert::{Conversion, convert};
 pub use database::{Database, DatabaseError, database_file, database_url, database_url_file};
 pub use deploy::{DeployRequest, report_deployment, request_deployment, wait_for_approval};
 pub use former::FormerIds;
 pub use import::{GITHUB_API, Import, ImportError, Imported, import};
+pub use in_use::{InUse, alone, in_use};
 pub use issues::{
     ISSUES_PAGE, Issue, IssueChange, IssueComment, IssueError, IssueFilter, IssueState, Issues, Label, closed_by_text,
 };
@@ -57,10 +59,12 @@ mod backup_watch;
 mod blobs;
 mod checked;
 mod ci;
+mod convert;
 mod database;
 mod deploy;
 mod former;
 mod import;
+mod in_use;
 mod issues;
 mod jobs;
 mod lfs;

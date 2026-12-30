@@ -16,7 +16,7 @@ use futures_util::Stream;
 use kernoid_codec::base64;
 use kernoid_http::{Client, Url};
 use plektaro_core::Repo;
-use plektaro_git::{convert, import::Fetched};
+use plektaro_git::import::Fetched;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -26,6 +26,7 @@ use crate::{
     AccountError, AppError, BlobError, Blobs, Git, GitError, IssueState, Pointer, PullState, Side, Verdict,
     accounts::now,
     database::{Database, with_pool},
+    former::{insert_former_ids, submodules_now},
     is_file_name,
 };
 
@@ -502,22 +503,6 @@ async fn fetch_lfs(
     Ok(there)
 }
 
-/// What commits converted before are called now. The same one can have two names, if it was converted twice, with and
-/// without its own submodules: then what `owner` has counts, and if that does not tell either, none.
-fn new_names(owner: &str, known: &[(String, String, String)]) -> HashMap<[u8; 20], [u8; 32]> {
-    let of = |own: bool| {
-        let mut names: HashMap<[u8; 20], Option<[u8; 32]>> = HashMap::new();
-        for (_, old, new) in known.iter().filter(|(of, ..)| !own || of == owner) {
-            let (Some(old), Some(new)) = (convert::id(old.as_bytes()), convert::id(new.as_bytes())) else { continue };
-            names.entry(old).and_modify(|name| *name = name.filter(|had| *had == new)).or_insert(Some(new));
-        }
-        names
-    };
-    let mut names = of(false);
-    names.extend(of(true));
-    names.into_iter().filter_map(|(old, new)| Some((old, new?))).collect()
-}
-
 /// A release, as it is written: its files are in the store already, below its id.
 struct Out {
     id: String,
@@ -711,13 +696,10 @@ async fn bring(
     let mut ids: HashMap<String, String> = HashMap::new();
     if !what.keep_ids && fetched.is_sha1().await? {
         tell(format!("{}: converting it to SHA-256", source.full_name));
-        // Submodules may be repositories that were converted before.
-        let known: Vec<(String, String, String)> = with_pool!(database, pool => {
-            sqlx::query_as("SELECT owner, former, id FROM plektaro_former_ids").fetch_all(pool).await?
-        });
+        let submodules = submodules_now(database, &into.owner).await?;
         let has_log = fetched.has_log().await?;
         let converted;
-        (fetched, converted) = git.repositories.convert(fetched, new_names(&into.owner, &known)).await?;
+        (fetched, converted) = git.repositories.convert(fetched, submodules).await?;
         if has_log {
             left_out.push("the log of the work: its records name commits by their old ids".into());
         }
@@ -944,17 +926,7 @@ async fn bring(
             .bind(review.body).bind(review.commit).bind(review.created)
             .execute(&mut *tx).await?;
         }
-        // Many at once: others wait to write as long as this takes.
-        for some in ids.iter().collect::<Vec<_>>().chunks(500) {
-            let rows: Vec<_> = (0..some.len()).map(|n| format!("($1, $2, ${}, ${})", 2 * n + 3, 2 * n + 4)).collect();
-            let sql = format!("INSERT INTO plektaro_former_ids (owner, name, former, id) VALUES {}", rows.join(", "));
-            // Made of numbers only.
-            let mut insert = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(owner).bind(name);
-            for (former, id) in some {
-                insert = insert.bind(*former).bind(*id);
-            }
-            insert.execute(&mut *tx).await?;
-        }
+        insert_former_ids!(&mut *tx, into, ids)?;
         for pointer in &lfs {
             sqlx::query(
                 "INSERT INTO plektaro_lfs_objects (owner, name, oid, size, created) VALUES ($1, $2, $3, $4, $5)",
@@ -1017,16 +989,5 @@ mod tests {
             let hub = GitHub::new(api, None).unwrap();
             assert_eq!(hub.secure(&Url::parse(url).unwrap()).is_ok(), good, "{api} {url}");
         }
-    }
-
-    #[test]
-    fn a_commit_with_two_new_names_is_the_owners_or_none() {
-        let known = |owner: &str, old: u8, new: u8| {
-            let hex = |byte: u8, count: usize| format!("{byte:02x}").repeat(count);
-            (owner.to_owned(), hex(old, 20), hex(new, 32))
-        };
-        let known = [known("ada", 1, 1), known("lin", 1, 2), known("lin", 2, 3), known("sam", 2, 3)];
-        assert_eq!(new_names("ada", &known), HashMap::from([([1; 20], [1; 32]), ([2; 20], [3; 32])]));
-        assert_eq!(new_names("kim", &known), HashMap::from([([2; 20], [3; 32])]));
     }
 }

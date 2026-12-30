@@ -51,6 +51,11 @@ import
   --blobs env=PLEKTARO_BLOBS
   --max-blob-size
   --api default=https://api.github.com
+convert
+  <repo> required
+  --data default=plektaro-data
+  --database env=PLEKTARO_DATABASE_URL
+  --leave-log switch
 backup
   --data default=plektaro-data
   --to required

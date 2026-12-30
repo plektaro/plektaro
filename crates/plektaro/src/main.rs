@@ -168,6 +168,21 @@ kernoid_runtime::commands! {
             #[arg(long, default = plektaro_service::GITHUB_API)]
             api: String,
         },
+        /// Converts a repository of the server from SHA-1 to SHA-256, which a work with rules needs. Its commits get new ids;
+        /// pull requests, runs and releases follow them, and the old ids are still found. Stop the server first. The
+        /// repository stays as it was in .plektaro/converted.
+        Convert {
+            /// The repository: <owner>/<name>.
+            repo: String,
+            /// The server's folder.
+            #[arg(long, default = "plektaro-data")]
+            data: PathBuf,
+            #[arg(flatten)]
+            database: DatabaseArg,
+            /// If it has a work: convert it without its log, whose signed records name the old ids.
+            #[arg(long)]
+            leave_log: bool,
+        },
         /// Backs up a server that keeps its database in its folder: the database, the keys, every repository and the large
         /// files, into a new folder plektaro-<time>. The server may run meanwhile. Run it as the server's user. A backup
         /// holds the server's keys: keep it as safe as the server.
@@ -707,6 +722,8 @@ fn main() -> Result<()> {
         } => {
             let runtime = tokio::runtime::Runtime::new()?;
             let _inside = runtime.enter();
+            std::fs::create_dir_all(data.join(".plektaro")).with_context(|| data.display().to_string())?;
+            let _used = plektaro_service::in_use(&data)?;
             let workspace = match no_rules {
                 true => Workspace::open(&data)?,
                 false => Workspace::open_enforcing(&data, std::env::current_exe()?)?,
@@ -857,6 +874,7 @@ fn main() -> Result<()> {
                 runtime.block_on(accounts.holds(owner)).with_context(|| format!("--into {owner}/{name}"))?;
             }
             let private = (private || public).then_some(private);
+            let _used = plektaro_service::in_use(&data)?;
             let git = Workspace::open_beside(&data, std::env::current_exe()?)?.git()?;
             let lfs = plektaro_service::Blobs::open(&data, blobs.as_deref())?.with_max_size(max_blob_size);
             let release_files =
@@ -887,7 +905,27 @@ fn main() -> Result<()> {
                 eprintln!("left out: {what}");
             }
         }
+        Command::Convert { repo, data, database, leave_log } => {
+            let (owner, name) = repo.split_once('/').context("the repository is <owner>/<name>")?;
+            let repo = plektaro_service::Repo::new(owner, name)?;
+            let _alone = plektaro_service::alone(&data)?;
+            let runtime = tokio::runtime::Runtime::new()?;
+            let _inside = runtime.enter();
+            let accounts = runtime.block_on(database.accounts(&data))?;
+            let git = Workspace::open_beside(&data, std::env::current_exe()?)?.git()?;
+            runtime.block_on(accounts.adopt(&git))?;
+            let done = runtime.block_on(plektaro_service::convert(&git, accounts.database(), &repo, leave_log))?;
+            println!(
+                "{owner}/{name}: {} commits and tags have new ids, and are still found by the old ones",
+                done.renamed
+            );
+            for what in &done.left_out {
+                eprintln!("left out: {what}");
+            }
+            println!("As it was: {} – remove it when nothing is missing", done.old.display());
+        }
         Command::Backup { data, to, keep, database, blobs } => {
+            let _used = plektaro_service::in_use(&data)?;
             let url = plektaro_service::database_url(&data, database.url)?;
             let runtime = tokio::runtime::Runtime::new()?;
             let keep = keep.map(|keep| keep.get() as usize);
@@ -918,6 +956,7 @@ fn main() -> Result<()> {
                     }
                 }
                 SshCommand::Serve { account } => {
+                    let _used = plektaro_service::in_use(&data)?;
                     let request = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
                     let protocol = std::env::var("GIT_PROTOCOL").ok();
                     let command = runtime.block_on(ssh_command(

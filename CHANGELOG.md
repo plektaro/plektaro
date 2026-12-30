@@ -31,6 +31,8 @@ What changes from release to release, newest first. The format follows
 - **Import converts to SHA-256**: a repository from GitHub gets new ids and can have rules; the old ids still find their
   commits. `--keep-ids` leaves it as it is. Releases with their files and files in Git LFS come along now
   ([Importing from GitHub](docs/server.md#importing-from-github)).
+- `plektaro convert <owner>/<name>` does the same to a repository that is on the server already, with its pull requests, runs and
+  releases, while the server is stopped ([Converting](docs/server.md#converting-a-repository-to-sha-256)).
 - **Releases**: a tag with notes and files, from the web app, with `plk release` or from an approved job. The files are at
   `/<owner>/<name>/releases/download/<tag>/<file>`, and never change once published ([Releases](docs/releases.md#releases)). They
   are in the backup.

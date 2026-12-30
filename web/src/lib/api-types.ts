@@ -1165,7 +1165,7 @@ export interface components {
             commit: components["schemas"]["CommitView"];
             /** @description What it changed. */
             diff: components["schemas"]["DiffView"];
-            /** @description Its SHA-1 before the repository was converted to SHA-256 on its import. It can be asked for by that, too. */
+            /** @description Its SHA-1 before the repository was converted to SHA-256. It can be asked for by that, too. */
             former?: string | null;
         };
         /** @description A commit. */

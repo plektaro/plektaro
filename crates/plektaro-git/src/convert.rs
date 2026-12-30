@@ -13,14 +13,20 @@
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, BufWriter, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Stdio},
 };
 
 use kernoid_codec::deflate::{Deflater, zlib};
+use plektaro_core::Repo;
 use sha2::{Digest, Sha256};
 
-use crate::{GitError, Repositories, import::Fetched, std_git};
+use crate::{
+    GitError, Repositories,
+    import::{Fetched, commits, object_len},
+    log::{LOG_REF, MERGED_REFS},
+    std_git,
+};
 
 /// The id of a SHA-1 object.
 pub type Old = [u8; 20];
@@ -417,15 +423,18 @@ fn tag(old: &[u8], ids: &Ids<'_>) -> Result<Vec<u8>, GitError> {
     Ok(new)
 }
 
-/// Every object the references reach: commits with those they follow before them, then the rest.
+/// The records of a work's log name commits by their old ids, and are signed: they say nothing about the new ones.
+const NOT_THE_LOG: &str = "--exclude=refs/plektaro/log*";
+
+/// Every object the references reach, but for a work's log: commits with those they follow before them, then the rest.
 fn reachable(folder: &Path) -> Result<Vec<(Kind, Old)>, GitError> {
     let start = |args: &[&str], stdin: Stdio| {
         let mut command = std_git();
         command.arg("-C").arg(folder).arg("--no-replace-objects").args(args);
         command.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map(Running)
     };
-    let mut list =
-        start(&["rev-list", "--all", "--topo-order", "--reverse", "--objects", "--no-object-names"], Stdio::null())?;
+    let all = ["rev-list", NOT_THE_LOG, "--all", "--topo-order", "--reverse", "--objects", "--no-object-names"];
+    let mut list = start(&all, Stdio::null())?;
     let listed = list.0.stdout.take().expect("a pipe");
     let mut check = start(&["cat-file", "--buffer", "--batch-check=%(objectname) %(objecttype)"], listed.into())?;
     let mut found = Vec::new();
@@ -535,22 +544,75 @@ fn objects(from: &Path, to: &Path, elsewhere: &HashMap<Old, New>) -> Result<(Con
 fn references(from: &Path, to: &Path, ids: &HashMap<Old, New>) -> Result<(), GitError> {
     let mut list = std_git();
     let output = list.arg("-C").arg(from).args(["for-each-ref", "--format=%(objectname) %(refname)"]).output()?;
-    let mut updates = Vec::new();
+    // Each once: two refs may keep the same commit.
+    let mut wanted = std::collections::BTreeMap::new();
     for line in lines(&output.stdout) {
         let line = line.strip_suffix(b"\n").unwrap_or(line);
-        let new = line.get(..40).and_then(id).and_then(|old| ids.get(&old)).ok_or_else(|| broken("a reference"))?;
-        updates.extend([b"create ", &line[41..], b" ", hex(new).as_bytes(), b"\n"].concat());
+        let (old, name) = line.split_at_checked(41).ok_or_else(|| broken("a reference"))?;
+        if name.starts_with(LOG_REF.as_bytes()) {
+            continue;
+        }
+        let new =
+            id(&old[..40]).and_then(|old| ids.get(&old)).map(|new| hex(new)).ok_or_else(|| broken("a reference"))?;
+        // These have the name of what they keep.
+        let name = match name.starts_with(MERGED_REFS.as_bytes()) {
+            true => format!("{MERGED_REFS}{new}").into_bytes(),
+            false => name.to_vec(),
+        };
+        wanted.insert(name, new);
     }
+    let updates: Vec<u8> = wanted
+        .iter()
+        .flat_map(|(name, new)| [b"create ", name.as_slice(), b" ", new.as_bytes(), b"\n"].concat())
+        .collect();
+    update_refs(to, &updates)?;
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(broken("git cannot list its references")),
+    }
+}
+
+fn update_refs(folder: &Path, updates: &[u8]) -> Result<(), GitError> {
     let mut update = std_git();
-    update.arg("-C").arg(to).args(["update-ref", "--stdin"]);
+    update.arg("-C").arg(folder).args(["update-ref", "--stdin"]);
     let mut child = update.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
-    child.stdin.take().expect("a pipe").write_all(&updates)?;
+    // If git ends early, it says why.
+    let _ = child.stdin.take().expect("a pipe").write_all(updates);
     let done = child.wait_with_output()?;
-    match output.status.success() && done.status.success() {
+    match done.status.success() {
         true => Ok(()),
         false => Err(broken(String::from_utf8_lossy(&done.stderr).trim())),
     }
 }
+
+/// Lets a ref keep each of `ids` that is a commit no other ref reaches, so that it is converted, too.
+fn keep(folder: &Path, ids: Vec<String>) -> Result<(), GitError> {
+    let there = commits(folder, ids)?;
+    if there.is_empty() {
+        return Ok(());
+    }
+    let mut list = std_git();
+    list.arg("-C").arg(folder).args(["rev-list", "--stdin"]);
+    let mut child = list.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut stdin = child.stdin.take().expect("a pipe");
+    let asked: String = there.iter().map(|id| format!("{id}\n")).collect();
+    // Only then what is left out: `--not` turns around what follows it.
+    let writer =
+        std::thread::spawn(move || stdin.write_all(format!("{asked}--not\n{NOT_THE_LOG}\n--all\n").as_bytes()));
+    let output = child.wait_with_output()?;
+    let _ = writer.join();
+    if !output.status.success() {
+        return Err(broken("git cannot tell what its branches reach"));
+    }
+    let lost = String::from_utf8_lossy(&output.stdout).into_owned();
+    let refs: String =
+        lost.lines().filter(|id| there.contains(*id)).map(|id| format!("update {MERGED_REFS}{id} {id}\n")).collect();
+    update_refs(folder, refs.as_bytes())
+}
+
+/// The file in a repository converted in its place that says what its commits were called, until whoever else knows
+/// them by those names has the new ones ([`Repositories::convert_done`]).
+const NAMES: &str = "plektaro-former-ids";
 
 impl Repositories {
     /// The fetched SHA-1 repository as a SHA-256 one. `submodules` has the new ids of commits converted before.
@@ -559,29 +621,103 @@ impl Repositories {
         fetched: Fetched,
         submodules: HashMap<Old, New>,
     ) -> Result<(Fetched, Converted), GitError> {
-        let head = fetched.git().args(["symbolic-ref", "HEAD"]).output().await?;
+        self.converted(fetched.folder.clone(), submodules).await
+    }
+
+    async fn converted(&self, from: PathBuf, submodules: HashMap<Old, New>) -> Result<(Fetched, Converted), GitError> {
+        let head = crate::git().arg("-C").arg(&from).args(["symbolic-ref", "HEAD"]).output().await?;
         let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
         let new = self.beside("sha256", "sha256").await?;
-        // The records of a work's log name commits by their old ids, and are signed: they say nothing about these.
-        let log = fetched.git().args(["for-each-ref", "--format=delete %(refname)", "refs/plektaro/"]).output().await?;
-        let mut forget = fetched.git();
-        let mut forget = forget.args(["update-ref", "--stdin"]).stdin(Stdio::piped()).spawn()?;
-        tokio::io::AsyncWriteExt::write_all(&mut forget.stdin.take().expect("a pipe"), &log.stdout).await?;
-        if !forget.wait().await?.success() {
-            return Err(broken("git keeps the log of a work"));
-        }
-        let (from, to) = (fetched.folder.clone(), new.folder.clone());
-        let converted = tokio::task::spawn_blocking(move || {
+        let to = new.folder.clone();
+        let converted = blocking(move || {
             let (converted, ids) = objects(&from, &to, &submodules)?;
             references(&from, &to, &ids)?;
-            Ok::<_, GitError>(converted)
+            Ok(converted)
         });
-        let converted = converted.await.map_err(|e| GitError::Git(format!("a task failed: {e}")))??;
+        let converted = converted.await?;
         new.run(&["symbolic-ref", "HEAD", &head]).await?;
         // Every object was written whole: like this they take the room they did before.
         new.run(&["repack", "-a", "-d", "-F", "-q"]).await?;
         Ok((new, converted))
     }
+
+    /// Where a repository converted in its place stays as it was.
+    pub fn as_it_was(&self, repo: &Repo) -> PathBuf {
+        self.root.join(".plektaro").join("converted").join(&repo.owner).join(format!("{}.git", repo.name))
+    }
+
+    /// Converts a repository that is here, while nobody else uses it. The commits of `known` stay, though no branch has
+    /// them any more. The old repository is moved to [`Self::as_it_was`]. If this was done before, but not
+    /// [`Self::convert_done`], it is told again.
+    pub async fn convert_here(
+        &self,
+        repo: &Repo,
+        known: Vec<String>,
+        submodules: HashMap<Old, New>,
+    ) -> Result<Converted, GitError> {
+        let (path, old) = (self.path(repo), self.as_it_was(repo));
+        // It was stopped between the two renames below.
+        if !path.exists() && old.exists() {
+            std::fs::rename(&old, &path)?;
+        }
+        let path = self.find(repo)?;
+        match std::fs::read_to_string(path.join(NAMES)) {
+            Ok(names) => {
+                let ids = names.lines().filter_map(|line| line.split_once(' '));
+                let ids = ids.map(|(old, new)| (old.to_owned(), new.to_owned())).collect();
+                return Ok(Converted { ids, ..Default::default() });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let from = path.clone();
+        blocking(move || match object_len(&from)? {
+            40 => keep(&from, known),
+            _ => Err(broken("it uses SHA-256 already")),
+        })
+        .await?;
+        if old.exists() {
+            return Err(broken(format!("{} is in the way", old.display())));
+        }
+        let (new, converted) = self.converted(path.clone(), submodules).await?;
+        let names: String = converted.ids.iter().map(|(old, new)| format!("{old} {new}\n")).collect();
+        let mut file = std::fs::File::create(new.folder.join(NAMES))?;
+        file.write_all(names.as_bytes())?;
+        file.sync_all()?;
+        self.install_hook(&new.folder)?;
+        std::fs::create_dir_all(old.parent().expect("an owner's folder"))?;
+        std::fs::rename(&path, &old)?;
+        if let Err(error) = std::fs::rename(&new.folder, &path) {
+            std::fs::rename(&old, &path)?;
+            return Err(error.into());
+        }
+        Ok(converted)
+    }
+
+    /// Whether a conversion ended before [`Self::convert_done`].
+    pub fn half_converted(&self, repo: &Repo) -> bool {
+        self.path(repo).join(NAMES).exists()
+    }
+
+    /// Whether the repository has the log of a work.
+    pub async fn has_log(&self, repo: &Repo) -> Result<bool, GitError> {
+        // One that was stopped between two renames is as it was, and was asked about then.
+        let Ok(path) = self.find(repo) else { return Ok(false) };
+        let found =
+            crate::git().arg("-C").arg(path).args(["rev-parse", "--verify", "--quiet", LOG_REF]).output().await?;
+        Ok(found.status.success())
+    }
+
+    /// Everything that named the commits of a converted repository has their new ids.
+    pub fn convert_done(&self, repo: &Repo) -> Result<(), GitError> {
+        Ok(std::fs::remove_file(self.path(repo).join(NAMES))?)
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, GitError> + Send + 'static,
+) -> Result<T, GitError> {
+    tokio::task::spawn_blocking(work).await.map_err(|e| GitError::Git(format!("a task failed: {e}")))?
 }
 
 #[cfg(test)]
@@ -747,6 +883,50 @@ mod tests {
     }
 
     /// What git itself never writes, but takes: anyone may have it in a pull request, and it must not stop an import.
+    #[tokio::test]
+    async fn one_that_is_here_is_converted_in_its_place_and_goes_on_where_it_stopped() {
+        let root = scratch();
+        let repositories = Repositories::open(root.join("repositories")).unwrap();
+        let repo = Repo::new("ada", "notes").unwrap();
+        let path = repositories.path(&repo);
+        std::fs::create_dir_all(&path).unwrap();
+        git(&path, &["init", "-q", "--bare", "--object-format=sha1", "-b", "main"]);
+        let tree = git(&path, &["mktree"]);
+        let made = |message: &str| git(&path, &["commit-tree", &tree, "-m", message]);
+        let (kept, lost, log) = (made("Kept"), made("Lost"), made("Log"));
+        for (name, id) in [("refs/heads/main", &kept), ("refs/plektaro/log", &log)] {
+            git(&path, &["update-ref", name, id]);
+        }
+        git(&path, &["update-ref", &format!("{MERGED_REFS}{kept}"), &kept]);
+
+        let known = vec![lost.clone(), "0".repeat(40), "main".into()];
+        let converted = repositories.convert_here(&repo, known.clone(), HashMap::new()).await.unwrap();
+        let ids: HashMap<_, _> = converted.ids.iter().cloned().collect();
+        assert_eq!(ids.len(), 2, "not the log: {ids:?}");
+        let refs = git(&path, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+        let mut expected = [
+            format!("refs/heads/main {}", ids[&kept]),
+            format!("{MERGED_REFS}{0} {0}", ids[&kept]),
+            format!("{MERGED_REFS}{0} {0}", ids[&lost]),
+        ];
+        expected.sort();
+        assert_eq!(refs, expected.join("\n"));
+
+        // Nobody said it was done: the same again.
+        assert!(repositories.half_converted(&repo));
+        let again = repositories.convert_here(&repo, known.clone(), HashMap::new()).await.unwrap();
+        assert_eq!(again.ids, converted.ids);
+        repositories.convert_done(&repo).unwrap();
+        let error = repositories.convert_here(&repo, known.clone(), HashMap::new()).await.unwrap_err();
+        assert!(error.to_string().contains("SHA-256 already"), "{error}");
+
+        // Stopped after the old one was moved away: nothing is lost.
+        std::fs::rename(&path, root.join("new")).unwrap();
+        let once_more = repositories.convert_here(&repo, known, HashMap::new()).await.unwrap();
+        assert_eq!(once_more.ids, converted.ids);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn odd_objects_are_no_obstacle() {
         let (tree, parent) = ([1; 20], [2; 20]);

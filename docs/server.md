@@ -544,8 +544,26 @@ there; `--private` and `--public` decide otherwise. `--api https://<host>/api/v3
 - **Not imported:** wikis, milestones, assignees, labels of pull requests, projects, and who merged a pull request. The
   import says what else it left out. Pictures and files in texts still lie on GitHub.
 
-**OPEN:** importing from the web app, bringing later changes over, other forges, converting a SHA-1 repository that is here
-already – until then, import it again.
+**OPEN:** importing from the web app, bringing later changes over, other forges.
+
+## Converting a repository to SHA-256
+
+A repository that came with `--keep-ids`, or before imports converted, still has SHA-1, and a [work](rules.md) needs SHA-256.
+Make a [backup](#backup-and-restore), stop the server – all of them, if several share the folder –, and run as its user:
+
+```sh
+plektaro convert ada/notes --data /srv/plektaro
+```
+
+It does what an import does with [the ids](#importing-from-github): commits, pull requests, comments on lines, runs and releases
+have new ones, the old ones are still found, and everyone makes a new clone. Commits that only a pull request still names
+come along, too.
+
+- Nothing starts meanwhile: the server, pushes over SSH, imports and backups wait outside until it is over.
+- The repository stays as it was in `.plektaro/converted/<owner>/<name>.git`. Remove it when nothing is missing.
+- If it is stopped half-way, run it again: it goes on. The server says so when it starts.
+- If it has a work all the same, that cannot come along: its signed records name the old ids. `--leave-log` converts the
+  repository without it; then found the work anew (`plk init`, `plk adopt`).
 
 ## Git over SSH
 

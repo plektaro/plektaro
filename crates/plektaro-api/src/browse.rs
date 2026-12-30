@@ -303,7 +303,7 @@ pub struct CommitDiffView {
     pub commit: CommitView,
     /// What it changed.
     pub diff: DiffView,
-    /// Its SHA-1 before the repository was converted to SHA-256 on its import. It can be asked for by that, too.
+    /// Its SHA-1 before the repository was converted to SHA-256. It can be asked for by that, too.
     #[serde(default)]
     pub former: Option<String>,
 }

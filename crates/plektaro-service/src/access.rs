@@ -557,6 +557,12 @@ impl Accounts {
     pub async fn adopt(&self, git: &Git) -> Result<usize, AppError> {
         let mut adopted = 0;
         for repo in &git.repositories.list().map_err(GitError::from)? {
+            if git.repositories.half_converted(repo) {
+                eprintln!(
+                    "plektaro: the conversion of {0}/{1} did not finish: stop the server and run plektaro convert {0}/{1}",
+                    repo.owner, repo.name
+                );
+            }
             if git.repositories.unsettled(repo) {
                 let known: i64 = with_pool!(self.database(), pool => {
                     sqlx::query_scalar("SELECT COUNT(*) FROM plektaro_repos WHERE owner = $1 AND name = $2")
