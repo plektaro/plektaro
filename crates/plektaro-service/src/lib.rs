@@ -36,7 +36,7 @@ pub use remote::{Access, Remote, day, printable};
 pub use ssh::{SshRequest, authorized_key, ssh_command};
 pub use work::{
     LocalWork, RefChange, ServerPush, Taken, default_key_file, keep_merged, load_device, merge_remote_log, new_device,
-    post_receive, pre_receive, server_key_file,
+    note_push, post_receive, pre_receive, push_done, server_key_file,
 };
 
 mod access;
@@ -52,6 +52,7 @@ mod issues;
 mod jobs;
 mod lfs;
 mod pulls;
+mod pushes;
 mod remote;
 mod ssh;
 mod work;
@@ -185,53 +186,36 @@ fn hook_env(data: &Path, url: Option<&str>) -> Result<Vec<(&'static str, String)
 /// told its folder. What it did, to tell the pusher.
 pub async fn start_jobs(repo: &Path, changes: &[RefChange], pusher: Option<&str>) -> Result<Vec<String>, AppError> {
     let Some(data) = std::env::var_os("PLEKTARO_DATA").map(PathBuf::from) else { return Ok(Vec::new()) };
-    let moved = |c: &&RefChange| {
-        (c.reference.starts_with("refs/heads/") || c.reference.starts_with("refs/tags/"))
-            && !c.new.bytes().all(|b| b == b'0')
-    };
-    let moved: Vec<_> = changes.iter().filter(moved).collect();
     let git = Git { repositories: Repositories::open(&data)? };
     // `<owner>/<name>.git` in the folder.
     let part = |path: Option<&Path>| path.and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(str::to_owned);
     let (Some(owner), Some(name)) = (part(repo.parent()), part(Some(repo))) else { return Ok(Vec::new()) };
     let repo = Repo::new(&owner, name.strip_suffix(".git").unwrap_or(&name))?;
-    let mut with_file = Vec::new();
-    for change in moved {
-        // A tag may be an object of its own; what it names is the commit.
-        let Some(commit) = git.resolve(&repo, &change.new).await? else { continue };
-        if git.content(&repo, &commit, ci::CI_FILE).await?.is_some() {
-            with_file.push((change, commit));
-        }
-    }
+    let with_file = with_jobs_file(&git, &repo, changes).await?;
     if with_file.is_empty() {
         return Ok(Vec::new());
-    }
-    let mut done = Vec::new();
-    if with_file.len() > 20 {
-        done.push("jobs start for the first 20 refs of a push only".into());
-        with_file.truncate(20);
     }
     let url =
         database_url(&data, std::env::var("PLEKTARO_DATABASE_URL").ok()).map_err(|e| AppError::Account(e.into()))?;
     let database = Database::open(&data, url.as_deref()).await.map_err(|e| AppError::Account(e.into()))?;
-    let jobs = Jobs::open(git, database, &data)?;
-    for (change, commit) in with_file {
-        let mut started = Vec::new();
-        if let Some(run) = jobs.start(&repo, &change.reference, &commit, pusher).await? {
-            started.push((run, change.reference.clone()));
+    Jobs::open(git, database, &data)?.start_pushed(&repo, with_file, pusher).await
+}
+
+/// The branches and tags a push moved to a commit that names jobs, and that commit.
+async fn with_jobs_file(git: &Git, repo: &Repo, changes: &[RefChange]) -> Result<Vec<(String, String)>, AppError> {
+    let moved = |c: &&RefChange| {
+        (c.reference.starts_with("refs/heads/") || c.reference.starts_with("refs/tags/"))
+            && !c.new.bytes().all(|b| b == b'0')
+    };
+    let mut with_file = Vec::new();
+    for change in changes.iter().filter(moved) {
+        // A tag may be an object of its own; what it names is the commit.
+        let Some(commit) = git.resolve(repo, &change.new).await? else { continue };
+        if git.content(repo, &commit, ci::CI_FILE).await?.is_some() {
+            with_file.push((change.reference.clone(), commit));
         }
-        for (pull, run) in jobs.start_pulls(&repo, &change.reference, &commit, pusher).await? {
-            started.push((run, format!("pull request #{pull}")));
-        }
-        for (run, of) in started {
-            done.push(match jobs.run(&repo, run).await?.error {
-                Some(why) => format!("NO JOBS for {of}, see run {run}: {}", why.trim()),
-                None => format!("run {run} of the jobs for {of}"),
-            });
-        }
-        jobs.supersede(&repo, &change.reference).await?;
     }
-    Ok(done)
+    Ok(with_file)
 }
 
 /// Runs work on files and `git` that blocks, beside the server's tasks.

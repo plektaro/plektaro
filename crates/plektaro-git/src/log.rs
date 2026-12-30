@@ -19,6 +19,7 @@ pub const MERGED_REFS: &str = "refs/plektaro/merged/";
 fn git(repo: &Path) -> Command {
     let mut command = Command::new("git");
     command
+        .args(crate::DURABLE)
         .arg("-C")
         .arg(repo)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -31,10 +32,22 @@ fn git(repo: &Path) -> Command {
 fn run(mut command: Command, input: Option<&[u8]>) -> Result<Vec<u8>, GitError> {
     command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
     let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    if let Some(input) = input {
-        child.stdin.take().expect("a pipe").write_all(input)?;
-    }
-    let output = child.wait_with_output()?;
+    let stdin = child.stdin.take();
+    // Written while the answer is read: git answers as it goes, and with a long log both pipes would be full, each side
+    // waiting for the other.
+    let output = std::thread::scope(|scope| {
+        let writing = scope.spawn(move || match (stdin, input) {
+            (Some(mut stdin), Some(input)) => stdin.write_all(input),
+            _ => Ok(()),
+        });
+        let output = child.wait_with_output()?;
+        let written = writing.join().unwrap_or_else(|_| Err(std::io::Error::other("the writer failed")));
+        // What git itself says about a failure tells more than the pipe it closed.
+        if output.status.success() {
+            written?;
+        }
+        Ok::<_, std::io::Error>(output)
+    })?;
     match output.status.success() {
         true => Ok(output.stdout),
         false => Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned())),
@@ -120,6 +133,16 @@ pub fn log_rewrites_since(repo: &Path, tip: &str, since: Option<&str>) -> Result
     paths.sort();
     paths.dedup();
     Ok(paths)
+}
+
+/// Keeps other writers of this repository's log waiting until it is dropped – on this machine, and on a volume whose
+/// file system knows locks. Without it they would sign again and again on top of each other's events
+/// ([`append_log`] refuses what was signed on an older log).
+pub fn lock_log(repo: &Path) -> Result<std::fs::File, GitError> {
+    let file = git_dir(repo)?.join("plektaro-log.lock");
+    let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(file)?;
+    held.lock()?;
+    Ok(held)
 }
 
 /// Adds files to the log as one new commit on `refs/plektaro/log`, unless they are all there already. Files that are
@@ -273,6 +296,12 @@ fn is_log_path(path: &str) -> bool {
 
 /// A path for a private index in the repository's own Git folder.
 fn tempfile_path(repo: &Path) -> Result<std::path::PathBuf, GitError> {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    Ok(git_dir(repo)?.join(format!("plektaro-index-{}-{nanos}", std::process::id())))
+}
+
+/// The repository's own Git folder.
+fn git_dir(repo: &Path) -> Result<std::path::PathBuf, GitError> {
     let dir = run(
         {
             let mut command = git(repo);
@@ -281,9 +310,7 @@ fn tempfile_path(repo: &Path) -> Result<std::path::PathBuf, GitError> {
         },
         None,
     )?;
-    let dir = String::from_utf8_lossy(&dir).trim().to_owned();
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    Ok(Path::new(&dir).join(format!("plektaro-index-{}-{nanos}", std::process::id())))
+    Ok(String::from_utf8_lossy(&dir).trim().into())
 }
 
 /// Whether the repository names its objects by SHA-256 – what a work needs (RFC 0001, 3).
@@ -339,5 +366,37 @@ fn object_id(text: &str) -> Result<&str, GitError> {
     {
         true => Ok(text),
         false => Err(GitError::Invalid("not an object id")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// More files than fit into the pipes to and from git at once.
+    #[test]
+    fn a_long_log_is_read() {
+        let repo = crate::tests::scratch();
+        std::fs::create_dir_all(&repo).unwrap();
+        run(git_at(&repo, &["init", "-q", "--bare", "--object-format=sha256"]), None).unwrap();
+        let mut stream = String::from("commit refs/plektaro/log\ncommitter T <t@example.org> 0 +0000\ndata 0\n");
+        for n in 0..5000 {
+            let content = format!("{n:04}").repeat(500);
+            stream +=
+                &format!("M 100644 inline events/{:02x}/{n:064x}.json\ndata {}\n{content}\n", n % 256, content.len());
+        }
+        run(git_at(&repo, &["fast-import", "--quiet"]), Some(stream.as_bytes())).unwrap();
+        let (say, said) = std::sync::mpsc::channel();
+        let at = repo.clone();
+        std::thread::spawn(move || say.send(log_files(&at).map(|files| files.len())));
+        let read = said.recv_timeout(std::time::Duration::from_secs(60)).expect("reading the log hangs");
+        assert_eq!(read.unwrap(), 5000);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    fn git_at(repo: &Path, args: &[&str]) -> Command {
+        let mut command = git(repo);
+        command.args(args);
+        command
     }
 }

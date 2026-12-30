@@ -143,9 +143,9 @@ For an orchestrator (Kubernetes), `GET /api/v1/health` answers 204 while the pro
 while its database answers too (503 if not); on SIGTERM an instance takes no new connections and finishes the
 requests it has.
 
-**OPEN:** pushes to one repository through two instances at the same moment – Git locks its references, but the
-log of rules (`refs/plektaro/log`) is appended to without a lock across instances (each append retries up to five
-times); a Kubernetes setup (manifests or a Helm chart); the volume's file system (NFS, CephFS) not tested.
+The log of rules (`refs/plektaro/log`) is written under a lock on a file in the repository, so the volume has to pass
+file locks on to every machine that mounts it. **OPEN:** NFS and CephFS are not tested; a Kubernetes setup (manifests or
+a Helm chart).
 
 A server that kept its accounts in `.plektaro/accounts.json` (before plektaro had a database) has them imported the
 first time it opens an empty database; the file is then renamed `accounts.json.imported`.
@@ -153,6 +153,16 @@ first time it opens an empty database; the file is then renamed `accounts.json.i
 
 Every push is checked against the rules of its work (`refs/plektaro/log`, see [Rules and approvals](rules.md))
 by a `pre-receive` hook that `serve` writes into every repository; `--no-rules` turns that off.
+
+### When the machine stops in the middle
+
+- **What git confirmed is on the disk.** The server has git write its objects and references through to the disk before a
+  push is confirmed (`core.fsync`). **OPEN:** tried by killing processes, not by cutting the power.
+- **A push cut off leaves no gap in the log.** The server notes each push in the repository (`plektaro-pushes/`) before the
+  branches move, and removes the note when it is recorded and its jobs are started. What a push left undone, the next push
+  to the same branch makes up for in the log, and otherwise `serve` within a few minutes, its jobs too.
+- **A restart of the service** lets the pushes that are under way finish. The unit in `setup/` and the module for NixOS stop
+  only the server itself (`KillMode=mixed`), not the git it runs; a unit of your own should do the same.
 
 ## Backup and restore
 

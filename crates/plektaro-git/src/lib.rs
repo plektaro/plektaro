@@ -342,9 +342,13 @@ impl Repositories {
             Some(pusher) => Some(name(pusher).map_err(|_| GitError::Invalid("not a handle"))?),
             None => None,
         };
-        Ok(HookEnv { server_key: self.server_key.clone(), pusher, more: self.hook_env.clone() })
+        Ok(HookEnv { push: push_id(), server_key: self.server_key.clone(), pusher, more: self.hook_env.clone() })
     }
 }
+
+/// What git wrote is on the disk before a ref names it, and so is the ref: by itself, git leaves single objects – a
+/// small push – to the system, and a power cut soon after may leave a branch at a commit that is an empty file.
+pub(crate) const DURABLE: [&str; 2] = ["-c", "core.fsync=objects,derived-metadata,reference"];
 
 /// `git` without the configuration of the system or the user, which must not change how a server behaves.
 fn git() -> Command {
@@ -354,6 +358,7 @@ fn git() -> Command {
 fn std_git() -> std::process::Command {
     let mut command = std::process::Command::new("git");
     command
+        .args(DURABLE)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
         .env_remove("GIT_DIR")
@@ -364,9 +369,36 @@ fn std_git() -> std::process::Command {
 /// What the hooks of a push are told.
 #[derive(Debug, Clone)]
 struct HookEnv {
+    /// The push's own name, the same for both hooks (`PLEKTARO_PUSH`).
+    push: String,
     server_key: Option<PathBuf>,
     pusher: Option<String>,
     more: Vec<(&'static str, String)>,
+}
+
+impl HookEnv {
+    /// Tells `command`, and through it the hooks, this and nothing else.
+    fn tell(&self, command: &mut std::process::Command) {
+        command.env("PLEKTARO_PUSH", &self.push);
+        if let Some(key) = &self.server_key {
+            command.env("PLEKTARO_SERVER_KEY", key);
+        }
+        if let Some(pusher) = &self.pusher {
+            command.env("PLEKTARO_PUSHER", pusher);
+        }
+        command.envs(self.more.iter().map(|(name, value)| (*name, value)));
+    }
+}
+
+/// What the hooks are told; removed first, so that nothing of this program's own environment comes through.
+const HOOK_VARIABLES: [&str; 4] = ["PLEKTARO_PUSH", "PLEKTARO_SERVER_KEY", "PLEKTARO_PUSHER", "PLEKTARO_PROPOSAL"];
+
+/// A name no other push has: when it began – names sort by it –, the process and a count.
+fn push_id() -> String {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{nanos:016x}-{:x}-{count:x}", std::process::id())
 }
 
 /// A service on a repository; pushes are checked (`receive.fsckObjects`). `hooks`: what the hooks are told.
@@ -386,15 +418,11 @@ fn std_service_command(
     hooks: Option<&HookEnv>,
 ) -> Result<std::process::Command, GitError> {
     let mut command = std_git();
-    command.env_remove("PLEKTARO_SERVER_KEY").env_remove("PLEKTARO_PUSHER").env_remove("PLEKTARO_PROPOSAL");
+    for name in HOOK_VARIABLES {
+        command.env_remove(name);
+    }
     if let Some(hooks) = hooks {
-        if let Some(key) = &hooks.server_key {
-            command.env("PLEKTARO_SERVER_KEY", key);
-        }
-        if let Some(pusher) = &hooks.pusher {
-            command.env("PLEKTARO_PUSHER", pusher);
-        }
-        command.envs(hooks.more.iter().map(|(name, value)| (*name, value)));
+        hooks.tell(&mut command);
     }
     command.args(["-c", "receive.fsckObjects=true", service.command()]).arg(path);
     if let Some(protocol) = protocol {

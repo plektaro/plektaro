@@ -25,8 +25,8 @@ use plektaro_api::{LoginSettings, Mode};
 use plektaro_service::{
     Accounts, Answer, DeployOutcome, DeployRequest, Device, Import, Jobs, LocalWork, Outcome, Payload, RefChange,
     RuleSet, Run, ServerPush, Workspace, authorized_key, default_key_file, import, keep_merged, load_device,
-    merge_remote_log, new_device, post_receive, pre_receive, report_deployment, request_deployment, server_key_file,
-    ssh_command, start_jobs, wait_for_approval,
+    merge_remote_log, new_device, note_push, post_receive, pre_receive, push_done, report_deployment,
+    request_deployment, server_key_file, ssh_command, start_jobs, wait_for_approval,
 };
 
 use tokio_util::sync::CancellationToken;
@@ -967,32 +967,49 @@ fn main() -> Result<()> {
             let repo = std::env::current_dir()?;
             if name == "pre-receive" {
                 if let Err(reasons) = pre_receive(&repo, &changes, server.as_mut()) {
-                    for reason in reasons {
-                        eprintln!("plektaro: {reason}");
-                    }
+                    reasons.iter().for_each(|reason| tell(reason));
+                    std::process::exit(1);
+                }
+                // The refs move after this: what the server has to finish then is on the disk before.
+                if let Err(error) = note_push(&repo, &changes, server.as_ref()) {
+                    tell(&error.to_string());
                     std::process::exit(1);
                 }
             } else {
-                // The push has happened; what goes wrong here is told, not refused.
+                // The push has happened; what goes wrong here is told, not refused – and made up for by the server later.
+                let mut finished = true;
+                let mut undone = |what: &str, error: &dyn std::fmt::Display| {
+                    finished = false;
+                    tell(&format!("{what}: {error}"));
+                };
                 if let Some(server) = server.as_mut() {
                     match post_receive(&repo, &changes, server) {
-                        Ok(done) => done.iter().for_each(|line| eprintln!("plektaro: {line}")),
-                        Err(error) => eprintln!("plektaro: the push is not recorded in the log: {error}"),
+                        Ok(done) => done.iter().for_each(|line| tell(line)),
+                        Err(error) => undone("the push is not recorded in the log yet", &error),
                     }
                 }
                 if let Err(error) = keep_merged(&repo, &changes) {
-                    eprintln!("plektaro: what was squashed is not kept: {error}");
+                    undone("what was squashed is not kept yet", &error);
                 }
                 // After that: a deployment takes only a commit that the log says was pushed.
                 let pusher = std::env::var("PLEKTARO_PUSHER").ok().filter(|p| !p.is_empty());
                 match tokio::runtime::Runtime::new()?.block_on(start_jobs(&repo, &changes, pusher.as_deref())) {
-                    Ok(done) => done.iter().for_each(|line| eprintln!("plektaro: {line}")),
-                    Err(error) => eprintln!("plektaro: no jobs started: {error}"),
+                    Ok(done) => done.iter().for_each(|line| tell(line)),
+                    Err(error) => undone("no jobs started yet", &error),
+                }
+                if finished {
+                    push_done(&repo);
                 }
             }
         }
     }
     Ok(())
+}
+
+/// Tells who pushes, through git. They may be gone: that must not end a hook halfway, as `eprintln!` would.
+fn tell(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "plektaro: {line}");
 }
 
 #[cfg(test)]

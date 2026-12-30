@@ -254,6 +254,8 @@ in
         RestartSec = 2;
         # It finishes the requests it has: a large push may take a while.
         TimeoutStopSec = 120;
+        # Only the server is asked to stop: git and the hooks of a push it still serves end by themselves.
+        KillMode = "mixed";
       };
     };
 

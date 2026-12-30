@@ -6,6 +6,18 @@ What changes from release to release, newest first. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A repository stood still for good after about a thousand pushes**: with some two thousand records in its log, reading the
+  log never ended, and every push with it.
+- **Pushes at the same moment were missing in the log**: the server accepted them, but of twelve at once it recorded only
+  some, and the branches counted as invalid from then on. The log is now written under a lock.
+- **A push cut off before it was recorded** – the server stopped, or the client went away – left the same gap, and its jobs
+  never started. The server now makes up for both ([When the machine stops](docs/server.md#when-the-machine-stops-in-the-middle)).
+- Git's objects and references are written through to the disk before a push is confirmed.
+- Restarting the service no longer cuts off pushes under way: `KillMode=mixed` in `setup/plektaro.service` and in the module
+  for NixOS. Copy the unit again if you set up a machine by hand.
+
 ## [0.1.0] – 2026-12-28
 
 The first release: a Git server with accounts, a web app, pull requests, issues, jobs and approvals that are signed. What each

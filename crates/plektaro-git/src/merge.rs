@@ -193,17 +193,13 @@ impl Repositories {
         let target = format!("refs/heads/{branch}");
         let env = self.hook_env(pusher)?;
         let mut push = git(&path);
-        push.env_remove("PLEKTARO_SERVER_KEY").env_remove("PLEKTARO_PUSHER").env_remove("PLEKTARO_PROPOSAL");
+        for name in crate::HOOK_VARIABLES {
+            push.env_remove(name);
+        }
+        env.tell(push.as_std_mut());
         if let Some(proposal) = proposal {
             push.env("PLEKTARO_PROPOSAL", proposal);
         }
-        if let Some(key) = &env.server_key {
-            push.env("PLEKTARO_SERVER_KEY", key);
-        }
-        if let Some(pusher) = &env.pusher {
-            push.env("PLEKTARO_PUSHER", pusher);
-        }
-        push.envs(env.more.iter().map(|(name, value)| (*name, value)));
         push.args(["push", "--porcelain", "--quiet", "--atomic"])
             .arg(format!("--force-with-lease={target}:{base}"))
             .arg(&path)

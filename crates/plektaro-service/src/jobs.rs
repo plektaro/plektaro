@@ -31,7 +31,11 @@ use kernoid_platform::jobs::{
 };
 use plektaro_core::Repo;
 use plektaro_core::events::{Outcome as DeployOutcome, Payload, Run as CiRun};
-use plektaro_git::{browse::Content, log::log_head};
+use plektaro_git::{
+    GitError,
+    browse::Content,
+    log::{log_head, ref_value},
+};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -42,8 +46,8 @@ use crate::{
     blocking,
     ci::{self, CI_FILE, Event, JobSpec},
     database::{Database, with_pool},
-    load_device,
-    work::{LocalWork, sign_taken},
+    keep_merged, load_device, pushes, with_jobs_file,
+    work::{LocalWork, RefChange, record_noted, sign_taken},
 };
 
 /// What a runner's token starts with.
@@ -58,6 +62,11 @@ const ATTEMPTS: u32 = 3;
 const SECRET_MAX: usize = 48 << 10;
 /// How long a job waits for its approval, in milliseconds: 30 days.
 const WAIT_MAX: i64 = 30 * 24 * 3600 * 1000;
+
+/// How often the server looks for pushes that were left undone.
+const CATCH_UP_EVERY: Duration = Duration::from_secs(60);
+/// After what time a push whose hooks are not through counts as left undone.
+const LEFT_UNDONE: Duration = Duration::from_secs(120);
 
 /// Why something about jobs did not happen.
 #[derive(Debug, thiserror::Error)]
@@ -542,6 +551,98 @@ impl Jobs {
                 true
             )?;
             self.cancel(repo, number).await?;
+        }
+        Ok(())
+    }
+
+    /// After a push: starts the jobs of each branch or tag and the commit it now names, those of the pull requests that
+    /// bring it, and stops what the push made pointless. What it did, to tell the pusher.
+    pub(crate) async fn start_pushed(
+        &self,
+        repo: &Repo,
+        mut moved: Vec<(String, String)>,
+        pusher: Option<&str>,
+    ) -> Result<Vec<String>, AppError> {
+        let mut done = Vec::new();
+        if moved.len() > 20 {
+            done.push("jobs start for the first 20 refs of a push only".into());
+            moved.truncate(20);
+        }
+        for (reference, commit) in moved {
+            let mut started = Vec::new();
+            if let Some(run) = self.start(repo, &reference, &commit, pusher).await? {
+                started.push((run, reference.clone()));
+            }
+            for (pull, run) in self.start_pulls(repo, &reference, &commit, pusher).await? {
+                started.push((run, format!("pull request #{pull}")));
+            }
+            for (run, of) in started {
+                done.push(match self.run(repo, run).await?.error {
+                    Some(why) => format!("NO JOBS for {of}, see run {run}: {}", why.trim()),
+                    None => format!("run {run} of the jobs for {of}"),
+                });
+            }
+            self.supersede(repo, &reference).await?;
+        }
+        Ok(done)
+    }
+
+    /// Finishes what pushes left undone more than `after` ago, as the server or the machine stopped before their
+    /// post-receive hook was through ([`crate::pushes`]): records their moves in the work's log, and starts the jobs of
+    /// the branches and tags that still stand where such a push brought them.
+    pub async fn catch_up(&self, after: Duration) -> Result<(), AppError> {
+        for repo in self.git.repos()? {
+            // What goes wrong with one repository keeps no other waiting.
+            if let Err(error) = self.catch_up_in(&repo, after).await {
+                eprintln!("plektaro: pushes of {}/{}: {error}", repo.owner, repo.name);
+            }
+        }
+        Ok(())
+    }
+
+    async fn catch_up_in(&self, repo: &Repo, after: Duration) -> Result<(), AppError> {
+        let path = self.git.repositories.find(repo)?;
+        let mut left = pushes::noted(&path).map_err(GitError::from)?;
+        left.retain(|noted| noted.age >= after);
+        if left.is_empty() {
+            return Ok(());
+        }
+        let key = self.git.repositories.server_key().map(Path::to_owned);
+        let changes: Vec<RefChange> = left.iter().flat_map(|n| n.push.changes.clone()).collect();
+        let at = path.clone();
+        blocking(move || {
+            if let Some(key) = key {
+                record_noted(&at, &mut load_device(&key)?)?;
+            }
+            keep_merged(&at, &changes)
+        })
+        .await?;
+        for noted in left {
+            let mut stands = Vec::new();
+            for change in &noted.push.changes {
+                let now = ref_value(&path, &change.reference)?;
+                if now.as_deref().and_then(|now| now.strip_prefix("git:")) == Some(change.new.as_str()) {
+                    stands.push(change.clone());
+                }
+            }
+            let mut moved = Vec::new();
+            for (reference, commit) in with_jobs_file(&self.git, repo, &stands).await? {
+                // Its hook may have come that far.
+                let had: i64 = with_pool!(&self.database, pool => {
+                    sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM plektaro_runs WHERE owner = $1 AND name = $2 AND reference = $3
+                         AND commit_id = $4 AND pull IS NULL AND created >= $5",
+                    )
+                    .bind(&repo.owner).bind(&repo.name).bind(&reference).bind(&commit).bind(noted.at)
+                    .fetch_one(pool).await.map_err(failed)?
+                });
+                if had == 0 {
+                    moved.push((reference, commit));
+                }
+            }
+            self.start_pushed(repo, moved, noted.push.by.pusher.as_deref()).await?;
+            std::fs::remove_file(&noted.file).map_err(GitError::from)?;
+            eprintln!("plektaro: finished a push to {}/{} that was left undone", repo.owner, repo.name);
         }
         Ok(())
     }
@@ -1245,7 +1346,14 @@ impl Jobs {
 
     /// Looks after the jobs until the server stops: every other second, and when there are news.
     pub async fn look_after(self) {
+        let mut caught_up: Option<std::time::Instant> = None;
         while !self.stopping.is_cancelled() {
+            if caught_up.is_none_or(|at| at.elapsed() >= CATCH_UP_EVERY) {
+                if let Err(error) = self.catch_up(LEFT_UNDONE).await {
+                    eprintln!("plektaro: pushes: {error}");
+                }
+                caught_up = Some(std::time::Instant::now());
+            }
             if let Err(error) = self.round().await {
                 eprintln!("plektaro: jobs: {error}");
             }

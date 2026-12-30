@@ -14,15 +14,18 @@ use plektaro_core::{
 use plektaro_git::{
     GitError,
     log::{
-        LOG_REF, MERGED_REFS, Merged, append_log, is_ancestor, is_sha256, keep_commit, log_files_at, log_head,
-        log_rewrites_since, merge_log, ref_value,
+        LOG_REF, MERGED_REFS, Merged, append_log, is_ancestor, is_sha256, keep_commit, lock_log, log_files_at,
+        log_head, log_rewrites_since, merge_log, ref_value,
     },
     merge,
 };
 
 use kernoid_core::log::EventHash;
 
-use crate::AppError;
+use crate::{
+    AppError,
+    pushes::{self, By, Push},
+};
 
 /// The log of a work in a Git repository on this device (`refs/plektaro/log`), replayed against its rules – what
 /// `plk verify` answers from.
@@ -271,32 +274,36 @@ impl ServerPush {
         let proposal = std::env::var("PLEKTARO_PROPOSAL").ok().filter(|p| !p.is_empty());
         Ok(Some(ServerPush { device, pusher, proposal }))
     }
+
+    fn by(&self) -> By {
+        By { pusher: self.pusher.clone(), proposal: self.proposal.clone() }
+    }
 }
 
-/// The `ref_update`s a server signs for a push, on top of `work`'s log: one for every move that no allowed
+/// The `ref_update`s a server signs for a push, on top of `log`: one for every move that no allowed
 /// `ref_update` attests yet – by the pusher (`by`), or by the work itself where the pusher is no person of it and the
 /// ref is not protected. A move the rules do not allow either way gets none. The log with them, the refs they
 /// attest, and why the rules allow the others not, as far as the server tried. As every candidate is replayed by the
 /// verifier, a server whose key the work did not add signs nothing.
 fn server_moves(
-    work: &LocalWork,
-    server: &mut ServerPush,
+    mut log: WorkLog,
+    device: &mut Device,
+    push: &By,
     changes: &[RefChange],
 ) -> (WorkLog, Vec<String>, BTreeMap<String, String>) {
-    let mut log = work.log.clone();
     let mut attested = Vec::new();
     let mut refused = BTreeMap::new();
-    if work.verifier.rules().is_none() {
+    let mut verifier = Verifier::new(&log);
+    if verifier.rules().is_none() {
         return (log, attested, refused);
     }
-    let mut verifier = Verifier::new(&log);
-    for change in changes.iter().filter(|c| c.reference != LOG_REF && !c.reference.starts_with(MERGED_REFS)) {
+    for change in changes.iter().filter(|c| c.recorded()) {
         let (from, to) = (RefChange::value(&change.old), RefChange::value(&change.new));
         if verifier.way(&change.reference, from.as_deref(), to.as_deref()).is_some() {
             continue;
         }
-        let mut whom = vec![server.pusher.clone()];
-        if server.pusher.is_some() {
+        let mut whom = vec![push.pusher.clone()];
+        if push.pusher.is_some() {
             whom.push(None);
         }
         for by in whom {
@@ -306,9 +313,9 @@ fn server_moves(
                 from: from.clone(),
                 to: to.clone(),
                 by,
-                proposal: server.proposal.clone(),
+                proposal: push.proposal.clone(),
             };
-            let Ok(id) = server.device.write(&mut trial, now_ms(), &payload) else { break };
+            let Ok(id) = device.write(&mut trial, now_ms(), &payload) else { break };
             let checked = Verifier::new(&trial);
             // Without a move, the work did not take the server's key: no reason of the rules.
             let Some(allowed) = checked.moves().iter().find(|m| m.event == id).map(|m| m.allowed.clone()) else {
@@ -333,9 +340,9 @@ fn server_moves(
 }
 
 /// The log with the server's head of it added (KPR 0013, 3), if the work takes the server's key.
-fn with_head(mut log: WorkLog, server: &mut ServerPush) -> Option<WorkLog> {
+fn with_head(mut log: WorkLog, server: &mut Device) -> Option<WorkLog> {
     let head = Payload::head_of(log.events());
-    let id = server.device.write(&mut log, now_ms(), &head).ok()?;
+    let id = server.write(&mut log, now_ms(), &head).ok()?;
     let checked = Verifier::new(&log);
     let taken =
         checked.heads().iter().any(|h| h.event == id) && !checked.problems().iter().any(|p| p.event == Some(id));
@@ -345,28 +352,72 @@ fn with_head(mut log: WorkLog, server: &mut ServerPush) -> Option<WorkLog> {
 /// After a push, as a server's post-receive hook: writes the `ref_update`s the server signs for it into
 /// `refs/plektaro/log` (RFC 0001, 7.3), and a head of the log as it now is (RFC 0001, 10). What it wrote, to tell the
 /// pusher.
+///
+/// Earlier moves of the same refs that are not in the log – their push came just before, or the server stopped before
+/// it recorded them – are signed first, by their notes ([`crate::pushes`]): signed after it, or not at all, they would
+/// leave a gap.
 pub fn post_receive(repo: &Path, changes: &[RefChange], server: &mut ServerPush) -> Result<Vec<String>, AppError> {
-    // Of two pushes of one ref right after each other, the second may get here first; signed before the first, it would
-    // leave a gap in the ref's moves. If the first does not come, there is a gap.
-    for _ in 0..20 {
-        let work = LocalWork::open(repo)?;
-        let early = |c: &RefChange| {
-            let (from, to) = (RefChange::value(&c.old), RefChange::value(&c.new));
-            work.verifier.stands_elsewhere(&c.reference, from.as_deref())
-                && work.verifier.way(&c.reference, from.as_deref(), to.as_deref()).is_none()
-        };
-        if !changes.iter().any(early) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    // Another push may move the log at the same time; then the moves are signed again on top of it.
+    record(repo, Some((&server.by(), changes)), &mut server.device)
+}
+
+/// Records what the notes say of the refs as they stand now, without a push of its own.
+pub(crate) fn record_noted(repo: &Path, server: &mut Device) -> Result<(), AppError> {
+    record(repo, None, server).map(|_| ())
+}
+
+fn record(repo: &Path, push: Option<(&By, &[RefChange])>, server: &mut Device) -> Result<Vec<String>, AppError> {
+    let _held = lock_log(repo)?;
+    // Something else may move the log all the same, such as a push of it; then the moves are signed again on top of it.
     for _ in 0..5 {
         let work = LocalWork::open(repo)?;
         if work.verifier.rules().is_none() {
             return Ok(Vec::new());
         }
-        let (log, attested, _) = server_moves(&work, server, changes);
+        let noted = pushes::noted(repo).map_err(GitError::from)?;
+        let mut log = work.log.clone();
+        // What came before: up to where this push found its refs, or up to where they stand.
+        let mut ends = Vec::new();
+        match push {
+            Some((_, changes)) => ends.extend(changes.iter().map(|c| (c.reference.clone(), c.old.clone()))),
+            None => {
+                let mut names: Vec<_> = noted.iter().flat_map(|n| &n.push.changes).map(|c| &c.reference).collect();
+                names.sort();
+                names.dedup();
+                for name in names {
+                    let at = ref_value(repo, name)?;
+                    let at = at.as_deref().map_or("0", |at| at.strip_prefix("git:").unwrap_or(at)).to_owned();
+                    ends.push((name.clone(), at));
+                }
+            }
+        }
+        let mut earlier = 0;
+        for (reference, at) in &ends {
+            let known = |at: &str| work.verifier.stands_at(reference, RefChange::value(at).as_deref());
+            for (by, change) in pushes::way_to(&noted, reference, at, known) {
+                let (with, attested, _) = server_moves(log, server, by, std::slice::from_ref(change));
+                (log, earlier) = (with, earlier + attested.len());
+            }
+        }
+        let mut done = Vec::new();
+        if let Some((by, changes)) = push {
+            // A later push of the ref may have recorded this one already, from its note.
+            let verifier = Verifier::new(&log);
+            let open = |c: &&RefChange| {
+                let (from, to) = (RefChange::value(&c.old), RefChange::value(&c.new));
+                let past = verifier.stands_elsewhere(&c.reference, from.as_deref())
+                    && verifier
+                        .moves()
+                        .iter()
+                        .any(|m| m.allowed.is_ok() && m.reference == c.reference && m.from == from && m.to == to);
+                !past
+            };
+            let open: Vec<RefChange> = changes.iter().filter(open).cloned().collect();
+            let (with, attested, _) = server_moves(log, server, by, &open);
+            log = with;
+            done.extend(attested.into_iter().map(|r| format!("signed the move of {r}")));
+        } else if earlier == 0 {
+            return Ok(done);
+        }
         let Some(log) = with_head(log, server) else {
             // A work that does not take the server's key gets nothing signed by it.
             return Ok(Vec::new());
@@ -374,7 +425,6 @@ pub fn post_receive(repo: &Path, changes: &[RefChange], server: &mut ServerPush)
         let files: Vec<_> = log.files().collect();
         match append_log(repo, work.head.as_deref(), &files, "Record a push") {
             Ok(_) => {
-                let mut done: Vec<String> = attested.into_iter().map(|r| format!("signed the move of {r}")).collect();
                 done.push("signed a head of the log".into());
                 return Ok(done);
             }
@@ -383,6 +433,22 @@ pub fn post_receive(repo: &Path, changes: &[RefChange], server: &mut ServerPush)
         }
     }
     Err(AppError::Work("the log kept moving; the push is not recorded".into()))
+}
+
+/// Notes a push that pre-receive lets through, before its refs move ([`crate::pushes`]). A hook that no server runs
+/// (`PLEKTARO_PUSH` names no push) notes nothing.
+pub fn note_push(repo: &Path, changes: &[RefChange], server: Option<&ServerPush>) -> Result<(), AppError> {
+    let Ok(id) = std::env::var("PLEKTARO_PUSH") else { return Ok(()) };
+    let push = Push { by: server.map(ServerPush::by).unwrap_or_default(), changes: changes.to_vec() };
+    pushes::note(repo, &id, &push)
+        .map_err(|error| AppError::Work(format!("the server cannot note the push, so it does not take it: {error}")))
+}
+
+/// The push this hook runs for is recorded and its jobs are started.
+pub fn push_done(repo: &Path) {
+    if let Ok(id) = std::env::var("PLEKTARO_PUSH") {
+        pushes::done(repo, &id);
+    }
 }
 
 /// After a push, as a server's post-receive hook, once the moves are in the log: keeps the commits of proposals that
@@ -421,7 +487,8 @@ pub fn add_record(
     record: &[u8],
     check: impl Fn(&Verifier, &str, &Payload) -> Result<(), String>,
 ) -> Result<Taken, AppError> {
-    // Another push may move the log at the same time; then the record is added again on top of it.
+    let _held = lock_log(repo)?;
+    // A push of the log may move it all the same; then the record is added again on top of it.
     for _ in 0..5 {
         let work = LocalWork::open(repo)?;
         if work.verifier.rules().is_none() {
@@ -508,6 +575,7 @@ pub(crate) fn sign_taken(
     check: impl Fn(&Verifier, &str) -> Result<(), String>,
 ) -> Result<String, AppError> {
     let key = device.key_id();
+    let _held = lock_log(repo)?;
     for _ in 0..5 {
         let work = LocalWork::open(repo)?;
         if work.verifier.rules().is_none() {
@@ -567,7 +635,7 @@ pub fn merge_remote_log(repo: &Path, remote: &str) -> Result<String, AppError> {
 }
 
 /// A ref a push moves: from `old` to `new`, object ids as git writes them, all zeros for none.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RefChange {
     /// Where it stood.
     pub old: String,
@@ -583,6 +651,11 @@ impl RefChange {
         let mut parts = line.split(' ');
         let (old, new, reference) = (parts.next()?, parts.next()?, parts.next()?);
         Some(RefChange { old: old.into(), new: new.into(), reference: reference.into() })
+    }
+
+    /// Whether its moves are recorded: not those of the log itself, nor of what is kept beside it.
+    fn recorded(&self) -> bool {
+        self.reference != LOG_REF && !self.reference.starts_with(MERGED_REFS)
     }
 
     fn value(id: &str) -> Option<String> {
@@ -633,7 +706,8 @@ pub fn pre_receive(repo: &Path, changes: &[RefChange], server: Option<&mut Serve
     let merged = merged.and_then(|id| work.verifier.proposal(&id)).map(|p| p.head.clone());
     let (by_server, why_not) = match server {
         Some(server) => {
-            let (_, attested, refused) = server_moves(&work, server, changes);
+            let by = server.by();
+            let (_, attested, refused) = server_moves(work.log.clone(), &mut server.device, &by, changes);
             (attested, refused)
         }
         None => Default::default(),
