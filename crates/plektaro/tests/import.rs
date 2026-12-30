@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `plektaro import` from a GitHub made up here: its API and, as plain files, its Git repository – a SHA-1 one. With
-//! `PLEKTARO_TEST_DATABASE_URL` against PostgreSQL, otherwise against SQLite in the folder.
+//! `PLEKTARO_TEST_DATABASE_URL` against PostgreSQL, otherwise against SQLite in the folder; with `PLEKTARO_TEST_S3_URL`
+//! large files are kept in S3.
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -10,9 +11,17 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const PLEKTARO: &str = env!("CARGO_BIN_EXE_plektaro");
 const TOKEN: &str = "a-token-of-the-test";
+/// A file in Git LFS there, and one of a release.
+const MODEL: &[u8] = b"a model, larger than its pointer would be if it were one";
+const TOOL: &[u8] = b"\x7fELF, nearly";
+
+fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
 
 fn text(output: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
@@ -41,6 +50,14 @@ impl Drop for Server {
     }
 }
 
+/// What the server says at an address, and whether it was found.
+fn fetch(address: &str, path: &str) -> (bool, Vec<u8>) {
+    let output = Command::new("curl").args(["-sSL", "-w", "%{http_code}", &format!("http://{address}{path}")]).output();
+    let mut body = output.unwrap().stdout;
+    let code = body.split_off(body.len() - 3);
+    (code == b"200", body)
+}
+
 fn get(address: &str, path: &str) -> Value {
     let mut stream = TcpStream::connect(address).unwrap();
     write!(stream, "GET /api/v1{path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n").unwrap();
@@ -51,20 +68,52 @@ fn get(address: &str, path: &str) -> Value {
 }
 
 /// Answers as GitHub's API below `/api` and gives the files of `repo` below `/octo/Notes.git`; without the token, 404.
+/// The files of releases and of Git LFS are elsewhere, at another host below `/files`: they must be asked for without it.
 fn github(listener: TcpListener, repo: PathBuf, answers: Vec<(String, String, Value)>) {
     let base = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
-            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok);
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut lines = reader.by_ref().lines().map_while(Result::ok);
             let Some(first) = lines.next() else { continue };
             let head: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
+            let sent =
+                head.iter().find_map(|l| l.to_lowercase().strip_prefix("content-length: ")?.parse::<usize>().ok());
+            let mut asked = vec![0; sent.unwrap_or(0)];
+            reader.read_exact(&mut asked).unwrap();
             let path = first.split(' ').nth(1).unwrap().to_owned();
             let bare = path.split('?').next().unwrap();
             let bearer = head.iter().any(|l| l.eq_ignore_ascii_case(&format!("authorization: Bearer {TOKEN}")));
             // x-access-token:<TOKEN>
             let basic = head.iter().any(|l| l.to_lowercase().starts_with("authorization: basic "));
+            let elsewhere = base.replace("127.0.0.1", "localhost");
             let answer = match bare.strip_prefix("/octo/Notes.git/") {
+                // One file is there, all others are not.
+                Some("info/lfs/objects/batch") if basic => {
+                    let asked: Value = serde_json::from_slice(&asked).unwrap();
+                    let objects = asked["objects"].as_array().unwrap().iter().map(|object| {
+                        match object["oid"] == sha256(MODEL) {
+                            true => json!({"oid": object["oid"], "size": object["size"], "actions":
+                                {"download": {"href": format!("{elsewhere}/files/model"), "header": {"X-Key": "k"}}}}),
+                            false => json!({"oid": object["oid"], "error": {"code": 404, "message": "gone"}}),
+                        }
+                    });
+                    let objects: Vec<Value> = objects.collect();
+                    Some((String::new(), json!({"objects": objects}).to_string().into_bytes()))
+                }
+                None if bare.starts_with("/files/") => {
+                    let secret = head.iter().any(|l| l.to_lowercase().starts_with("authorization:"));
+                    let key = head.iter().any(|l| l.eq_ignore_ascii_case("x-key: k"));
+                    match bare {
+                        "/files/model" if key && !secret => Some((String::new(), MODEL.to_vec())),
+                        "/files/tool" if !secret => Some((String::new(), TOOL.to_vec())),
+                        _ => None,
+                    }
+                }
+                None if bearer && bare.contains("/releases/assets/") => {
+                    Some((format!("Location: {elsewhere}/files/tool\r\n"), Vec::new()))
+                }
                 Some(file) if basic => std::fs::read(repo.join(file)).ok().map(|body| (String::new(), body)),
                 None if bearer => answers
                     .iter()
@@ -79,6 +128,7 @@ fn github(listener: TcpListener, repo: PathBuf, answers: Vec<(String, String, Va
                 _ => None,
             };
             let (status, (link, body)) = match answer {
+                Some(answer) if answer.0.starts_with("Location") => ("302 Found", answer),
                 Some(answer) => ("200 OK", answer),
                 None => ("404 Not Found", (String::new(), b"{}".to_vec())),
             };
@@ -108,7 +158,13 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
         git(&work, &["commit", "-q", "-m", file]);
         git(&work, &["rev-parse", "HEAD"])
     };
+    let pointer =
+        |oid: &str, size: usize| format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {size}\n");
+    std::fs::write(work.join("model.bin"), pointer(&sha256(MODEL), MODEL.len())).unwrap();
+    std::fs::write(work.join("lost.bin"), pointer(&"0".repeat(64), 7)).unwrap();
     commit("a.txt");
+    // Only in the history: it comes over all the same.
+    std::fs::remove_file(work.join("model.bin")).unwrap();
     git(&work, &["checkout", "-q", "-b", "gone"]);
     let gone = commit("b.txt");
     git(&work, &["checkout", "-q", "trunk"]);
@@ -158,7 +214,31 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
         issue
     };
     let bug = json!({"name": "bug", "color": "D73A4A", "description": "Broken"});
+    let asset = |name: &str, digest: Option<&str>| {
+        json!({"name": name, "url": format!("{hub}{repo}/releases/assets/1"), "size": TOOL.len(), "state": "uploaded",
+            "browser_download_url": "http://127.0.0.1:1/only-without-a-token",
+            "digest": digest})
+    };
+    let release = |tag: &str, more: Value| {
+        let mut release = json!({"tag_name": tag, "name": "", "body": "New.\r\n", "draft": false, "prerelease": false,
+            "author": user("Octocat"), "created_at": at, "published_at": later(5), "assets": []});
+        release.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        release
+    };
+    let digest = format!("sha256:{}", sha256(TOOL));
     let answers = vec![
+        (
+            format!("{repo}/releases"),
+            String::new(),
+            json!([
+                release("untagged-1", json!({"draft": true, "published_at": null})),
+                release(
+                    "v1",
+                    json!({"name": "The first", "prerelease": true,
+                    "assets": [asset("tool", Some(&digest)), asset("tool-old", None), asset("a b", None)]})
+                ),
+            ]),
+        ),
         (
             repo.to_owned(),
             String::new(),
@@ -230,6 +310,8 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
     let data = root.join("data");
     let database = std::env::var("PLEKTARO_TEST_DATABASE_URL").ok();
     let database: Vec<&str> = database.iter().flat_map(|url| ["--database", url]).collect();
+    let s3 = std::env::var("PLEKTARO_TEST_S3_URL").ok();
+    let blobs: Vec<&str> = s3.iter().flat_map(|url| ["--blobs", url]).collect();
     let plektaro = |args: &[&str]| {
         let mut command = Command::new(PLEKTARO);
         command.args(args).args(["--data", data.to_str().unwrap()]).args(&database).env("GITHUB_TOKEN", TOKEN);
@@ -238,14 +320,14 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
     assert!(plektaro(&["account", "add", &ada]).output().unwrap().status.success());
 
     // The server runs already: the import needs no restart, and its repository is checked as any other.
-    let mut server = plektaro(&["serve", "--port", "0"]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut server = plektaro(&["serve", "--port", "0"]).args(&blobs).stdout(Stdio::piped()).spawn().unwrap();
     let mut line = String::new();
     BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
     let address = line.split("http://").nth(1).unwrap().split(' ').next().unwrap().to_owned();
     let _server = Server(server);
 
     let (api, into, person) = (format!("{hub}/api"), format!("{ada}/notes"), format!("octocat={ada}"));
-    let import = |args: &[&str]| plektaro(&[&["import", "--api", &api], args].concat()).output().unwrap();
+    let import = |args: &[&str]| plektaro(&[&["import", "--api", &api], args].concat()).args(&blobs).output().unwrap();
     for (args, why) in [
         (&["octo/Notes", "--into", "nobody-here/notes"][..], "nobody-here"),
         (&["octo/Other", "--into", &into], "not found"),
@@ -260,6 +342,15 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
     let said = text(&output);
     assert!(said.contains("3 issues, 4 pull requests, 4 comments and reviews – public"), "{said}");
     assert!(!said.contains(TOKEN));
+    for line in [
+        "1 releases, 1 files in Git LFS",
+        "commits and tags have new ids",
+        "left out: the draft of the release untagged-1",
+        "left out: the file \"a b\" of the release v1",
+        &format!("left out: the file {} in Git LFS", "0".repeat(64)),
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
     let output = import(&["octo/Notes", "--into", &into]);
     assert!(!output.status.success() && text(&output).contains("exists"), "{}", text(&output));
     let left = std::fs::read_dir(data.join(".plektaro")).unwrap().flatten();
@@ -281,22 +372,48 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
     assert_eq!((&one["issue"]["labels"], &one["comments"][0]["body"]), (&json!(["bug"]), &json!("Me too")));
     assert_eq!(one["issue"]["created"], 1714557600);
 
+    // Every commit has a new id, and is found by the old one; the table tells.
+    let table = String::from_utf8(fetch(&address, &format!("/api/v1/repos/{into}/former-ids")).1).unwrap();
+    let now = |old: &str| {
+        let id = table.lines().find_map(|line| line.strip_prefix(old)).unwrap().trim();
+        assert_eq!(id.len(), 64);
+        id.to_owned()
+    };
+    let shown = repo(&format!("/commits/{merged}"));
+    assert_eq!((&shown["commit"]["id"], &shown["former"]), (&json!(now(&merged)), &json!(merged)));
+    assert_eq!(repo(&format!("/commits?ref={gone}"))[0]["id"], json!(now(&gone)));
+
     // The merged pull request shows what it brought, though its branch is gone.
     let two = repo("/pulls/2");
-    assert_eq!((&two["pull"]["state"], &two["pull"]["head_commit"]), (&json!("merged"), &json!(gone)));
+    assert_eq!((&two["pull"]["state"], &two["pull"]["head_commit"]), (&json!("merged"), &json!(now(&gone))));
+    assert_eq!(two["reviews"][0]["commit"], json!(now(&gone)));
     assert_eq!((&two["compare"]["total"], &two["reviews"].as_array().unwrap().len()), (&json!(1), &1));
     assert_eq!((&two["comments"][0]["line"], &two["comments"][1]["body"]), (&json!(1), &json!("Nice")));
     assert_eq!(repo("/pulls/2/diff")["files"][0]["new_path"], "b.txt");
     // Open ones can be merged; one from another copy has a branch of its own now.
     assert_eq!(repo("/pulls/4")["compare"]["mergeable"]["clean"], true);
     let five = repo("/pulls/5");
-    assert_eq!((&five["pull"]["head"], &five["compare"]["head_commit"]), (&json!("github-pull-5"), &json!(theirs)));
+    assert_eq!(
+        (&five["pull"]["head"], &five["compare"]["head_commit"]),
+        (&json!("github-pull-5"), &json!(now(&theirs)))
+    );
     let six = repo("/pulls/6");
     assert_eq!((&six["pull"]["head"], &six["compare"]), (&json!("x:trunk"), &Value::Null));
 
-    // The repository: SHA-1 as it was, its default branch, and pushes to it go through the server's hook.
+    // The release with its files, and the file in Git LFS.
+    let releases = repo("/releases");
+    assert_eq!(releases.as_array().unwrap().len(), 1);
+    let first = &releases[0];
+    assert_eq!((&first["title"], &first["commit"]), (&json!("The first"), &json!(now(&merged))));
+    assert_eq!((&first["prerelease"], &first["author"], &first["notes"]), (&json!(true), &json!(ada), &json!("New.")));
+    assert_eq!((&first["files"].as_array().unwrap().len(), &first["files"][1]["name"]), (&2, &json!("tool-old")));
+    for file in ["tool", "tool-old"] {
+        assert_eq!(fetch(&address, &format!("/{into}/releases/download/v1/{file}")), (true, TOOL.to_vec()));
+    }
+
+    // The repository: SHA-256 now, its default branch, and pushes to it go through the server's hook.
     let refs = repo("/refs");
-    assert_eq!((&refs["default"], &refs["tags"][0]["commit"]), (&json!("trunk"), &json!(merged)));
+    assert_eq!((&refs["default"], &refs["tags"][0]["commit"]), (&json!("trunk"), &json!(now(&merged))));
     let clone = root.join("clone");
     let token = String::from_utf8(plektaro(&["account", "token", &ada]).output().unwrap().stdout).unwrap();
     let url = format!("http://x:{}@{address}/{into}.git", token.trim());
@@ -306,5 +423,38 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
     git(&clone, &["commit", "-q", "-m", "After the import"]);
     git(&clone, &["push", "-q", "origin", "HEAD"]);
     git(&there, &["fsck", "--strict"]);
+    assert_eq!(git(&there, &["rev-parse", "--show-object-format"]), "sha256");
+    let asked = json!({"operation": "download", "objects": [{"oid": sha256(MODEL), "size": MODEL.len()}]}).to_string();
+    let batch = format!("http://{address}/{into}.git/info/lfs/objects/batch");
+    let json = "Content-Type: application/vnd.git-lfs+json";
+    let output = Command::new("curl").args(["-sS", "-H", json, "-d", &asked, &batch]).output().unwrap();
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let link = answer["objects"][0]["actions"]["download"]["href"].as_str().unwrap_or_else(|| panic!("{answer}"));
+    assert_eq!(Command::new("curl").args(["-sS", link]).output().unwrap().stdout, MODEL);
+
+    // It can have rules now: they confirm what was imported, and a clone checks it.
+    let rules = root.join("rules.json");
+    let of = json!({"rules": {"group": "all"}, "members": {"group": "all"}, "groups": {"all": [ada]},
+        "protect": [{"refs": "refs/heads/trunk", "push": {"group": "all"}}]});
+    std::fs::write(&rules, of.to_string()).unwrap();
+    let key = root.join("key");
+    let (rules, key) = (rules.to_str().unwrap(), key.to_str().unwrap());
+    let in_clone = |args: &[&str]| {
+        let output = Command::new(PLEKTARO).args(args).current_dir(&clone).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", text(&output));
+        text(&output)
+    };
+    in_clone(&["key", "new", "--key", key]);
+    let founded = in_clone(&["init", "--key", key, "--name", "notes", "--handle", &ada, "--rules", rules]);
+    assert!(founded.contains("1 refs were here before the rules"), "{founded}");
+    in_clone(&["adopt", "--key", key, "--yes"]);
+    git(&clone, &["push", "-q", "origin", "refs/plektaro/log:refs/plektaro/log"]);
+    in_clone(&["verify", "ref", "refs/heads/trunk"]);
+
+    // On request it keeps the ids it has.
+    let kept = format!("{ada}/kept");
+    let output = import(&["octo/Notes", "--into", &kept, "--keep-ids"]);
+    assert!(output.status.success() && !text(&output).contains("new ids"), "{}", text(&output));
+    assert_eq!(get(&address, &format!("/repos/{kept}/commits/{merged}"))["commit"]["id"], json!(merged));
     let _ = std::fs::remove_dir_all(&root);
 }

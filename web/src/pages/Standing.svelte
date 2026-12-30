@@ -38,7 +38,7 @@
 
 {#if standing?.sha1}
   <section class="panel stack" aria-label="Rules">
-    <p><strong>The rules of this repository cannot be checked.</strong> It uses SHA-1, and they need SHA-256.</p>
+    <p><strong>The rules of this repository cannot be checked.</strong> It uses SHA-1, and they need SHA-256: importing it again converts it.</p>
   </section>
 {:else if open.length > 0}
   <section class="panel stack" aria-label="Rules">

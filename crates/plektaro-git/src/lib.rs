@@ -12,6 +12,7 @@
 
 pub mod backup;
 pub mod browse;
+pub mod convert;
 pub mod import;
 pub mod log;
 pub mod merge;

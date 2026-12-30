@@ -189,9 +189,9 @@ By the maintainer on 2026-12-25, as proposed:
 
 ## 11. Open
 
-- **SHA-1.** Repositories imported from GitHub keep SHA-1, and RFC 0001 takes SHA-256 only. `plk init` refuses them
-  since 2026-12-26; before, it founded a work in which nothing could be verified. A baseline does not change that: it
-  needs a repository converted to SHA-256. Whether the import converts is a question of its own.
+- **SHA-1.** RFC 0001 takes SHA-256 only, and `plk init` refuses SHA-1 repositories since 2026-12-26; before, it founded
+  a work in which nothing could be verified. A baseline does not change that. The import from GitHub converts to SHA-256
+  since 2026-12-30, unless told to keep the ids; a baseline then confirms the converted commits.
 - Whether a baseline should carry evidence of where the commits came from – the address and ids of the old repository,
   or a time stamp (KPR 0015) – rather than only a `note`.
 - `plk verify deploy` looks at the commits of the merge that put the commit in place, not at those of the merges

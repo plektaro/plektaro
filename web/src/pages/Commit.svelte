@@ -44,6 +44,9 @@
       Commit <span class="mono">{commit.id}</span>
       <a href={href([owner, name, "src"], { ref: commit.id })}>Browse the files</a>
     </p>
+    {#if shown.former}
+      <p class="muted">Before it came here it was <span class="mono">{shown.former}</span>.</p>
+    {/if}
     {#if commit.parents.length > 0}
       <p class="muted">
         {commit.parents.length === 1 ? "Parent" : "Parents"}

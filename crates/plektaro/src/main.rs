@@ -148,6 +148,12 @@ kernoid_runtime::commands! {
             /// A file with the token.
             #[arg(long)]
             token_file: Option<PathBuf>,
+            /// A SHA-1 repository stays one, with the ids it has. Without this it becomes a SHA-256 one, with new ids.
+            #[arg(long)]
+            keep_ids: bool,
+            /// Where the server keeps large files, as for serve.
+            #[arg(long, env = "PLEKTARO_BLOBS")]
+            blobs: Option<String>,
             /// The API of a GitHub Enterprise server: https://<host>/api/v3.
             #[arg(long, default = plektaro_service::GITHUB_API)]
             api: String,
@@ -791,7 +797,7 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Command::Import { source, into, data, database, people, private, public, token_file, api } => {
+        Command::Import { source, into, data, database, people, private, public, token_file, keep_ids, blobs, api } => {
             let token = match token_file {
                 Some(file) => Some(std::fs::read_to_string(&file).with_context(|| file.display().to_string())?),
                 None => std::env::var("GITHUB_TOKEN").ok(),
@@ -800,6 +806,7 @@ fn main() -> Result<()> {
             let (owner, name) = into.split_once('/').context("--into is <owner>/<name>")?;
             let into = plektaro_service::Repo::new(owner, name)?;
             let runtime = tokio::runtime::Runtime::new()?;
+            let _inside = runtime.enter();
             let accounts = runtime.block_on(database.accounts(&data))?;
             let mut mapped = std::collections::BTreeMap::new();
             for pair in &people {
@@ -815,7 +822,10 @@ fn main() -> Result<()> {
             }
             let private = (private || public).then_some(private);
             let git = Workspace::open_beside(&data, std::env::current_exe()?)?.git()?;
-            let what = Import { api, source, token, into, private, people: mapped };
+            let lfs = plektaro_service::Blobs::open(&data, blobs.as_deref())?;
+            let release_files = plektaro_service::Blobs::open_releases(&data, blobs.as_deref())?;
+            let people = mapped;
+            let what = Import { api, source, token, into, private, people, keep_ids, lfs, release_files };
             let done = runtime.block_on(import(&git, accounts.database(), &what, &|line| eprintln!("{line}")))?;
             println!(
                 "{owner}/{name}: {} issues, {} pull requests, {} comments and reviews – {}",
@@ -824,10 +834,17 @@ fn main() -> Result<()> {
                 done.comments,
                 if done.private { "private" } else { "public" }
             );
-            if done.lfs {
+            if done.releases > 0 || done.lfs > 0 {
+                println!("{} releases, {} files in Git LFS", done.releases, done.lfs);
+            }
+            if done.renamed > 0 {
                 println!(
-                    "It has files in Git LFS, which are not imported: `git lfs fetch --all` there, `git lfs push --all` here."
+                    "converted to SHA-256: {} commits and tags have new ids, and are still found by the old ones",
+                    done.renamed
                 );
+            }
+            for what in &done.left_out {
+                eprintln!("left out: {what}");
             }
         }
         Command::Backup { data, to, keep, database, blobs } => {

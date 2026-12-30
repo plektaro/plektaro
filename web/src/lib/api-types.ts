@@ -408,6 +408,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/repos/{owner}/{name}/former-ids": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The commits and annotated tags of a repository that was converted to SHA-256 on its import: a line for each, its
+         *     former id and the one of now. Nothing for any other repository.
+         */
+        get: operations["former_ids"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repos/{owner}/{name}/issues": {
         parameters: {
             query?: never;
@@ -1125,6 +1145,8 @@ export interface components {
             commit: components["schemas"]["CommitView"];
             /** @description What it changed. */
             diff: components["schemas"]["DiffView"];
+            /** @description Its SHA-1 before the repository was converted to SHA-256 on its import. It can be asked for by that, too. */
+            former?: string | null;
         };
         /** @description A commit. */
         CommitView: {
@@ -3521,6 +3543,36 @@ export interface operations {
                 };
             };
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    former_ids: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

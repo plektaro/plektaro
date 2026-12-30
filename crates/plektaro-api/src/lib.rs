@@ -84,6 +84,7 @@ pub use releases::{ReleaseFileView, ReleaseView};
         browse::raw,
         browse::commits,
         browse::commit,
+        browse::former_ids,
         pulls::compare,
         pulls::pulls,
         pulls::create_pull,
@@ -329,6 +330,8 @@ struct Shared {
     jobs: Option<Jobs>,
     /// The releases, if the server keeps them.
     releases: Option<Releases>,
+    /// What commits were called before their repository was converted.
+    former: Option<plektaro_service::FormerIds>,
     /// Kernoid's routes for the runners of `jobs`.
     queue: Option<Router>,
 }
@@ -379,6 +382,14 @@ fn token(headers: &HeaderMap) -> Option<String> {
 impl Shared {
     fn git(&self) -> Result<&Git, AppError> {
         self.git.as_ref().ok_or(AppError::NoRepositories)
+    }
+
+    /// The id a commit has now, if `id` is one from before its repository was converted.
+    async fn id_now(&self, repo: &plektaro_core::Repo, id: String) -> Result<String, ApiError> {
+        match &self.former {
+            Some(former) if id.len() == 40 => Ok(former.now(repo, &id).await?.unwrap_or(id)),
+            _ => Ok(id),
+        }
     }
 
     /// Who sent a request – from its access token, or from the session of the web app (with the check against
@@ -968,6 +979,7 @@ pub fn router_full(
         .route("/repos/{owner}/{name}/raw", get(browse::raw))
         .route("/repos/{owner}/{name}/commits", get(browse::commits))
         .route("/repos/{owner}/{name}/commits/{id}", get(browse::commit))
+        .route("/repos/{owner}/{name}/former-ids", get(browse::former_ids))
         .route("/repos/{owner}/{name}/compare", get(pulls::compare))
         .route("/repos/{owner}/{name}/pulls", get(pulls::pulls).post(pulls::create_pull))
         .route("/repos/{owner}/{name}/pulls/{number}", get(pulls::pull).patch(pulls::change_pull))
@@ -1053,6 +1065,7 @@ pub fn router_full(
     let queue = jobs.as_ref().map(jobs::queue_routes);
     let shared = Shared {
         queue,
+        former: pulls.as_ref().map(Pulls::former_ids),
         git: workspace.git().ok(),
         accounts,
         login,

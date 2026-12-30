@@ -15,6 +15,7 @@ categories = ["development-tools"]
 [dependencies]
 plektaro-core.workspace = true
 kernoid-codec = { workspace = true, features = ["deflate"] }
+sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 

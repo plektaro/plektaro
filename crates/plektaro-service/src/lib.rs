@@ -15,6 +15,7 @@ pub use ci::RESULTS;
 pub use ci::Shared;
 pub use database::{Database, DatabaseError, database_file, database_url, database_url_file};
 pub use deploy::{DeployRequest, report_deployment, request_deployment, wait_for_approval};
+pub use former::FormerIds;
 pub use import::{GITHUB_API, Import, ImportError, Imported, import};
 pub use issues::{
     ISSUES_PAGE, Issue, IssueChange, IssueComment, IssueError, IssueFilter, IssueState, Issues, Label, closed_by_text,
@@ -35,7 +36,7 @@ pub use plektaro_core::{
     verify::{Answer, Deployment, GivenApproval, KnownKey, Outcome, Proposal, Verifier},
 };
 use plektaro_git::Repositories;
-pub use plektaro_git::{GitError, Service, browse, merge};
+pub use plektaro_git::{GitError, Service, browse, import::Pointer, merge};
 pub use pulls::{Comment, Place, Pull, PullError, PullState, Pulls, Review, Side, Signature, TEXT_MAX, Verdict};
 pub use releases::{
     NewRelease, RELEASES_PAGE, Release, ReleaseChange, ReleaseError, ReleaseFile, Releases, is_file_name,
@@ -56,6 +57,7 @@ mod checked;
 mod ci;
 mod database;
 mod deploy;
+mod former;
 mod import;
 mod issues;
 mod jobs;

@@ -303,6 +303,9 @@ pub struct CommitDiffView {
     pub commit: CommitView,
     /// What it changed.
     pub diff: DiffView,
+    /// Its SHA-1 before the repository was converted to SHA-256 on its import. It can be asked for by that, too.
+    #[serde(default)]
+    pub former: Option<String>,
 }
 
 /// Where in a repository.
@@ -377,9 +380,9 @@ pub(crate) async fn may(
 }
 
 /// The commit `reference` names, or the default branch's.
-async fn commit_of(git: &Git, repo: &Repo, reference: Option<&str>) -> Result<String, ApiError> {
+async fn commit_of(shared: &Shared, git: &Git, repo: &Repo, reference: Option<&str>) -> Result<String, ApiError> {
     let reference = match reference {
-        Some(reference) => reference.to_owned(),
+        Some(reference) => shared.id_now(repo, reference.to_owned()).await?,
         None => git.references(repo).await?.default.ok_or_else(|| not_found("the repository is empty"))?,
     };
     git.resolve(repo, &reference).await?.ok_or_else(|| not_found(format!("no branch, tag or commit {reference}")))
@@ -416,7 +419,7 @@ pub(crate) async fn contents(
     Query(at): Query<At>,
 ) -> Result<Json<ContentView>, ApiError> {
     let (git, repo) = readable(&shared, &method, &headers, &owner, &name).await?;
-    let commit = commit_of(git, &repo, at.reference.as_deref()).await?;
+    let commit = commit_of(&shared, git, &repo, at.reference.as_deref()).await?;
     let path = browse::tree_path(at.path.as_deref().unwrap_or_default()).map_err(plektaro_service::AppError::from)?;
     let content = git.content(&repo, &commit, path).await?.ok_or_else(|| not_found(format!("nothing at {path}")))?;
     let path = path.to_owned();
@@ -439,14 +442,9 @@ pub(crate) async fn contents(
     }))
 }
 
-/// The file a pointer of Git LFS stands for (its specification, v1: `version`, `oid sha256:…`, `size`).
+/// The file a pointer of Git LFS stands for.
 fn lfs_pointer(text: &str) -> Option<LfsPointer> {
-    if text.len() > 1024 || !text.starts_with("version https://git-lfs.github.com/spec/v1\n") {
-        return None;
-    }
-    let oid = text.lines().find_map(|line| line.strip_prefix("oid sha256:"))?;
-    let size = text.lines().find_map(|line| line.strip_prefix("size "))?.parse().ok()?;
-    plektaro_service::valid_oid(oid).then(|| LfsPointer { oid: oid.to_owned(), size })
+    plektaro_service::Pointer::read(text).map(|found| LfsPointer { oid: found.oid, size: found.size })
 }
 
 /// A file at a commit as it is, to download. It is never shown as a page of this server: whatever it holds, it comes
@@ -463,7 +461,7 @@ pub(crate) async fn raw(
     Query(at): Query<At>,
 ) -> Result<Response, ApiError> {
     let (git, repo) = readable(&shared, &method, &headers, &owner, &name).await?;
-    let commit = commit_of(git, &repo, at.reference.as_deref()).await?;
+    let commit = commit_of(&shared, git, &repo, at.reference.as_deref()).await?;
     let path = at.path.unwrap_or_default();
     let (size, stdout) = git.raw(&repo, &commit, &path).await?.ok_or_else(|| not_found(format!("no file {path}")))?;
     let file = path.rsplit('/').next().unwrap_or("file");
@@ -494,7 +492,7 @@ pub(crate) async fn commits(
     Query(page): Query<Page>,
 ) -> Result<Json<Vec<CommitView>>, ApiError> {
     let (git, repo) = readable(&shared, &method, &headers, &owner, &name).await?;
-    let commit = commit_of(git, &repo, page.reference.as_deref()).await?;
+    let commit = commit_of(&shared, git, &repo, page.reference.as_deref()).await?;
     let path = page.path.unwrap_or_default();
     let limit = page.limit.unwrap_or(30).clamp(1, browse::PAGE_MAX);
     let skip = page.skip.unwrap_or(0).min(1 << 24);
@@ -513,9 +511,33 @@ pub(crate) async fn commit(
     Path((owner, name, id)): Path<(String, String, String)>,
 ) -> Result<Json<CommitDiffView>, ApiError> {
     let (git, repo) = readable(&shared, &method, &headers, &owner, &name).await?;
+    let id = shared.id_now(&repo, id).await?;
     let commit = git.commit(&repo, &id).await?.ok_or_else(|| not_found(format!("no commit {id}")))?;
+    let former = match &shared.former {
+        Some(former) => former.before(&repo, &commit.id).await?,
+        None => None,
+    };
     let diff = git.diff(&repo, commit.parents.first().map(String::as_str), &commit.id).await?;
-    Ok(Json(CommitDiffView { commit: commit.into(), diff: diff.into() }))
+    Ok(Json(CommitDiffView { commit: commit.into(), diff: diff.into(), former }))
+}
+
+/// The commits and annotated tags of a repository that was converted to SHA-256 on its import: a line for each, its
+/// former id and the one of now. Nothing for any other repository.
+#[utoipa::path(get, path = "/api/v1/repos/{owner}/{name}/former-ids",
+    params(("owner" = String, Path), ("name" = String, Path)),
+    responses((status = 200, body = String, content_type = "text/plain"), (status = 404, body = Problem)))]
+pub(crate) async fn former_ids(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+) -> Result<String, ApiError> {
+    let (_, repo) = readable(&shared, &method, &headers, &owner, &name).await?;
+    let all = match &shared.former {
+        Some(former) => former.all(&repo).await?,
+        None => Vec::new(),
+    };
+    Ok(all.into_iter().map(|(former, id)| format!("{former} {id}\n")).collect())
 }
 
 #[cfg(test)]

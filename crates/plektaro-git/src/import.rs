@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Taking in a repository from elsewhere: fetched beside the others, looked at, and put into its place when all of it is
-//! there. It keeps its object format: a SHA-1 repository stays one, as its commits' ids are what others know.
+//! there. It has the object format it had; [`Repositories::convert`] makes a SHA-256 repository of a SHA-1 one.
 
 use std::{
     collections::HashSet,
@@ -11,7 +11,11 @@ use std::{
 
 use plektaro_core::Repo;
 
-use crate::{GitError, Repositories, git, std_git};
+use crate::{
+    GitError, Repositories,
+    convert::{Kind, Source, id},
+    git, std_git,
+};
 
 /// What is fetched: branches, tags, the heads of pull requests as GitHub keeps them – so that the commits of merged and
 /// closed ones stay –, and the work's log, if there is one.
@@ -28,7 +32,7 @@ const OLD_FLAWS: [&str; 4] = ["zeroPaddedFilemode", "missingSpaceBeforeDate", "b
 /// A repository fetched from elsewhere, not in its place yet. Dropped, it is removed again.
 #[derive(Debug)]
 pub struct Fetched {
-    folder: PathBuf,
+    pub(crate) folder: PathBuf,
 }
 
 impl Drop for Fetched {
@@ -72,21 +76,89 @@ impl Fetched {
         self.run(&["update-ref", &format!("refs/heads/{name}"), commit]).await
     }
 
-    /// Whether files of the default branch are kept in Git LFS.
-    pub async fn uses_lfs(&self) -> Result<bool, GitError> {
-        let output = self.git().args(["grep", "-q", "filter=lfs", "HEAD", "--", ":(glob)**/.gitattributes"]).output();
-        Ok(output.await?.status.success())
+    /// The files kept in Git LFS that a pointer anywhere in the history stands for, each once.
+    pub async fn lfs_pointers(&self) -> Result<Vec<Pointer>, GitError> {
+        let folder = self.folder.clone();
+        let read = tokio::task::spawn_blocking(move || match object_len(&folder)? {
+            40 => pointers::<20>(&folder),
+            _ => pointers::<32>(&folder),
+        });
+        read.await.map_err(|e| GitError::Git(format!("a task failed: {e}")))?
     }
 
-    fn git(&self) -> tokio::process::Command {
+    /// A place for a file on its way, in the repository's folder: it must be gone before [`Repositories::place`].
+    pub fn spare_file(&self) -> PathBuf {
+        self.folder.join("plektaro-incoming")
+    }
+
+    /// Whether its objects have SHA-1 ids.
+    pub async fn is_sha1(&self) -> Result<bool, GitError> {
+        let output = self.git().args(["rev-parse", "--show-object-format"]).output().await?;
+        Ok(output.stdout.trim_ascii() == b"sha1")
+    }
+
+    pub(crate) fn git(&self) -> tokio::process::Command {
         let mut command = git();
         command.arg("-C").arg(&self.folder);
         command
     }
 
-    async fn run(&self, args: &[&str]) -> Result<(), GitError> {
+    pub(crate) async fn run(&self, args: &[&str]) -> Result<(), GitError> {
         run(self.git().args(args)).await
     }
+}
+
+/// A pointer of Git LFS (its specification, v1): what the file it stands for hashes to, and its size.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pointer {
+    /// The SHA-256 of the file, in lower-case hexadecimal.
+    pub oid: String,
+    /// Its size in bytes.
+    pub size: u64,
+}
+
+impl Pointer {
+    /// The pointer that a file is, if it is one.
+    pub fn read(text: &str) -> Option<Pointer> {
+        if text.len() > POINTER_MAX || !text.starts_with("version https://git-lfs.github.com/spec/v1\n") {
+            return None;
+        }
+        let oid = text.lines().find_map(|line| line.strip_prefix("oid sha256:"))?;
+        let size = text.lines().find_map(|line| line.strip_prefix("size "))?.parse().ok()?;
+        id::<32>(oid.as_bytes()).map(|_| Pointer { oid: oid.to_owned(), size })
+    }
+}
+
+/// The most bytes a pointer has.
+const POINTER_MAX: usize = 1024;
+
+/// How many digits the ids of a repository have.
+fn object_len(folder: &Path) -> Result<usize, GitError> {
+    let output = std_git().arg("-C").arg(folder).args(["rev-parse", "--show-object-format"]).output()?;
+    Ok(if output.stdout.trim_ascii() == b"sha1" { 40 } else { 64 })
+}
+
+fn pointers<const N: usize>(folder: &Path) -> Result<Vec<Pointer>, GitError> {
+    let mut list = std_git();
+    list.arg("-C").arg(folder).args(["cat-file", "--batch-all-objects", "--unordered"]);
+    let output = list.arg("--batch-check=%(objecttype) %(objectsize) %(objectname)").output()?;
+    if !output.status.success() {
+        return Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
+    }
+    let small = |line: &str| {
+        let (size, name) = line.strip_prefix("blob ")?.split_once(' ')?;
+        // Shorter than its first two lines it is none.
+        (100..=POINTER_MAX).contains(&size.parse().ok()?).then(|| id::<N>(name.as_bytes())).flatten()
+    };
+    let small: Vec<[u8; N]> = String::from_utf8_lossy(&output.stdout).lines().filter_map(small).collect();
+    let mut source = Source::open(folder)?;
+    let asked = source.ask_all(small.clone());
+    let mut found = std::collections::BTreeSet::new();
+    for id in &small {
+        found.extend(std::str::from_utf8(&source.whole(id, Kind::Blob)?).ok().and_then(Pointer::read));
+    }
+    asked.join().map_err(|_| GitError::Git("a task failed".into()))??;
+    Ok(found.into_iter().collect())
 }
 
 async fn run(command: &mut tokio::process::Command) -> Result<(), GitError> {
@@ -98,6 +170,20 @@ async fn run(command: &mut tokio::process::Command) -> Result<(), GitError> {
 }
 
 impl Repositories {
+    /// An empty repository beside the others, on the same file system, so that putting it into its place is one rename.
+    pub(crate) async fn beside(&self, what: &str, format: &str) -> Result<Fetched, GitError> {
+        let folder = self.root.join(".plektaro").join(format!("import-{}-{what}", std::process::id()));
+        std::fs::create_dir_all(self.root.join(".plektaro"))?;
+        std::fs::create_dir(&folder)?;
+        let new = Fetched { folder };
+        run(git()
+            .args(["init", "--bare", "--quiet", "--initial-branch=main"])
+            .arg(format!("--object-format={format}"))
+            .arg(&new.folder))
+        .await?;
+        Ok(new)
+    }
+
     /// Fetches the repository at `url` – over HTTPS, or plain HTTP as the caller allows – with `authorization` as the
     /// header of that name, for that host only. `default` becomes its default branch.
     pub async fn fetch(
@@ -130,16 +216,7 @@ impl Repositories {
             Some(40) => "sha1",
             _ => "sha256",
         };
-        // Beside the repositories, on the same file system, so that putting it into its place is one rename.
-        let folder = self.root.join(".plektaro").join(format!("import-{}", std::process::id()));
-        std::fs::create_dir_all(self.root.join(".plektaro"))?;
-        std::fs::create_dir(&folder)?;
-        let fetched = Fetched { folder };
-        run(git()
-            .args(["init", "--bare", "--quiet", "--initial-branch=main"])
-            .arg(format!("--object-format={format}"))
-            .arg(&fetched.folder))
-        .await?;
+        let fetched = self.beside("import", format).await?;
         let mut fetch = fetched.git();
         remote(&mut fetch);
         run(fetch.args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", url]).args(REFS)).await?;

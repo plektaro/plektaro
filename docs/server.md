@@ -392,8 +392,8 @@ People make their own tokens at `POST /api/v1/user/tokens`. A token is shown onc
 
 ## Importing from GitHub
 
-The operator brings a repository over with its branches, tags, issues, labels, pull requests, reviews and comments,
-under the same numbers and with the times they were written:
+The operator brings a repository over with its branches, tags, releases, files in Git LFS, issues, labels, pull requests,
+reviews and comments, under the same numbers and with the times they were written:
 
 ```sh
 plektaro import octo/notes --into ada/notes --data /srv/plektaro --person octocat=ada
@@ -408,14 +408,25 @@ there; `--private` and `--public` decide otherwise. `--api https://<host>/api/v3
 - **People** there are not accounts here. What they wrote stays theirs as `octocat@github.com`, unless `--person` says
   whose account a login is: that account can then change it, as its author. Nothing imported is signed, and no imported
   review counts for a work's [rules](rules.md).
-- **Commits keep their ids.** Repositories on GitHub are SHA-1, and stay so here; new ones are SHA-256. A work with
-  [rules](rules.md) needs SHA-256: `plk init` refuses a SHA-1 repository.
+- **Commits get new ids.** Repositories on GitHub are SHA-1; here they become SHA-256, which a work with
+  [rules](rules.md) needs. Files, messages, authors and times stay as they are, to the byte. The old ids still find
+  their commits, in the web app and the API; the texts of issues and commits are not changed. The whole table, a line for each
+  commit, is at `/api/v1/repos/<owner>/<name>/former-ids`. Whoever has a clone makes a new one: nothing can be pushed from
+  the old one. `--keep-ids` leaves the repository SHA-1.
+- **Signatures of commits and tags stay in them, but no longer count:** they are of the old ids. The old commit can be made
+  from the new one and checked, as Git's plan for SHA-256 has it.
+- **Submodules** name a commit of another repository. If that one was imported here before, its new id is known; else the
+  import names the commit, and the submodule cannot be checked out there. So import submodules first.
+- **Releases** come with their files, each checked against its SHA-256 where GitHub names one. A draft without a tag stays
+  there, and so does a file whose name has other characters than a [release](releases.md) here takes.
+- **Files in Git LFS**, of all commits, go to the server's store: name it with `--blobs` or `PLEKTARO_BLOBS` if it is S3.
 - **Open pull requests from forks** get their branch here, `github-pull-<number>`. The commits of closed and merged
   ones are kept as `refs/pull/<number>/head`.
-- **Not imported:** files in Git LFS – the import says so if there are any –, wikis, releases, milestones, assignees,
-  labels of pull requests, projects, and who merged a pull request. Pictures and files in texts still lie on GitHub.
+- **Not imported:** wikis, milestones, assignees, labels of pull requests, projects, and who merged a pull request. The
+  import says what else it left out. Pictures and files in texts still lie on GitHub.
 
-**OPEN:** importing from the web app, bringing later changes over, other forges.
+**OPEN:** importing from the web app, bringing later changes over, other forges, converting a SHA-1 repository that is here
+already – until then, import it again.
 
 ## Git over SSH
 

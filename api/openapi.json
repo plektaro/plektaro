@@ -2093,6 +2093,53 @@
         }
       }
     },
+    "/api/v1/repos/{owner}/{name}/former-ids": {
+      "get": {
+        "tags": [
+          "browse"
+        ],
+        "summary": "The commits and annotated tags of a repository that was converted to SHA-256 on its import: a line for each, its\nformer id and the one of now. Nothing for any other repository.",
+        "operationId": "former_ids",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/repos/{owner}/{name}/issues": {
       "get": {
         "tags": [
@@ -5612,6 +5659,13 @@
           "diff": {
             "$ref": "#/components/schemas/DiffView",
             "description": "What it changed."
+          },
+          "former": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its SHA-1 before the repository was converted to SHA-256 on its import. It can be asked for by that, too."
           }
         }
       },

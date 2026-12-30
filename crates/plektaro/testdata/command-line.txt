@@ -45,6 +45,8 @@ import
   --private switch
   --public switch
   --token-file
+  --keep-ids switch
+  --blobs env=PLEKTARO_BLOBS
   --api default=https://api.github.com
 backup
   --data default=plektaro-data

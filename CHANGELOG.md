@@ -20,6 +20,9 @@ What changes from release to release, newest first. The format follows
   ([Shared jobs](docs/jobs.md#shared-jobs)).
 - **Jobs at a time and by hand**: `on = ["schedule"]` and `on = ["manual"]`, the button under **Jobs** and
   `plk run start <job>` ([At a time](docs/jobs.md#at-a-time)). Jobs of a push find the commit before it in `PLEKTARO_BEFORE`.
+- **Import converts to SHA-256**: a repository from GitHub gets new ids and can have rules; the old ids still find their
+  commits. `--keep-ids` leaves it as it is. Releases with their files and files in Git LFS come along now
+  ([Importing from GitHub](docs/server.md#importing-from-github)).
 - **Releases**: a tag with notes and files, from the web app, with `plk release` or from an approved job. The files are at
   `/<owner>/<name>/releases/download/<tag>/<file>`, and never change once published ([Releases](docs/releases.md#releases)). They
   are in the backup.

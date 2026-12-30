@@ -299,6 +299,11 @@ impl Pulls {
         crate::Issues::new(self.database.clone())
     }
 
+    /// What commits of the same server were called before.
+    pub fn former_ids(&self) -> crate::FormerIds {
+        crate::FormerIds::new(self.database.clone())
+    }
+
     /// Opens a pull request to bring the branch `head` into `base` – both checked to be branches by the caller.
     pub async fn create(
         &self,
