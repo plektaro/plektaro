@@ -192,6 +192,39 @@ pr close
   <number> required
 pr reopen
   <number> required
+release
+  --repo default=.
+  --remote default=origin
+  --server env=PLEKTARO_SERVER
+release list
+  --skip default=0
+release view
+  <tag> required
+release create
+  <tag> required
+  --title -t
+  --body -b
+  --body-file
+  --file -f repeated
+  --prerelease switch
+  --draft switch
+release add
+  <tag> required
+  <files> repeated
+release publish
+  <tag> required
+release edit
+  <tag> required
+  --title -t
+  --body -b
+  --body-file
+release download
+  <tag> required
+  <files> repeated
+  --to default=.
+release delete
+  <tag> required
+  --published switch
 log
   --repo default=.
 log pull

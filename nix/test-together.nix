@@ -74,9 +74,11 @@ in
       };
     };
 
-  nodes.runner = {
+  nodes.runner = { config, ... }: {
     services.plektaro-runner = {
       enable = true;
+      # The job that publishes a release calls it.
+      packages = [ config.services.plektaro-runner.package ];
       server = "https://code.example.org";
       tokenFile = "/run/runner-token";
       capabilities = [ "test" ];
@@ -344,6 +346,16 @@ in
         jobs = jobs.replace("test -s notes.txt", "cp notes.txt paper.txt").replace(
             "[job.deploy]", 'results = ["paper.txt"]\n\n            [job.deploy]'
         ).replace("run = 'test", "run = 'test \"$(cat notes.txt)\" = \"$(cat $PLEKTARO_RESULTS/test/paper.txt)\" && test")
+        # And a tag publishes that file as a release, once approved.
+        jobs = jobs.replace("[job.test]", '[job.test]\n            refs = ["refs/heads/*", "refs/tags/*"]')
+        jobs += """
+            [job.publish]
+            refs = ["refs/tags/*"]
+            needs = ["test"]
+            environment = "production"
+            secrets = ["RELEASE_TOKEN"]
+            run = 'export PLEKTARO_SERVER=https://code.example.org PLEKTARO_TOKEN="$RELEASE_TOKEN"; plektaro release create "''${PLEKTARO_REF#refs/tags/}" --body "The paper" --file "$PLEKTARO_RESULTS/test/paper.txt"'
+        """
         desk.succeed(f"echo {shlex.quote(jobs)} > /etc/plektaro-jobs/ci.toml")
         second = change("second")
         deployed = api("GET", "/repos/ada/notes/deployments")["deployments"][0]
@@ -354,6 +366,30 @@ in
             f" https://code.example.org/api/v1/repos/ada/notes/runs/{run}/jobs/test/results/paper.txt | sha256sum"
         )
         assert paper.split()[0] == deployed["results"][0]["sha256"], paper
+
+    with subtest("a release: a tag, the approval, and what was approved is what everyone gets"):
+        secret = "/repos/ada/notes/secrets/production/RELEASE_TOKEN"
+        api("PUT", secret, body={"value": people["ada"]["token"]}, status=204)
+        at("ada", "git tag v1 origin/main && git push -q origin v1")
+        request = until("asked for", lambda: next(
+            (d for d in api("GET", "/repos/ada/notes/deployments")["deployments"] if d["state"] == "waiting"), None
+        ))
+        assert request["commit"] == second and api("GET", "/repos/ada/notes/releases") == [], request
+        plk("lin", "log pull")
+        sign("lin", {"kind": "approval", "request": request["id"]})
+        push_log("lin")
+        job(second, "publish", "done")
+
+
+        def released(who="lin"):
+            """The release's file and the repository's files at its tag, by their addresses; the file's SHA-256."""
+            of = f"https://{who}:{people[who]['token']}@code.example.org/ada/notes"
+            assert "second" in desk.succeed(f"curl -sSf {of}/archive/v1.tar.gz | tar -xzO notes-v1/notes.txt")
+            return desk.succeed(f"curl -sSf {of}/releases/download/v1/paper.txt | sha256sum").split()[0]
+
+
+        assert released() == request["results"][0]["sha256"] == paper.split()[0]
+        desk.fail("curl -sSf https://code.example.org/ada/notes/releases/download/v1/paper.txt")
 
     with subtest("the way back: the backup from before the update, with the program it is of"):
         code.succeed(f"sudo -u git plektaro-before restore {old_backup} --data /tmp/back")
@@ -376,6 +412,7 @@ in
         code.succeed("systemctl start plektaro")
         code.wait_for_open_port(18100)
         assert second in at("ada", "git ls-remote origin refs/heads/main")
+        assert released() == paper.split()[0]
         # As docs/server.md says: whoever has the newest copy brings back what is missing.
         at("ada", "git push -q origin main refs/plektaro/log:refs/plektaro/log 'refs/plektaro/merged/*:refs/plektaro/merged/*'")
         holds("ada", third)

@@ -19,7 +19,7 @@ use utoipa::{IntoParams, ToSchema};
 use plektaro_core::Repo;
 use plektaro_service::{Git, Permission, browse};
 
-use crate::{ApiError, Problem, Shared};
+use crate::{ApiError, Caller, Problem, Shared, unauthorized};
 
 /// The branches and tags of a repository.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -351,6 +351,29 @@ pub(crate) async fn readable<'a>(
         return Err(not_found(format!("no repository {owner}/{name}")));
     }
     Ok((shared.git()?, repo))
+}
+
+/// The repository, if the caller has `needed` on it, and who they are – nobody on an open server.
+pub(crate) async fn may(
+    shared: &Shared,
+    method: &Method,
+    headers: &HeaderMap,
+    owner: &str,
+    name: &str,
+    needed: Permission,
+) -> Result<(Repo, Option<String>), ApiError> {
+    let (_, repo) = readable(shared, method, headers, owner, name).await?;
+    let caller = shared.caller(method, headers).await?;
+    let who = match &caller {
+        Caller::Open => None,
+        Caller::Person(account) => Some(account.handle.clone()),
+        Caller::New(_) | Caller::Nobody => return Err(unauthorized()),
+    };
+    if shared.permission(&caller, &repo).await?.is_none_or(|has| has < needed) {
+        let text = format!("this needs {} on the repository", needed.as_str());
+        return Err(ApiError(StatusCode::FORBIDDEN, text));
+    }
+    Ok((repo, who))
 }
 
 /// The commit `reference` names, or the default branch's.

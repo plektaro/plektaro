@@ -176,6 +176,13 @@ account unblock ada	Account { what: Account { data: "plektaro-data", database: D
 key --key -- new	exit 2
 issue comment 1 -b -x	exit 2
 issue comment 1 --body=-x	Issue { what: Issue { place: Place { repo: ".", remote: "origin", server: None }, what: Comment { number: 1, text: Text { body: Some("-x"), body_file: None } } } }
+release	exit 2
+release list	Release { what: Release { place: Place { repo: ".", remote: "origin", server: None }, what: List { skip: 0 } } }
+release create v1 --file a --file b --prerelease	Release { what: Release { place: Place { repo: ".", remote: "origin", server: None }, what: Create { tag: "v1", title: None, text: Text { body: None, body_file: None }, files: ["a", "b"], prerelease: true, draft: false } } }
+release create v1 --body x --body-file y	exit 2
+release add v1 a b	Release { what: Release { place: Place { repo: ".", remote: "origin", server: None }, what: Add { tag: "v1", files: ["a", "b"] } } }
+release download v1 a --to x	Release { what: Release { place: Place { repo: ".", remote: "origin", server: None }, what: Download { tag: "v1", files: ["a"], to: "x" } } }
+release delete v1 --published	Release { what: Release { place: Place { repo: ".", remote: "origin", server: None }, what: Delete { tag: "v1", published: true } } }
 backup --to b	Backup { data: "plektaro-data", to: "b", keep: None, database: DatabaseArg { url: None }, blobs: None }
 backup --data x --to b --keep 0	exit 2
 backup --to b --keep x	exit 2

@@ -122,7 +122,7 @@ path:../plain#checks.<system>.<name>`.
   and the end of a session at kernoid that ends plektaro's.
 - `together` – kernoid, [aktujo](https://aktujo.dev), plektaro and a runner on four machines, two people at a fifth: one login
   for both programs, changes that go from a branch over a job and a signed review to `main` and, once approved, into a
-  deployment with its secret; the update from 0.1.0 and the way back; each server lost and restored.
+  deployment with its secret; a tag that becomes a release once approved; the update from 0.1.0 and the way back; each server lost and restored.
 
 **OPEN:** running them in CI; S3; x86-64; public addresses – in the last two tests the machines have private ones, so the
 servers are allowed to reach those there.
@@ -178,7 +178,7 @@ sudo -u git plektaro backup --data /srv/plektaro --to /var/backups/plektaro --ke
 ```
 
 writes a new folder `plektaro-<time>`, while the server runs: the database at one moment, the server's keys, every
-repository as a Git bundle, the large files, and `backup.json` with the SHA-256 of each. A backup that fails leaves
+repository as a Git bundle, the large files – of Git LFS and of releases –, and `backup.json` with the SHA-256 of each. A backup that fails leaves
 nothing behind. `--keep` deletes all but the newest ones after a new one is complete; without it, all stay. Every
 backup is a whole one and needs as much space again.
 
@@ -237,7 +237,7 @@ The objects are kept in the server's folder (`.plektaro/blobs`), or in S3 and st
 
 ```sh
 export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… AWS_REGION=… AWS_ENDPOINT_URL=https://s3.example.org
-plektaro serve … --blobs s3://plektaro        # or PLEKTARO_BLOBS; objects go below lfs/sha256/
+plektaro serve … --blobs s3://plektaro        # or PLEKTARO_BLOBS; objects of Git LFS go below lfs/sha256/, files of releases below releases/
 ```
 
 In the folder, clients push and fetch through the server, in parts; every object fetched whole is checked against its

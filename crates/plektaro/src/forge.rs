@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Issues and pull requests in the terminal: `plk issue` and `plk pr`, in a clone, through the API of the server it came
+//! Issues, pull requests, jobs and releases in the terminal: `plk issue`, `plk pr`, `plk run` and `plk release`, in a clone, through the API of the server it came
 //! from.
 
 use std::{io::Read, path::PathBuf};
@@ -11,9 +11,9 @@ use kernoid_runtime::{
 };
 use plektaro_api::{
     CheckStateView, CompareView, IssueDetailView, IssueStateView, IssueView, JobRunView, PullDetailView, PullView,
-    RefsView, StateView, VerdictView,
+    RefsView, ReleaseFileView, ReleaseView, StateView, VerdictView,
 };
-use plektaro_service::{Access, Device, Payload, Remote, day, load_device, printable};
+use plektaro_service::{Access, Device, Payload, Remote, day, is_file_name, load_device, printable, segment};
 use serde_json::json;
 
 kernoid_runtime::commands! {
@@ -290,6 +290,206 @@ pub async fn run(Run { place, what }: Run) -> Result<()> {
     let jobs: Vec<String> = run.jobs.iter().map(|job| line(&job.title)).collect();
     println!("run {} at {} ({}): {}", run.number, line(&run.reference), short(&line(&run.commit)), jobs.join(", "));
     println!("{}", remote.page(&format!("runs/{}", run.number)));
+    Ok(())
+}
+
+kernoid_runtime::commands! {
+    pub enum ReleaseCommand {
+        /// The releases, newest first, 30 at once.
+        List {
+            /// Leaves out so many of the newest: how many the pages before had.
+            #[arg(long, default = "0")]
+            skip: u32,
+        },
+        /// A release: its commit, its notes and its files with their SHA-256.
+        View { tag: String },
+        /// Publishes a release of a tag that is pushed, with files. If a file does not get there, nothing is published.
+        Create {
+            tag: String,
+            /// Its title; the tag if not given.
+            #[arg(long, short = 't')]
+            title: Option<String>,
+            #[arg(flatten)]
+            text: Text,
+            /// A file (repeat).
+            #[arg(long = "file", short = 'f')]
+            files: Vec<PathBuf>,
+            /// It is not meant for everyone yet.
+            #[arg(long)]
+            prerelease: bool,
+            /// Keeps it as a draft, which only those who may write see.
+            #[arg(long)]
+            draft: bool,
+        },
+        /// Sends files to a draft, in place of those of the same name.
+        Add { tag: String, files: Vec<PathBuf> },
+        /// Publishes a draft: its files never change from then on.
+        Publish { tag: String },
+        /// Changes what a release says.
+        Edit {
+            tag: String,
+            #[arg(long, short = 't')]
+            title: Option<String>,
+            #[arg(flatten)]
+            text: Text,
+        },
+        /// Fetches a release's files, and checks them.
+        Download {
+            tag: String,
+            /// Only these of its files.
+            files: Vec<String>,
+            /// Where to.
+            #[arg(long, default = ".")]
+            to: PathBuf,
+        },
+        /// Removes a release with its files; the tag stays.
+        Delete {
+            tag: String,
+            /// Even one that is published, which only the repository's admins may.
+            #[arg(long)]
+            published: bool,
+        },
+    }
+}
+
+kernoid_runtime::commands! {
+    /// Releases on the server this clone came from.
+    pub struct Release {
+        #[arg(flatten)]
+        pub place: Place,
+        #[arg(command)]
+        pub what: ReleaseCommand,
+    }
+}
+
+fn release_line(release: &ReleaseView) -> String {
+    let state = match (release.published, release.prerelease) {
+        (None, _) => "draft",
+        (Some(_), true) => "prerelease",
+        (Some(_), false) => "published",
+    };
+    format!("{}\t{state}\t{}", line(&release.tag), line(&release.title))
+}
+
+/// What to send: each file with its name in the release.
+fn named(files: &[PathBuf]) -> Result<Vec<(String, &PathBuf)>> {
+    let mut found: Vec<(String, &PathBuf)> = Vec::new();
+    for file in files {
+        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        ensure!(
+            is_file_name(name),
+            "{}: a file of a release is named with letters, digits, '.', '-', '_', '+' and '~'",
+            file.display()
+        );
+        ensure!(file.is_file(), "{} is no file", file.display());
+        ensure!(!found.iter().any(|(n, _)| n == name), "two files are named {name}");
+        found.push((name.to_owned(), file));
+    }
+    Ok(found)
+}
+
+async fn send_files(remote: &Remote, at: &str, files: &[(String, &PathBuf)]) -> Result<()> {
+    for (name, file) in files {
+        let sent: ReleaseFileView = remote.send_file(&format!("{at}/files/{}", segment(name)), file).await?;
+        println!("sent {name}\t{}", line(&sent.sha256));
+    }
+    Ok(())
+}
+
+/// `plk release …`
+pub async fn release(Release { place, what }: Release) -> Result<()> {
+    let remote = place.open()?;
+    let at = |tag: &str| format!("releases/{}", segment(tag));
+    let page = |tag: &str| remote.page(&format!("releases/tag/{}", segment(tag)));
+    let publish = json!({"publish": true});
+    match what {
+        ReleaseCommand::List { skip } => {
+            let found: Vec<ReleaseView> = remote.get("releases", &[("skip", skip.to_string())]).await?;
+            found.iter().for_each(|release| println!("{}", release_line(release)));
+        }
+        ReleaseCommand::View { tag } => {
+            let release: ReleaseView = remote.get(&at(&tag), &[]).await?;
+            println!("{}", release_line(&release));
+            println!("{}", page(&tag));
+            println!("commit {}", line(&release.commit));
+            match &release.tag_commit {
+                Some(commit) if *commit == release.commit => {}
+                Some(commit) => println!("the tag names another commit by now: {}", line(commit)),
+                None => println!("the tag is gone"),
+            }
+            for file in &release.files {
+                println!("{}  {}\t{} bytes", line(&file.sha256), line(&file.name), file.size);
+            }
+            said(&release.author, "wrote", release.published.unwrap_or(release.created), &release.notes);
+        }
+        ReleaseCommand::Create { tag, title, text, files, prerelease, draft } => {
+            let files = named(&files)?;
+            let notes = text.read()?.unwrap_or_default();
+            let body =
+                json!({"tag": tag, "title": title.unwrap_or_default(), "notes": notes, "prerelease": prerelease});
+            let _: ReleaseView = remote.send("POST", "releases", &body).await?;
+            let done = async {
+                send_files(&remote, &at(&tag), &files).await?;
+                Ok(if draft {
+                    remote.get::<ReleaseView>(&at(&tag), &[]).await?
+                } else {
+                    remote.send("PATCH", &at(&tag), &publish).await?
+                })
+            };
+            match done.await {
+                Ok(release) => println!("{}\n{}", release_line(&release), page(&tag)),
+                Err::<ReleaseView, kernoid_runtime::error::Error>(error) => {
+                    // The server refuses if it was published after all, and only the answer was lost.
+                    let draft: Result<ReleaseView, _> = remote.get(&at(&tag), &[]).await;
+                    let gone = match draft {
+                        Ok(release) if release.published.is_none() => {
+                            remote.send::<()>("DELETE", &at(&tag), &json!({})).await.is_ok()
+                        }
+                        _ => false,
+                    };
+                    let left = if gone { "nothing is published" } else { "look at what is there: plk release view" };
+                    return Err(error.context(left));
+                }
+            }
+        }
+        ReleaseCommand::Add { tag, files } => {
+            ensure!(!files.is_empty(), "which files?");
+            send_files(&remote, &at(&tag), &named(&files)?).await?;
+        }
+        ReleaseCommand::Publish { tag } => {
+            let release: ReleaseView = remote.send("PATCH", &at(&tag), &publish).await?;
+            println!("{}\n{}", release_line(&release), page(&tag));
+        }
+        ReleaseCommand::Edit { tag, title, text } => {
+            let text = text.read()?;
+            ensure!(title.is_some() || text.is_some(), "nothing to change");
+            let body = json!({"title": title, "notes": text});
+            println!("{}", release_line(&remote.send::<ReleaseView>("PATCH", &at(&tag), &body).await?));
+        }
+        ReleaseCommand::Download { tag, files, to } => {
+            let release: ReleaseView = remote.get(&at(&tag), &[]).await?;
+            if let Some(missing) = files.iter().find(|name| !release.files.iter().any(|f| f.name == **name)) {
+                return Err(format_err!("{} has no file {missing}", line(&tag)));
+            }
+            for file in release.files.iter().filter(|f| files.is_empty() || files.contains(&f.name)) {
+                // It becomes a path here, whatever the server says.
+                ensure!(is_file_name(&file.name), "not the name of a file: {}", line(&file.name));
+                let from = format!("{}/files/{}", at(&tag), segment(&file.name));
+                remote.fetch_file(&from, &file.sha256, &to.join(&file.name)).await?;
+                println!("{}  {}", line(&file.sha256), file.name);
+            }
+        }
+        ReleaseCommand::Delete { tag, published } => {
+            let release: ReleaseView = remote.get(&at(&tag), &[]).await?;
+            ensure!(
+                published || release.published.is_none(),
+                "{} is published: whoever uses its files loses them – with --published it goes all the same",
+                line(&tag)
+            );
+            remote.send::<()>("DELETE", &at(&tag), &json!({})).await?;
+            println!("removed the release {}; the tag is still there", line(&tag));
+        }
+    }
     Ok(())
 }
 

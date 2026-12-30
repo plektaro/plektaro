@@ -20,6 +20,9 @@ What changes from release to release, newest first. The format follows
   ([Shared jobs](docs/jobs.md#shared-jobs)).
 - **Jobs at a time and by hand**: `on = ["schedule"]` and `on = ["manual"]`, the button under **Jobs** and
   `plk run start <job>` ([At a time](docs/jobs.md#at-a-time)). Jobs of a push find the commit before it in `PLEKTARO_BEFORE`.
+- **Releases**: a tag with notes and files, from the web app, with `plk release` or from an approved job. The files are at
+  `/<owner>/<name>/releases/download/<tag>/<file>`, and never change once published ([Releases](docs/releases.md#releases)). They
+  are in the backup.
 - **Archives**: `/<owner>/<name>/archive/<branch, tag or commit>.tar.gz` gives the files without a clone, to Nix too, which
   locks a branch to its commit ([Archives](docs/releases.md#archives)).
 - `plektaro serve --keep-results <days>` (`PLEKTARO_KEEP_RESULTS`): how long the server keeps them, 30 days by default.

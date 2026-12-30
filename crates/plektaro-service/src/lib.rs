@@ -37,7 +37,10 @@ pub use plektaro_core::{
 use plektaro_git::Repositories;
 pub use plektaro_git::{GitError, Service, browse, merge};
 pub use pulls::{Comment, Place, Pull, PullError, PullState, Pulls, Review, Side, Signature, TEXT_MAX, Verdict};
-pub use remote::{Access, Remote, day, printable};
+pub use releases::{
+    NewRelease, RELEASES_PAGE, Release, ReleaseChange, ReleaseError, ReleaseFile, Releases, is_file_name,
+};
+pub use remote::{Access, Remote, day, printable, segment};
 pub use ssh::{SshRequest, authorized_key, ssh_command};
 pub use work::{
     LocalWork, RefChange, ServerPush, Taken, default_key_file, keep_merged, load_device, merge_remote_log, new_device,
@@ -59,6 +62,7 @@ mod jobs;
 mod lfs;
 mod pulls;
 mod pushes;
+mod releases;
 mod remote;
 mod ssh;
 mod work;
@@ -88,6 +92,9 @@ pub enum AppError {
     /// Jobs, runners and secrets.
     #[error(transparent)]
     Jobs(#[from] JobError),
+    /// A release.
+    #[error(transparent)]
+    Release(#[from] ReleaseError),
     /// The repository has no work: no log with a genesis.
     #[error("this repository has no work (refs/plektaro/log)")]
     NoWork,

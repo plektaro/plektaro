@@ -23,6 +23,8 @@ plk pr review 8 --approve               # … and answers for the commit they ha
 plk pr merge 8 --squash                 # merges the commit you have checked out
 ```
 
+`plk release create v0.2.0 --file …` publishes a tag with files ([Releases](releases.md#releases)).
+
 `plk issue --help` and `plk pr --help` list the rest. Longer texts come from a file: `--body-file text.md`, or `-` for standard
 input.
 

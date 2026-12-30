@@ -57,6 +57,8 @@ impl From<kernoid_blob::BlobError> for BlobError {
 const PREFIX: &str = "lfs";
 /// The results of jobs, each job's below its id.
 const RESULTS: &str = "results";
+/// The files of releases, each release's below its id.
+const RELEASES: &str = "releases";
 
 /// The size of the parts an object is read in from a folder.
 const PART: usize = 1 << 20;
@@ -141,6 +143,11 @@ impl Blobs {
     /// The store of the results of jobs, beside that of [`Self::open`]: `.plektaro/blobs/results` in the folder.
     pub fn open_results(data: &Path, url: Option<&str>) -> Result<Self, BlobError> {
         Self::open_below(data, url, RESULTS)
+    }
+
+    /// The store of the files of releases, beside that of [`Self::open`]: `.plektaro/blobs/releases` in the folder.
+    pub fn open_releases(data: &Path, url: Option<&str>) -> Result<Self, BlobError> {
+        Self::open_below(data, url, RELEASES)
     }
 
     fn open_below(data: &Path, url: Option<&str>, below: &str) -> Result<Self, BlobError> {

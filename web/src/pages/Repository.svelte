@@ -13,8 +13,10 @@
   import Issues from "./Issues.svelte";
   import Labels from "./Labels.svelte";
   import NewIssue from "./NewIssue.svelte";
+  import NewRelease from "./NewRelease.svelte";
   import Pull from "./Pull.svelte";
   import Pulls from "./Pulls.svelte";
+  import Releases from "./Releases.svelte";
   import Run from "./Run.svelte";
   import Runs from "./Runs.svelte";
   import Settings from "./Settings.svelte";
@@ -83,6 +85,7 @@
     <a href={href([owner, name, "issues"])} class:active={tab === "issues"}>Issues</a>
     <a href={href([owner, name, "runs"])} class:active={tab === "runs"}>Jobs</a>
     <a href={href([owner, name, "deployments"])} class:active={tab === "deployments"}>Deployments</a>
+    <a href={href([owner, name, "releases"])} class:active={tab === "releases"}>Releases</a>
     {#if repo.permission === "admin"}
       <a href={href([owner, name, "settings"])} class:active={tab === "settings"}>Settings</a>
     {/if}
@@ -141,6 +144,16 @@ git push -u origin main</pre>
     <Runs {owner} {name} mayStart={mayOpen} />
   {:else if tab === "deployments" && refs}
     <Deployments {owner} {name} {refs} mayAsk={mayOpen} />
+  {:else if tab === "releases" && rest[1] === "new" && refs && mayOpen}
+    <NewRelease {owner} {name} {refs} />
+  {:else if tab === "releases" && (!rest[1] || (rest[1] === "tag" && rest[2]))}
+    <Releases
+      {owner}
+      {name}
+      tag={rest[2] ? rest.slice(2).join("/") : null}
+      mayWrite={mayOpen}
+      mayRemove={mayChange() && repo.permission === "admin"}
+    />
   {:else if tab === "settings" && repo.permission === "admin"}
     <Settings {owner} {name} {repo} changed={load} />
   {:else if refs}

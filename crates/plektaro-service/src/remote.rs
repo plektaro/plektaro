@@ -12,11 +12,13 @@ use std::{
     time::Duration,
 };
 
-use kernoid_http::{Client, Method, Url};
+use kernoid_http::{Body, Client, Method, RequestBuilder, Response, Url};
 use plektaro_core::Repo;
 use plektaro_core::{events::Payload, log::Device, verify::Verifier};
 use plektaro_git::GitError;
 use serde::{Deserialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
     AppError,
@@ -105,6 +107,16 @@ fn percent(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Percent-encodes a text as one part of a path.
+pub fn segment(text: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
+    text.bytes().map(|b| if plain(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+fn hex(hash: Sha256) -> String {
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// What git keeps as the password for a server – from its credential helpers, without asking anyone.
 fn kept_password(repo: &Path, server: &Url, user: Option<&str>) -> Option<String> {
     let port = server.port().map(|p| format!(":{p}")).unwrap_or_default();
@@ -171,6 +183,8 @@ pub struct Remote {
     repo: Repo,
     token: Option<String>,
     client: Client,
+    /// For files, which take as long as they take while bytes move.
+    files: Client,
 }
 
 impl std::fmt::Debug for Remote {
@@ -213,13 +227,10 @@ impl Remote {
             return Err(wrong("plain HTTP only to a server on this machine: others could read the token"));
         }
         let token = token.or(address.password).or_else(|| kept_password(&clone, &server, address.user.as_deref()));
-        let client = Client::builder()
-            .user_agent("plektaro")
-            .connect_timeout(Duration::from_secs(20))
-            .timeout(Duration::from_secs(120))
-            .build()
-            .map_err(|e| wrong(e.to_string()))?;
-        Ok(Remote { clone, remote: remote.to_owned(), server, repo: address.repo, token, client })
+        let client = || Client::builder().user_agent("plektaro").connect_timeout(Duration::from_secs(20));
+        let files = client().read_timeout(Duration::from_secs(600)).build().map_err(|e| wrong(e.to_string()))?;
+        let client = client().timeout(Duration::from_secs(120)).build().map_err(|e| wrong(e.to_string()))?;
+        Ok(Remote { clone, remote: remote.to_owned(), server, repo: address.repo, token, client, files })
     }
 
     /// The repository, `<owner>/<name>`.
@@ -245,21 +256,32 @@ impl Remote {
         }
         let method = Method::new(method).ok_or_else(|| wrong("not a method"))?;
         let mut request = self.client.request(method, url);
-        if let Some(token) = &self.token {
-            request = request.bearer_auth(token);
-        }
         if let Some(body) = body {
             request = request.header("content-type", "application/json").body(body.to_string());
         }
-        let host = self.server.host_str().unwrap_or_default();
-        let failed = |e: kernoid_http::Error| wrong(format!("{host}: {e}"));
-        let answer = request.send().await.map_err(failed)?;
-        let status = answer.status();
-        let bytes = answer.bytes(LARGEST_ANSWER).await.map_err(failed)?;
-        if status.is_success() {
-            return serde_json::from_slice(&bytes)
-                .map_err(|_| wrong(format!("{host} does not answer as plektaro does")));
+        self.read(self.answer(request).await?).await
+    }
+
+    fn host(&self) -> &str {
+        self.server.host_str().unwrap_or_default()
+    }
+
+    fn failed(&self, error: kernoid_http::Error) -> AppError {
+        wrong(format!("{}: {error}", self.host()))
+    }
+
+    /// Sends a request with the token: the answer, if it is what was asked for, or what the server says is wrong.
+    async fn answer(&self, mut request: RequestBuilder) -> Result<Response, AppError> {
+        if let Some(token) = &self.token {
+            request = request.bearer_auth(token);
         }
+        let host = self.host();
+        let answer = request.send().await.map_err(|e| self.failed(e))?;
+        let status = answer.status();
+        if status.is_success() {
+            return Ok(answer);
+        }
+        let bytes = answer.bytes(LARGEST_ANSWER).await.map_err(|e| self.failed(e))?;
         let said = serde_json::from_slice::<Problem>(&bytes).map(|p| printable(&p.error));
         let said = said.unwrap_or_else(|_| status.to_string());
         Err(wrong(match (status.as_u16(), &self.token) {
@@ -271,6 +293,71 @@ impl Remote {
             (404, None) => format!("{said} – or it is private: there is no token for {host}"),
             _ => said,
         }))
+    }
+
+    /// Reads an answer in JSON; an empty one is `null`.
+    async fn read<T: DeserializeOwned>(&self, answer: Response) -> Result<T, AppError> {
+        let bytes = answer.bytes(LARGEST_ANSWER).await.map_err(|e| self.failed(e))?;
+        let bytes: &[u8] = if bytes.is_empty() { b"null" } else { &bytes };
+        serde_json::from_slice(bytes).map_err(|_| wrong(format!("{} does not answer as plektaro does", self.host())))
+    }
+
+    /// The API at `path` below the repository.
+    fn below(&self, path: &str) -> Result<Url, AppError> {
+        self.server.join(&format!("api/v1/repos/{}/{path}", self.name())).map_err(|e| wrong(e.to_string()))
+    }
+
+    /// Sends a file to `path` below the repository (`PUT`, with its SHA-256 as `sha256`), however large it is.
+    pub async fn send_file<T: DeserializeOwned>(&self, path: &str, file: &Path) -> Result<T, AppError> {
+        let failed = |e: std::io::Error| wrong(format!("{}: {e}", file.display()));
+        let mut content = tokio::fs::File::open(file).await.map_err(failed)?;
+        let (mut hash, mut size, mut part) = (Sha256::new(), 0u64, vec![0; 1 << 20]);
+        loop {
+            match content.read(&mut part).await.map_err(failed)? {
+                0 => break,
+                read => {
+                    hash.update(&part[..read]);
+                    size += read as u64;
+                }
+            }
+        }
+        let content = tokio::fs::File::open(file).await.map_err(failed)?;
+        let mut url = self.below(path)?;
+        url.query_pairs_mut().append_pair("sha256", &hex(hash));
+        // If the file grew meanwhile, what is sent is not what was announced, and the server keeps nothing.
+        let request = self.files.put(url).header("content-type", "application/octet-stream");
+        self.read(self.answer(request.body(Body::reader(content.take(size), Some(size)))).await?).await
+    }
+
+    /// Fetches the file at `path` below the repository into the new file `to`. It is there only if it is whole, with
+    /// the SHA-256 `sha256`.
+    pub async fn fetch_file(&self, path: &str, sha256: &str, to: &Path) -> Result<(), AppError> {
+        let failed = |e: std::io::Error| wrong(format!("{}: {e}", to.display()));
+        if to.exists() {
+            return Err(wrong(format!("{} is there already", to.display())));
+        }
+        let mut answer = self.answer(self.files.get(self.below(path)?)).await?;
+        let mut name = to.as_os_str().to_owned();
+        name.push(format!(".{}.partial", std::process::id()));
+        let partial = PathBuf::from(name);
+        let fetched = async {
+            let mut file = tokio::fs::File::create_new(&partial).await.map_err(failed)?;
+            let mut hash = Sha256::new();
+            while let Some(part) = answer.chunk().await.map_err(|e| self.failed(e))? {
+                hash.update(&part);
+                file.write_all(&part).await.map_err(failed)?;
+            }
+            file.sync_all().await.map_err(failed)?;
+            match hex(hash) == sha256 {
+                true => std::fs::rename(&partial, to).map_err(failed),
+                false => Err(wrong(format!("{} is not the file the release names", to.display()))),
+            }
+        };
+        let fetched = fetched.await;
+        if fetched.is_err() {
+            let _ = std::fs::remove_file(&partial);
+        }
+        fetched
     }
 
     /// Asks the API at `path` below the repository.
@@ -402,6 +489,11 @@ mod tests {
         for wrong in ["/srv/ada/notes.git", "../notes", "file:///srv/ada/notes.git", "https://example.org/notes", ""] {
             assert!(of(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_tag_is_one_part_of_a_path() {
+        assert_eq!(segment("web/v1.0+a"), "web%2Fv1.0%2Ba");
     }
 
     #[test]

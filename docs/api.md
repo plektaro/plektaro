@@ -44,6 +44,10 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/plekt
 | GET | `/api/v1/repos/{owner}/{name}/runs/{number}` | a run and its jobs |
 | GET | `/api/v1/repos/{owner}/{name}/runs/{number}/jobs/{job}/log` | a job's log, 2000 lines at once; `?after=` the last one seen |
 | POST | `/api/v1/repos/{owner}/{name}/runs/{number}/again`, `…/cancel` | starts it again as a new run; stops it (write) |
+| GET, POST | `/api/v1/repos/{owner}/{name}/releases` | [releases](releases.md), newest first, 30 at once (`?skip=`); makes a draft: `{"tag", "title", "notes", "prerelease"}` (write) |
+| GET, PATCH, DELETE | `/api/v1/repos/{owner}/{name}/releases/{tag}` | one with its files, `/` in the tag as `%2F`; changes `title`, `notes`, `prerelease` or publishes it: `{"publish": true}` (write); removes it (write for a draft, else admin) |
+| GET, PUT | `/api/v1/repos/{owner}/{name}/releases/{tag}/files/{file}` | a file; sends one to a draft: its bytes, with `?sha256=` and `Content-Length` (write) |
+| GET | `/{owner}/{name}/releases/download/{tag}/{file}` | a file of a published release – beside the API, with git's credentials |
 | GET | `/api/v1/repos/{owner}/{name}/secrets` | the names of the environments' secrets (admin) |
 | PUT, DELETE | `/api/v1/repos/{owner}/{name}/secrets/{environment}/{secret}` | sets a secret: `{"value"}`; forgets it (admin) |
 | GET, POST | `/api/v1/owners/{owner}/runners` | tokens for runners and who uses them; makes one: `{"title", "deployments"}` |

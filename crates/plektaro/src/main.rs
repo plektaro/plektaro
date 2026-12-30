@@ -105,7 +105,7 @@ kernoid_runtime::commands! {
             /// same machine) in the environment; without it, the folder's .plektaro/blobs.
             #[arg(long, env = "PLEKTARO_BLOBS")]
             blobs: Option<String>,
-            /// The largest object of Git LFS the server takes, in bytes; without it, any.
+            /// The largest object of Git LFS, and the largest file of a release, the server takes, in bytes; without it, any.
             #[arg(long)]
             max_blob_size: Option<u64>,
             /// Send every large file through the server – for S3 that clients cannot reach. Without it, clients fetch
@@ -265,6 +265,11 @@ kernoid_runtime::commands! {
         Pr {
             #[arg(flatten)]
             what: forge::Pull,
+        },
+        /// Releases on the server this clone came from: tags with notes and files.
+        Release {
+            #[arg(flatten)]
+            what: forge::Release,
         },
         /// The log of a work and its other copies.
         Log {
@@ -641,7 +646,7 @@ fn command(mut arguments: Vec<OsString>, environment: impl Fn(&str) -> Option<Os
             }
         };
     }
-    read!("account" => Account, "ssh" => Ssh, "verify" => Verify, "key" => Key, "issue" => Issue, "pr" => Pr,
+    read!("account" => Account, "ssh" => Ssh, "verify" => Verify, "key" => Key, "issue" => Issue, "pr" => Pr, "release" => Release,
         "run" => Run, "log" => Log, "deploy" => Deploy)
 }
 
@@ -690,6 +695,10 @@ fn main() -> Result<()> {
                 eprintln!("plektaro: {adopted} repositories on disk are now in the database, as public ones");
             }
             let results = plektaro_service::Blobs::open_results(&data, blobs.as_deref())?;
+            let release_files =
+                plektaro_service::Blobs::open_releases(&data, blobs.as_deref())?.with_max_size(max_blob_size);
+            let releases =
+                plektaro_service::Releases::new(workspace.git()?.clone(), accounts.database().clone(), release_files);
             let blobs = plektaro_service::Blobs::open(&data, blobs.as_deref())?
                 .with_max_size(max_blob_size)
                 .with_links(!no_blob_links);
@@ -739,7 +748,8 @@ fn main() -> Result<()> {
                 eprintln!("plektaro: plain HTTP – put a proxy with TLS in front of it");
             }
             let ready = |address: std::net::SocketAddr| println!("plektaro at http://{address} – Ctrl-C ends");
-            runtime.block_on(plektaro_api::serve(workspace, mode, Some(lfs), Some(pulls), jobs, host, port, ready))?;
+            let (lfs, pulls, releases) = (Some(lfs), Some(pulls), Some(releases));
+            runtime.block_on(plektaro_api::serve(workspace, mode, lfs, pulls, jobs, releases, host, port, ready))?;
         }
         Command::Account { what: Account { data, database, what } } => {
             let runtime = tokio::runtime::Runtime::new()?;
@@ -914,6 +924,7 @@ fn main() -> Result<()> {
         Command::Adopt { what } => adopt::run(what)?,
         Command::Run { what } => tokio::runtime::Runtime::new()?.block_on(forge::run(what))?,
         Command::Issue { what } => tokio::runtime::Runtime::new()?.block_on(forge::issue(what))?,
+        Command::Release { what } => tokio::runtime::Runtime::new()?.block_on(forge::release(what))?,
         Command::Pr { what } => tokio::runtime::Runtime::new()?.block_on(forge::pull(what))?,
         Command::Log { what: Log { repo, what } } => match what {
             LogCommand::Pull { remote } => println!("{}", merge_remote_log(&repo, &remote)?),

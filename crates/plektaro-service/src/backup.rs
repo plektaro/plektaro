@@ -7,7 +7,7 @@
 //! - `server.key`, `secrets.key` – **so whoever has a backup can sign as the server and read the secrets of its
 //!   environments**;
 //! - `repositories/<owner>/<name>.bundle` – each repository, as a Git bundle;
-//! - `objects/<ab>/<sha256>` – the large files (Git LFS), unless they are in S3.
+//! - `objects/<ab>/<sha256>` – the large files (Git LFS, and the files of releases), unless they are in S3.
 //!
 //! The database comes first and says what else belongs to the backup. A repository made after that moment is left out:
 //! restored without its row in the database, it would be taken for an old one and become public
@@ -176,19 +176,31 @@ async fn known_repos(database: &SqlitePool) -> Result<BTreeSet<(String, String)>
     Ok(rows.into_iter().collect())
 }
 
-/// The SHA-256 of every large file the database knows.
-async fn known_objects(database: &SqlitePool) -> Result<Vec<String>, BackupError> {
-    let rows: Vec<(String,)> =
-        sqlx::query_as("SELECT DISTINCT oid FROM plektaro_lfs_objects ORDER BY oid").fetch_all(database).await?;
-    match rows.iter().find(|(oid,)| !valid_oid(oid)) {
-        Some((oid,)) => refused(format!("the database names a large file {oid:?}")),
-        None => Ok(rows.into_iter().map(|(oid,)| oid).collect()),
+/// Every large file the database knows: its SHA-256, and each place where a server keeps it in its folder
+/// ([`crate::Blobs`]) – one for Git LFS, one for each release that has it.
+async fn known_objects(database: &SqlitePool) -> Result<BTreeMap<String, BTreeSet<PathBuf>>, BackupError> {
+    let mut rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT DISTINCT oid, NULL FROM plektaro_lfs_objects").fetch_all(database).await?;
+    // A backup of an older version has no releases.
+    let has: Option<(i64,)> =
+        sqlx::query_as("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'plektaro_release_files'")
+            .fetch_optional(database)
+            .await?;
+    if has.is_some() {
+        let files = "SELECT DISTINCT sha256, release_id FROM plektaro_release_files";
+        rows.extend(sqlx::query_as::<_, (String, Option<String>)>(files).fetch_all(database).await?);
     }
-}
-
-/// Where a server keeps a large file in its folder ([`crate::Blobs`]).
-fn live_object(data: &Path, oid: &str) -> PathBuf {
-    data.join(".plektaro/blobs/lfs/sha256").join(&oid[..2]).join(oid)
+    let mut found: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+    for (oid, release) in rows {
+        // Paths are made of them.
+        if !valid_oid(&oid) || release.as_ref().is_some_and(|id| uuid::Uuid::parse_str(id).is_err()) {
+            return refused(format!("the database names a large file {oid:?} of {release:?}"));
+        }
+        let store = release.map_or_else(|| "lfs".into(), |id| format!("releases/{id}"));
+        let place = Path::new(".plektaro/blobs").join(store).join("sha256").join(&oid[..2]).join(&oid);
+        found.entry(oid).or_default().insert(place);
+    }
+    Ok(found)
 }
 
 fn saved_object(backup: &Path, oid: &str) -> PathBuf {
@@ -356,14 +368,15 @@ async fn write(
     }
 
     if with_objects {
-        for oid in &oids {
-            let from = live_object(data, oid);
-            if !from.is_file() {
+        for (oid, places) in &oids {
+            // Every place has it, or the server lost something, which its operator should know.
+            if !places.iter().all(|place| data.join(place).is_file()) {
                 return refused(format!(
                     "the large file {oid} is not in the server's folder – if it keeps them in S3, name it as for serve \
-                     (--blobs or PLEKTARO_BLOBS)"
+                     (--blobs or PLEKTARO_BLOBS); if its release was deleted just now, start the backup again"
                 ));
             }
+            let from = data.join(places.first().expect("a place"));
             copy_object(&from, &saved_object(folder, oid), oid)?;
         }
     }
@@ -488,8 +501,10 @@ async fn read(from: &Path, manifest: &Manifest, data: &Path, program: &Path) -> 
         return refused(format!("the backup lacks the repository {owner}/{name}"));
     }
     if manifest.objects {
-        for oid in &oids {
-            copy_object(&saved_object(from, oid), &live_object(data, oid), oid)?;
+        for (oid, places) in &oids {
+            for place in places {
+                copy_object(&saved_object(from, oid), &data.join(place), oid)?;
+            }
         }
     }
     std::fs::remove_file(&restoring).map_err(at(&restoring))?;

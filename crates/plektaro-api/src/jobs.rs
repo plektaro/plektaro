@@ -30,7 +30,10 @@ use plektaro_service::{
     AppError, JobLine, JobResult, JobRun, JobState, Jobs, LEASE, ObjectStream, Permission, Role, RunnerToken, Started,
 };
 
-use crate::{ApiError, Caller, Problem, Shared, browse::readable};
+use crate::{
+    ApiError, Caller, Problem, Shared,
+    browse::{may, readable},
+};
 
 /// How long a runner's question for a job waits for one. Kernoid's runner allows for 50 seconds; a proxy in between may
 /// not.
@@ -337,17 +340,7 @@ async fn allowed<'a>(
     name: &str,
     needed: Permission,
 ) -> Result<(&'a Jobs, Repo, Option<String>), ApiError> {
-    let (_, repo) = readable(shared, method, headers, owner, name).await?;
-    let caller = shared.caller(method, headers).await?;
-    let who = match &caller {
-        Caller::Open => None,
-        Caller::Person(account) => Some(account.handle.clone()),
-        Caller::New(_) | Caller::Nobody => return Err(crate::unauthorized()),
-    };
-    if shared.permission(&caller, &repo).await?.is_none_or(|has| has < needed) {
-        let text = format!("this needs {} on the repository", needed.as_str());
-        return Err(ApiError(StatusCode::FORBIDDEN, text));
-    }
+    let (repo, who) = may(shared, method, headers, owner, name, needed).await?;
     Ok((jobs_of(shared)?, repo, who))
 }
 
@@ -460,8 +453,8 @@ pub(crate) async fn log(
 }
 
 /// A file as it comes from the store.
-fn sent(name: &str, size: u64, content: ObjectStream) -> Response {
-    // A result's name has no character that means something here.
+pub(crate) fn sent(name: &str, size: u64, content: ObjectStream) -> Response {
+    // The name of a result, or of a release's file, has no character that means something here.
     let headers = [
         (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
         (header::CONTENT_LENGTH, size.to_string()),

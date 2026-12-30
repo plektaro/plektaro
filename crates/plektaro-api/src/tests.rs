@@ -677,7 +677,7 @@ async fn pull_requests_are_opened_reviewed_and_merged() {
     let data = folder.join("data");
     let workspace = Workspace::open(&data).unwrap();
     let pulls = Pulls::new(plektaro_service::Database::open(&data, None).await.unwrap());
-    let router = router_full(workspace, Mode::Open, None, Some(pulls), None);
+    let router = router_full(workspace, Mode::Open, None, Some(pulls), None, None);
     let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
     assert_eq!(
         call(&router, "POST", "/api/v1/repos", Some(r#"{"owner":"ada","name":"notes"}"#)).await.0,
@@ -857,7 +857,7 @@ async fn issues_are_for_readers_and_their_state_for_authors_and_writers() {
         tokens.insert(who, format!("Bearer {}", accounts.add_token(who, "test").await.unwrap().1));
     }
     let pulls = Pulls::new(accounts.database().clone());
-    let router = router_full(workspace, Mode::Accounts { accounts, login: None }, None, Some(pulls), None);
+    let router = router_full(workspace, Mode::Accounts { accounts, login: None }, None, Some(pulls), None, None);
     let ask = |who: &str, method: &str, uri: &str, body: Option<&str>| {
         let auth = tokens.get(who).map(|t| ("authorization", t.as_str()));
         let request = json_request(method, &format!("/api/v1/repos{uri}"), auth, body);

@@ -38,7 +38,7 @@ use utoipa::{OpenApi, ToSchema};
 
 use plektaro_service::{
     Account, AccountError, Accounts, AppError, BlobError, Git, IssueError, JOB_TOKEN, JobError, Jobs, Permission,
-    PullError, Pulls, RepoInfo, Service, Workspace,
+    PullError, Pulls, ReleaseError, Releases, RepoInfo, Service, Workspace,
 };
 
 use access::PermissionView;
@@ -47,6 +47,7 @@ pub use browse::RefsView;
 pub use issues::{IssueDetailView, IssueStateView, IssueView};
 pub use jobs::JobRunView;
 pub use pulls::{CheckStateView, CompareView, PullDetailView, PullView, StateView, VerdictView};
+pub use releases::{ReleaseFileView, ReleaseView};
 
 /// The description of the API in OpenAPI.
 #[derive(Debug, OpenApi)]
@@ -110,6 +111,13 @@ pub use pulls::{CheckStateView, CompareView, PullDetailView, PullView, StateView
         jobs::runs,
         jobs::start,
         jobs::startable,
+        releases::releases,
+        releases::create_release,
+        releases::release,
+        releases::change_release,
+        releases::remove_release,
+        releases::put_file,
+        releases::file,
         jobs::run,
         jobs::log,
         jobs::result,
@@ -219,6 +227,20 @@ impl From<AppError> for ApiError {
                 eprintln!("plektaro: {error}");
                 return ApiError(StatusCode::INTERNAL_SERVER_ERROR, "the server's store of results failed".into());
             }
+            AppError::Release(
+                ReleaseError::NotFound(_) | ReleaseError::NoFile(_) | ReleaseError::Blob(BlobError::NotFound),
+            ) => StatusCode::NOT_FOUND,
+            AppError::Release(ReleaseError::Exists(_) | ReleaseError::Published(_)) => StatusCode::CONFLICT,
+            AppError::Release(ReleaseError::Blob(BlobError::TooLarge(_))) => StatusCode::PAYLOAD_TOO_LARGE,
+            AppError::Release(
+                ReleaseError::NoTag(_)
+                | ReleaseError::Invalid(_)
+                | ReleaseError::Blob(BlobError::Id(_) | BlobError::Mismatch(_)),
+            ) => StatusCode::UNPROCESSABLE_ENTITY,
+            AppError::Release(ReleaseError::Blob(BlobError::Store(_))) => {
+                eprintln!("plektaro: {error}");
+                return ApiError(StatusCode::INTERNAL_SERVER_ERROR, "the server's store of files failed".into());
+            }
             AppError::NoRepositories => StatusCode::SERVICE_UNAVAILABLE,
             AppError::Account(
                 AccountError::Handle(_)
@@ -252,6 +274,7 @@ impl From<AppError> for ApiError {
             AppError::Account(AccountError::Database(_) | AccountError::Open(_))
             | AppError::Pull(PullError::Database(_))
             | AppError::Issue(IssueError::Database(_))
+            | AppError::Release(ReleaseError::Database(_))
             | AppError::Jobs(JobError::Database(_) | JobError::Queue(_)) => {
                 eprintln!("plektaro: {error}");
                 return ApiError(StatusCode::INTERNAL_SERVER_ERROR, "the server's database failed".into());
@@ -304,6 +327,8 @@ struct Shared {
     pulls: Option<Pulls>,
     /// The jobs, if the server runs any.
     jobs: Option<Jobs>,
+    /// The releases, if the server keeps them.
+    releases: Option<Releases>,
     /// Kernoid's routes for the runners of `jobs`.
     queue: Option<Router>,
 }
@@ -908,10 +933,10 @@ pub fn router_with(workspace: Workspace, mode: Mode, lfs: Option<plektaro_servic
         Mode::Accounts { accounts, .. } => Some(Pulls::new(accounts.database().clone())),
         Mode::Open => None,
     };
-    router_full(workspace, mode, lfs, pulls, None)
+    router_full(workspace, mode, lfs, pulls, None, None)
 }
 
-/// The routes of a server with Git LFS (`lfs`), pull requests (`pulls`) and `jobs`, if it has them – an open server
+/// The routes of a server with Git LFS (`lfs`), pull requests (`pulls`), `jobs` and `releases`, if it has them – an open server
 /// too keeps them in a database.
 pub fn router_full(
     workspace: Workspace,
@@ -919,6 +944,7 @@ pub fn router_full(
     lfs: Option<plektaro_service::Lfs>,
     pulls: Option<Pulls>,
     jobs: Option<Jobs>,
+    releases: Option<Releases>,
 ) -> Router {
     let api = Router::new()
         .route("/openapi.json", get(openapi_json))
@@ -967,6 +993,16 @@ pub fn router_full(
         .route("/repos/{owner}/{name}/runs/{number}/cancel", post(jobs::cancel))
         .route("/repos/{owner}/{name}/runs/{number}/jobs/{job}/log", get(jobs::log))
         .route("/repos/{owner}/{name}/runs/{number}/jobs/{job}/results/{result}", get(jobs::result))
+        .route("/repos/{owner}/{name}/releases", get(releases::releases).post(releases::create_release))
+        .route(
+            "/repos/{owner}/{name}/releases/{tag}",
+            get(releases::release).patch(releases::change_release).delete(releases::remove_release),
+        )
+        // Files of any size stream through, checked as they are kept.
+        .route(
+            "/repos/{owner}/{name}/releases/{tag}/files/{file}",
+            get(releases::file).put(releases::put_file).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .route("/repos/{owner}/{name}/secrets", get(jobs::secrets))
         .route(
             "/repos/{owner}/{name}/secrets/{environment}/{secret}",
@@ -1001,6 +1037,7 @@ pub fn router_full(
         .route("/{owner}/{name}/git-upload-pack", post(upload_pack))
         .route("/{owner}/{name}/git-receive-pack", post(receive_pack))
         .route("/{owner}/{name}/archive/{*file}", get(archive::archive))
+        .route("/{owner}/{name}/releases/download/{*file}", get(releases::download))
         .route("/{owner}/{name}/info/lfs/objects/batch", post(lfs::batch))
         .route("/{owner}/{name}/info/lfs/locks/verify", post(lfs::verify_locks))
         .route("/{owner}/{name}/info/lfs/objects/{oid}/verify", post(lfs::verify))
@@ -1014,8 +1051,17 @@ pub fn router_full(
         Mode::Accounts { accounts, login } => (Some(accounts), login),
     };
     let queue = jobs.as_ref().map(jobs::queue_routes);
-    let shared =
-        Shared { queue, git: workspace.git().ok(), accounts, login, lfs, pulls, jobs, workspace: Arc::new(workspace) };
+    let shared = Shared {
+        queue,
+        git: workspace.git().ok(),
+        accounts,
+        login,
+        lfs,
+        pulls,
+        jobs,
+        releases,
+        workspace: Arc::new(workspace),
+    };
     let logging_in = match shared.login.clone() {
         Some(login) => Login::routes::<Login>().with_state(login),
         None => Router::new(),
@@ -1033,6 +1079,7 @@ pub async fn serve(
     lfs: Option<plektaro_service::Lfs>,
     pulls: Option<Pulls>,
     jobs: Option<Jobs>,
+    releases: Option<Releases>,
     host: IpAddr,
     port: u16,
     ready: impl FnOnce(SocketAddr),
@@ -1058,7 +1105,7 @@ pub async fn serve(
             }
         }
     };
-    axum::serve(listener, router_full(workspace, mode, lfs, pulls, jobs)).with_graceful_shutdown(stop).await
+    axum::serve(listener, router_full(workspace, mode, lfs, pulls, jobs, releases)).with_graceful_shutdown(stop).await
 }
 
 /// When the program is asked to stop: Ctrl-C, or SIGTERM where there are signals.
@@ -1092,6 +1139,7 @@ mod issues;
 mod jobs;
 mod lfs;
 mod pulls;
+mod releases;
 pub mod sessions;
 #[cfg(test)]
 mod tests;

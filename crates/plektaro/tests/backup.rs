@@ -93,6 +93,7 @@ fn request(address: &str, method: &str, path: &str, token: Option<&str>, kind: &
 }
 
 const JSON: &str = "application/json";
+const OWN: &str = "a file of a release only\n";
 const LARGE: &str = "a large file, as far as Git LFS is concerned\n";
 
 fn oid() -> String {
@@ -114,8 +115,8 @@ fn backups(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// A server with Ada, her public repository `notes` with a work in it (cloned in `work`), her private one `diary`, an
-/// empty one and a large file. Her token.
+/// A server with Ada, her public repository `notes` with a work in it (cloned in `work`), her private one `diary`
+/// with a large file and a release, and an empty one. Her token.
 fn furnish(root: &Path, data: &Path) -> (Server, String) {
     let data_arg = data.to_str().unwrap();
     ok(plektaro(root, &["account", "--data", data_arg, "add", "ada"]));
@@ -159,7 +160,15 @@ fn furnish(root: &Path, data: &Path) -> (Server, String) {
     let server_key = format!(r#"{{"kind":"key_added","handle":"work","device":"server","public":"{public}"}}"#);
     ok(plektaro(&work, &["sign", "--key", key, &server_key]));
     ok(git(&work, &["push", "-q", "origin", "main", "refs/plektaro/log:refs/plektaro/log"]));
-    ok(git(&work, &["push", "-q", &url(&server, &token, "diary"), "main"]));
+    ok(git(&work, &["push", "-q", &url(&server, &token, "diary"), "main", "main:refs/tags/v1"]));
+    // A release with two files, one of them the same as the large file.
+    let files = root.join("files");
+    std::fs::create_dir(&files).unwrap();
+    std::fs::write(files.join("same"), LARGE).unwrap();
+    std::fs::write(files.join("own"), OWN).unwrap();
+    ok(git(&files, &["init", "-q", "--object-format=sha256"]));
+    ok(git(&files, &["remote", "add", "origin", &url(&server, &token, "diary")]));
+    ok(plektaro(&files, &["release", "create", "v1", "--file", "same", "--file", "own"]));
     (server, token)
 }
 
@@ -193,7 +202,7 @@ fn a_running_server_comes_back_elsewhere() {
         pushing.join().unwrap();
         said
     });
-    assert!(said.contains("3 repositories, 1 large files"), "{said}");
+    assert!(said.contains("3 repositories, 2 large files"), "{said}");
     let backup = backups(&to).pop().unwrap();
     let backup_arg = backup.to_str().unwrap();
     #[cfg(unix)]
@@ -210,7 +219,7 @@ fn a_running_server_comes_back_elsewhere() {
     assert!(TcpStream::connect(&address).is_err());
 
     let said = ok(plektaro(&root, &["restore", backup_arg, "--data", again_arg]));
-    assert!(said.contains("3 repositories, 1 large files"), "{said}");
+    assert!(said.contains("3 repositories, 2 large files"), "{said}");
     // The hooks are there before the server ever starts: sshd may let someone push first.
     assert!(again.join("ada/notes.git/hooks/pre-receive").is_file());
     for (name, before) in ["notes", "diary", "empty"].into_iter().zip(&before) {
@@ -233,6 +242,11 @@ fn a_running_server_comes_back_elsewhere() {
     assert!(get("/api/v1/repos/ada/notes/issues", None).1.contains("Remember this"));
     let object = format!("/ada/diary.git/info/lfs/objects/{}", oid());
     assert_eq!(get(&object, Some(&token)), (200, LARGE.to_owned()));
+    for (file, content) in [("same", LARGE), ("own", OWN)] {
+        let path = format!("/ada/diary/releases/download/v1/{file}");
+        assert_eq!(get(&path, Some(&token)), (200, content.to_owned()));
+        assert_eq!(get(&path, None).0, 401);
+    }
     let mirror = root.join("mirror.git");
     ok(git(&root, &["clone", "-q", "--mirror", &url(&server, &token, "notes"), mirror.to_str().unwrap()]));
     assert!(ok(plektaro(&mirror, &["verify", "log"])).contains("\nvalid\n"));
@@ -337,7 +351,15 @@ fn nothing_damaged_or_half_done_passes() {
     refused(plektaro(&root, &["account", "--data", again_arg, "list"]), "only half restored");
 
     // A large file the server lost makes no backup, unless they are in S3; nothing unfinished stays.
-    let kept = data.join(".plektaro/blobs/lfs/sha256").join(&oid()[..2]).join(oid());
+    let mut releases = std::fs::read_dir(data.join(".plektaro/blobs/releases")).unwrap().map(|e| e.unwrap().path());
+    // Beside each release's folder, named by its id, the store has some of its own.
+    let release = releases.find(|p| p.join("sha256").is_dir()).unwrap();
+    let in_store = |store: PathBuf| store.join("sha256").join(&oid()[..2]).join(oid());
+    let of_release = in_store(release);
+    std::fs::rename(&of_release, root.join("aside")).unwrap();
+    refused(back_up(&[]), "is not in the server's folder");
+    std::fs::rename(root.join("aside"), &of_release).unwrap();
+    let kept = in_store(data.join(".plektaro/blobs/lfs"));
     std::fs::rename(&kept, root.join("aside")).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     refused(back_up(&[]), "is not in the server's folder");
