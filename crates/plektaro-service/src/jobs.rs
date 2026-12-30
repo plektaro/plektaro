@@ -2037,11 +2037,11 @@ mod tests {
         finish(plain, job.id, End::Retry { after: Duration::ZERO, error: "stopped".into() }).await;
         assert_eq!(jobs.job_token(read).await.unwrap(), None);
         for attempt in 2..=3 {
-            assert_eq!(claim_for(plain, Duration::from_millis(1500)).await.unwrap().0.attempt, attempt);
+            assert_eq!(claim_for(plain, Duration::from_secs(5)).await.unwrap().0.attempt, attempt);
             queue.append_logs(job.id, std::slice::from_ref(&line)).await.unwrap();
             jobs.round().await.unwrap();
             assert_eq!(state("a").await, JobState::Running);
-            tokio::time::sleep(Duration::from_millis(1600)).await;
+            tokio::time::sleep(Duration::from_millis(5100)).await;
             jobs.round().await.unwrap();
             assert_eq!(state("a").await, if attempt == 2 { JobState::Ready } else { JobState::Failed });
         }

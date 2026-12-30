@@ -3,6 +3,8 @@
 # that api/openapi.json is what the code says. Needs the tools of flake.nix and $PLEKTARO_CACHE.
 set -eu
 export CARGO_HOME="$PLEKTARO_CACHE/cargo" CARGO_TARGET_DIR="$PLEKTARO_CACHE/target"
+# No git here asks this machine's credential helper, or gives it a test's token: on a Mac that opens a dialog.
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 
 # The web app first: the program embeds its build, which bundles plektaro-core as WebAssembly.
 (

@@ -329,6 +329,7 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
     let plektaro = |args: &[&str]| {
         let mut command = Command::new(PLEKTARO);
         command.args(args).args(["--data", data.to_str().unwrap()]).args(&database).env("GITHUB_TOKEN", TOKEN);
+        command.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null");
         command
     };
     assert!(plektaro(&["account", "add", &ada]).output().unwrap().status.success());
@@ -480,7 +481,14 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
     let key = root.join("key");
     let (rules, key) = (rules.to_str().unwrap(), key.to_str().unwrap());
     let in_clone = |args: &[&str]| {
-        let output = Command::new(PLEKTARO).args(args).current_dir(&clone).output().unwrap();
+        let output = Command::new(PLEKTARO)
+            .args(args)
+            .current_dir(&clone)
+            // The git it runs: without this machine's credential helper, which would keep the tests' tokens.
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap();
         assert!(output.status.success(), "{args:?}: {}", text(&output));
         text(&output)
     };
