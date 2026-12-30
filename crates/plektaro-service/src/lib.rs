@@ -313,6 +313,11 @@ impl Git {
         Ok(self.repositories.raw(repo, commit, path).await?)
     }
 
+    /// The files at a commit as a `.tar.gz`, as it comes, all below the folder `folder`.
+    pub async fn archive(&self, repo: &Repo, commit: &str, folder: &str) -> Result<ChildStdout, AppError> {
+        Ok(self.repositories.archive(repo, commit, folder).await?)
+    }
+
     /// A page of the history from a commit, of the whole tree or of a path.
     pub async fn commits(
         &self,

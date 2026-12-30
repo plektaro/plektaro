@@ -1000,6 +1000,7 @@ pub fn router_full(
         .route("/{owner}/{name}/info/refs", get(info_refs))
         .route("/{owner}/{name}/git-upload-pack", post(upload_pack))
         .route("/{owner}/{name}/git-receive-pack", post(receive_pack))
+        .route("/{owner}/{name}/archive/{*file}", get(archive::archive))
         .route("/{owner}/{name}/info/lfs/objects/batch", post(lfs::batch))
         .route("/{owner}/{name}/info/lfs/locks/verify", post(lfs::verify_locks))
         .route("/{owner}/{name}/info/lfs/objects/{oid}/verify", post(lfs::verify))
@@ -1084,6 +1085,7 @@ pub async fn stopped() {
 }
 
 mod access;
+mod archive;
 mod browse;
 mod deployments;
 mod issues;

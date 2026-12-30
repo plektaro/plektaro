@@ -158,6 +158,25 @@ async fn repositories_are_pushed_and_cloned_over_http() {
     assert_eq!((file["type"].as_str(), file["text"].as_str()), (Some("file"), Some("hello again\n")));
     let (status, raw) = call(&router, "GET", "/api/v1/repos/ada/notes/raw?path=README.md", None).await;
     assert_eq!((status, raw.as_str()), (StatusCode::OK, "hello again\n"));
+    // And as an archive, by whatever names the commit; the answer names the address that never changes.
+    let archive = |reference: String| {
+        let request =
+            Request::get(format!("/ada/notes/archive/{reference}.tar.gz")).header(header::HOST, "code.example");
+        router.clone().oneshot(request.header("x-forwarded-proto", "https").body(Body::empty()).unwrap())
+    };
+    for reference in ["main", "refs/heads/main", &head] {
+        let answer = archive(reference.to_owned()).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK, "{reference}");
+        let link = format!("<https://code.example/ada/notes/archive/{head}.tar.gz>; rel=\"immutable\"");
+        assert_eq!(answer.headers()[header::LINK], link.as_str());
+        let bytes = answer.into_body().collect().await.unwrap().to_bytes();
+        let tar = kernoid_codec::deflate::gzip::inflate_at_most(&bytes, 1 << 20).unwrap();
+        assert!(String::from_utf8_lossy(&tar).contains("hello again\n"));
+    }
+    for missing in ["nope", "refs/tags/main", "main~1", "refs/heads/nope"] {
+        assert_eq!(archive(missing.to_owned()).await.unwrap().status(), StatusCode::NOT_FOUND, "{missing}");
+    }
+    assert_eq!(call(&router, "GET", "/ada/notes/archive/main.zip", None).await.0, StatusCode::NOT_FOUND);
     for missing in ["contents?path=nothing", "contents?ref=HEAD~1", "raw?path=", "commits?ref=nope"] {
         let (status, _) = call(&router, "GET", &format!("/api/v1/repos/ada/notes/{missing}"), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
@@ -863,6 +882,16 @@ async fn issues_are_for_readers_and_their_state_for_authors_and_writers() {
     let said = Some(r#"{"body":"Here too"}"#);
     assert_eq!(ask("", "POST", "/ada/notes/issues/1/comments", said).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(ask("sam", "POST", "/ada/notes/issues/1/comments", said).await.0, StatusCode::CREATED);
+
+    // Nor is its archive; git's credentials open it, as they do for a clone.
+    let archive = async |who: &str| {
+        let auth = tokens.get(who).map(|t| ("authorization", t.as_str()));
+        let (status, _, body) = send(&router, json_request("GET", "/ada/secret/archive/main.tar.gz", auth, None)).await;
+        (status, body)
+    };
+    assert_eq!(archive("").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(archive("lin").await, (StatusCode::NOT_FOUND, "no such repository\n".into()));
+    assert_eq!(archive("ada").await, (StatusCode::NOT_FOUND, "no branch, tag or commit main\n".into()));
 
     // Labels are for those who may write.
     let look = Some(r#"{"color":"d73a4a"}"#);

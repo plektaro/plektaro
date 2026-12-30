@@ -120,7 +120,7 @@ async fn allowed(
 }
 
 /// Where the client reached this server: its host, and the scheme a proxy in front of it names.
-fn base(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn base(headers: &HeaderMap) -> Option<String> {
     let host = headers.get(header::HOST)?.to_str().ok()?;
     let scheme = match headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()) {
         Some("https") => "https",

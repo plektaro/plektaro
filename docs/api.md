@@ -24,6 +24,7 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/plekt
 | GET | `/api/v1/repos/{owner}/{name}/refs` | its branches and tags, and the default branch |
 | GET | `/api/v1/repos/{owner}/{name}/contents?ref=…&path=…` | a folder or a file at a commit |
 | GET | `/api/v1/repos/{owner}/{name}/raw?ref=…&path=…` | a file as it is, to download |
+| GET | `/{owner}/{name}/archive/{ref}.tar.gz` | the files at a branch, tag or commit – beside the API, with git's credentials ([Archives](releases.md#archives)) |
 | GET | `/api/v1/repos/{owner}/{name}/commits?ref=…&path=…&skip=…&limit=…` | the history, newest first |
 | GET | `/api/v1/repos/{owner}/{name}/commits/{id}` | a commit and what it changed |
 | GET | `/api/v1/repos/{owner}/{name}/compare?base=…&head=…` | what `head` has that `base` lacks, whether it merges, its diff |

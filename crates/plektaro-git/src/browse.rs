@@ -392,6 +392,29 @@ impl Repositories {
         Ok(Some((size, stdout)))
     }
 
+    /// The files at `commit` as a `.tar.gz`, as it comes, each below the folder `folder` – a plain name. Git leaves out
+    /// what the commit's `.gitattributes` mark `export-ignore`.
+    pub async fn archive(&self, repo: &Repo, commit: &str, folder: &str) -> Result<ChildStdout, GitError> {
+        let repository = self.find(repo)?;
+        let commit = object(commit)?;
+        if !is_ref_name(folder) || folder.contains('/') {
+            return Err(GitError::Invalid("not the name of a folder"));
+        }
+        let mut archive = git(&repository);
+        let mut child = archive
+            .args(["archive", "--format=tar.gz", &format!("--prefix={folder}/"), commit])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let stdout = child.stdout.take().expect("a pipe");
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        Ok(stdout)
+    }
+
     /// The history from `commit`, newest first: `limit` commits (at most [`PAGE_MAX`]) after skipping `skip`; only
     /// those that changed `path`, if it is not the root.
     pub async fn commits(
@@ -745,6 +768,21 @@ mod tests {
         sh(&work, &["tag", "-a", "v1", "-m", "One"]);
         let remote = repositories.path(&repo);
         sh(&work, &["push", "--quiet", remote.to_str().unwrap(), "main", "v1"]);
+
+        let mut archive = repositories.archive(&repo, &second, "notes-v1").await.unwrap();
+        let mut bytes = Vec::new();
+        archive.read_to_end(&mut bytes).await.unwrap();
+        std::fs::write(folder.join("v1.tar.gz"), bytes).unwrap();
+        let listed =
+            std::process::Command::new("tar").args(["-tzf", "v1.tar.gz"]).current_dir(&folder).output().unwrap();
+        let listed = String::from_utf8(listed.stdout).unwrap();
+        let mut files: Vec<&str> = listed.lines().filter(|l| !l.ends_with('/')).collect();
+        files.sort_unstable();
+        assert_eq!(files, ["notes-v1/README.md", "notes-v1/image.bin", "notes-v1/src/new.txt"]);
+        for bad in ["--output=x", "a/b", "..", ""] {
+            assert!(repositories.archive(&repo, &second, bad).await.is_err(), "{bad}");
+        }
+        assert!(repositories.archive(&repo, "main", "notes").await.is_err(), "only a commit's id");
 
         let refs = repositories.references(&repo).await.unwrap();
         assert_eq!(refs.default.as_deref(), Some("main"));

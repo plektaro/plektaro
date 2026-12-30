@@ -29,6 +29,8 @@
       new URLSearchParams({ ref, path }).toString(),
   );
 
+  const archive = $derived(href([owner, name, "archive", ...`${ref}.tar.gz`.split("/")]));
+
   function at(parts: string[]) {
     return href([owner, name, "src", ...parts], { ref: linkRef });
   }
@@ -88,6 +90,7 @@
     <a class="mono" href={href([owner, name, "commit", latest.id])}>{short(latest.id)}</a>
     <span class="muted" title={when(latest.committer.time)}>{ago(latest.committer.time)}</span>
     <a href={href([owner, name, "commits"], { ref: linkRef, path: path || null })}>History</a>
+    {#if !path}<a href={archive} download title={`The files at ${ref}, as .tar.gz`}>Download</a>{/if}
   </div>
 {/if}
 
