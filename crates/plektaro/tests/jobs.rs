@@ -647,6 +647,150 @@ fn a_merge_waits_for_the_jobs_the_rules_ask_for() {
 }
 
 #[test]
+fn a_job_with_variants_is_one_check_and_hands_on_what_each_built() {
+    let world = World::with("variants", json!({"push": {"group": "maintainers"}, "checks": ["build"]}));
+    let work = world.path("work");
+    std::fs::create_dir_all(work.join(".plektaro")).unwrap();
+    let file = r#"
+[job.build]
+run = 'echo "built $KIND" > out; test "$KIND" != "$(cat bad)"'
+results = ["out"]
+[job.build.each.one]
+env = { KIND = "one" }
+[job.build.each.two]
+env = { KIND = "two" }
+[job.pack]
+needs = ["build"]
+run = 'cat "$PLEKTARO_RESULTS/build.one/out" "$PLEKTARO_RESULTS/build.two/out"; echo "before $PLEKTARO_BEFORE."'
+"#;
+    std::fs::write(work.join(".plektaro/ci.toml"), file).unwrap();
+    let commit = |bad: &str| {
+        std::fs::write(work.join("bad"), bad).unwrap();
+        ok(git(&work, &["add", "."]));
+        ok(git(&work, &["commit", "-q", "-m", bad]));
+        ok(git(&work, &["push", "-q", "origin", "main:first", "refs/plektaro/log:refs/plektaro/log"]));
+    };
+    // Pushes main until the server says something else than that the result is missing: it is signed after the job.
+    let push = || {
+        let started = Instant::now();
+        loop {
+            let pushed = git(&work, &["push", "origin", "main"]);
+            if pushed.status.success() || !text(&pushed).contains("has no result") {
+                return (pushed.status.success(), text(&pushed));
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "{}", text(&pushed));
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    };
+    let _runner = world.runner(&world.runner_token(false));
+
+    commit("two");
+    let first = ok(git(&work, &["rev-parse", "main"]));
+    world.until(1, "build.one", "done");
+    world.until(1, "build.two", "failed");
+    world.until(1, "pack", "skipped");
+    let (moved, said) = push();
+    assert!(!moved && said.contains("the check build failed"), "{said}");
+
+    ok(plektaro(&work, &["log", "pull"]));
+    commit("none");
+    world.until(2, "pack", "done");
+    let log = world.log(2, "pack");
+    assert!(log.contains("built one\nbuilt two") && log.contains(&format!("before {}.", first.trim())), "{log}");
+    let (moved, said) = push();
+    assert!(moved, "{said}");
+}
+
+#[test]
+fn a_push_says_when_jobs_run_by_themselves() {
+    let world = World::new("schedule");
+    let said = world.push("[job.clock]\non = ['schedule']\nschedule = '* * * * *'\nrun = 'true'");
+    assert!(!said.contains("of the jobs"), "a push started it: {said}");
+    let started = Instant::now();
+    let run = loop {
+        let runs = world.expect(200, "GET", &world.repo("/runs"), None, Value::Null);
+        if let Some(run) = runs.as_array().unwrap().last() {
+            break run.clone();
+        }
+        // The next minute, and the server's next look.
+        assert!(started.elapsed() < Duration::from_secs(80), "no run");
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    assert_eq!((&run["event"], &run["selected"]), (&json!("schedule"), &json!("* * * * *")));
+    // It counts as asked for by who pushed the default branch.
+    assert_eq!((&run["reference"], &run["by"]), (&json!("refs/heads/main"), &json!(world.people[0].handle)));
+}
+
+#[test]
+fn a_person_starts_a_deployment_that_another_repository_describes() {
+    let world = World::new("shared");
+    let [ada, lin] = &world.people;
+    let blocks = world.path("blocks");
+    world.expect(201, "POST", "/repos", Some(ada), json!({"owner": ada.handle, "name": "blocks"}));
+    std::fs::create_dir_all(blocks.join(".plektaro")).unwrap();
+    let shared = "[job.ship]\nrun = 'echo \"shipping $WHAT with $DEPLOY_KEY\"'\n";
+    std::fs::write(blocks.join(".plektaro/shared.toml"), shared).unwrap();
+    ok(git(&blocks, &["init", "-q", "--object-format=sha256"]));
+    ok(git(&blocks, &["add", "."]));
+    ok(git(&blocks, &["commit", "-q", "-m", "A job for others"]));
+    let url = format!("http://x:{}@{}/{}/blocks.git", ada.token, world.address, ada.handle);
+    ok(git(&blocks, &["push", "-q", &url, "HEAD:refs/heads/main"]));
+    let at = ok(git(&blocks, &["rev-parse", "HEAD"])).trim().to_owned();
+
+    let file = format!(
+        r#"
+[job.deploy]
+on = ["manual"]
+refs = ["refs/heads/main"]
+use = {{ repository = "{}/blocks", commit = "{at}", job = "ship" }}
+environment = "production"
+secrets = ["DEPLOY_KEY"]
+env = {{ WHAT = "notes" }}
+"#,
+        ada.handle
+    );
+    let said = world.push(&file);
+    assert!(!said.contains("of the jobs"), "a push started it: {said}");
+    let secret = world.repo("/secrets/production/DEPLOY_KEY");
+    world.expect(204, "PUT", &secret, Some(ada), json!({"value": SECRET}));
+
+    let offered = world.expect(200, "GET", &world.repo("/startable"), None, Value::Null);
+    assert_eq!((&offered["reference"], &offered["jobs"]), (&json!("refs/heads/main"), &json!(["deploy"])));
+    let start = json!({"job": "deploy"});
+    world.expect(401, "POST", &world.repo("/runs"), None, start.clone());
+    world.expect(403, "POST", &world.repo("/runs"), Some(lin), start);
+    world.expect(422, "POST", &world.repo("/runs"), Some(ada), json!({"job": "nothing"}));
+    world.expect(404, "POST", &world.repo("/runs"), Some(ada), json!({"job": "deploy", "reference": "nowhere"}));
+    let started = Command::new(PLEKTARO)
+        .args(["run", "start", "deploy", "--ref", "main"])
+        .current_dir(world.path("work"))
+        .env("PLEKTARO_SERVER", format!("http://{}", world.address))
+        .env("PLEKTARO_TOKEN", &ada.token)
+        .output()
+        .unwrap();
+    let said = ok(started);
+    assert!(said.contains("run 1 at refs/heads/main") && said.contains(": deploy"), "{said}");
+    let run = world.expect(200, "GET", &world.repo("/runs/1"), None, Value::Null);
+    assert_eq!((&run["event"], &run["selected"], &run["by"]), (&json!("manual"), &json!("deploy"), &json!(ada.handle)));
+
+    // It waits like any other, and who approves sees whose job it is.
+    let request = loop {
+        if let Some(request) = world.until(1, "deploy", "waiting")["request"].as_str() {
+            break request.to_owned();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let all = world.expect(200, "GET", &world.repo("/deployments"), None, Value::Null);
+    let uses = json!([{"repository": format!("{}/blocks", ada.handle), "commit": at, "job": "ship"}]);
+    assert_eq!(all["deployments"][0]["shared"], uses);
+    assert_eq!(world.approve(ada, &request).0, 422);
+    assert_eq!(world.approve(lin, &request).0, 201);
+    let _runner = world.runner(&world.runner_token(true));
+    world.until(1, "deploy", "done");
+    assert!(world.log(1, "deploy").contains("shipping notes with ***"));
+}
+
+#[test]
 fn a_pull_request_has_jobs_of_its_own_and_later_ones_stop_those_before() {
     let main = json!({"push": {"group": "maintainers"}, "checks": ["signed"]});
     let world = World::with("pulls", main);

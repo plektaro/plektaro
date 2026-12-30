@@ -138,7 +138,7 @@ git push -u origin main</pre>
   {:else if tab === "runs" && rest[1] && /^\d+$/.test(rest[1])}
     {#key rest[1]}<Run {owner} {name} number={Number(rest[1])} mayStart={mayOpen} />{/key}
   {:else if tab === "runs"}
-    <Runs {owner} {name} />
+    <Runs {owner} {name} mayStart={mayOpen} />
   {:else if tab === "deployments" && refs}
     <Deployments {owner} {name} {refs} mayAsk={mayOpen} />
   {:else if tab === "settings" && repo.permission === "admin"}

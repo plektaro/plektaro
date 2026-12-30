@@ -3626,6 +3626,88 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Starts a job, with those it needs – for those who may write. It must have `on = [\"manual\"]`; a deployment needs its\napproval as ever.",
+        "operationId": "start",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRun"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobRunView"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/repos/{owner}/{name}/runs/{number}": {
@@ -4210,6 +4292,62 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{owner}/{name}/startable": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "The jobs a person may start at a branch or tag: those with `on = [\"manual\"]`.",
+        "operationId": "startable",
+        "parameters": [
+          {
+            "name": "owner",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reference",
+            "in": "query",
+            "description": "The branch or tag; the default branch if missing.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartableView"
                 }
               }
             }
@@ -5127,6 +5265,7 @@
           "requester",
           "created",
           "results",
+          "shared",
           "state",
           "reasons",
           "approvals"
@@ -5184,6 +5323,13 @@
                 "type": "null"
               }
             ]
+          },
+          "shared": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SharedView"
+            },
+            "description": "The jobs of other repositories that its run uses, as the server's database has them: the commit names them."
           },
           "state": {
             "$ref": "#/components/schemas/DeploymentState",
@@ -5587,9 +5733,10 @@
       },
       "JobRunView": {
         "type": "object",
-        "description": "What a push or a pull request started.",
+        "description": "The jobs something started.",
         "required": [
           "number",
+          "event",
           "reference",
           "superseded",
           "commit",
@@ -5609,7 +5756,7 @@
               "string",
               "null"
             ],
-            "description": "Who pushed, or started it again."
+            "description": "Who pushed or started it; of a schedule, whose push brought the commit."
           },
           "commit": {
             "type": "string",
@@ -5626,6 +5773,10 @@
               "null"
             ],
             "description": "What is wrong with `.plektaro/ci.toml`, if something is: then it has no jobs."
+          },
+          "event": {
+            "$ref": "#/components/schemas/RunEventView",
+            "description": "What started it."
           },
           "jobs": {
             "type": "array",
@@ -5649,7 +5800,14 @@
           },
           "reference": {
             "type": "string",
-            "description": "The ref that was pushed; the branch of a pull request."
+            "description": "The ref that was pushed, or that it was started at; the branch of a pull request."
+          },
+          "selected": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The job a person started, or the cron expression whose time came."
           },
           "superseded": {
             "type": "boolean",
@@ -5715,6 +5873,17 @@
               "$ref": "#/components/schemas/ResultView"
             },
             "description": "The files it built, if it ended well."
+          },
+          "shared": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SharedView",
+                "description": "The job of another repository that says what it runs."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "started": {
             "type": [
@@ -6194,6 +6363,26 @@
           "verdict": {
             "$ref": "#/components/schemas/VerdictView",
             "description": "The verdict."
+          }
+        }
+      },
+      "NewRun": {
+        "type": "object",
+        "description": "A job to start by hand.",
+        "required": [
+          "job"
+        ],
+        "properties": {
+          "job": {
+            "type": "string",
+            "description": "Its name in `.plektaro/ci.toml`; of one with variants all of them, or one as `<job>.<variant>`."
+          },
+          "reference": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The branch or tag, by its name or full name; the default branch if missing."
           }
         }
       },
@@ -6701,6 +6890,16 @@
           "owner"
         ]
       },
+      "RunEventView": {
+        "type": "string",
+        "description": "What started a run.",
+        "enum": [
+          "push",
+          "pull",
+          "schedule",
+          "manual"
+        ]
+      },
       "RunView": {
         "type": "object",
         "description": "The CI run that asked for a deployment.",
@@ -6849,6 +7048,29 @@
           }
         }
       },
+      "SharedView": {
+        "type": "object",
+        "description": "A job of another repository on this server, at a commit.",
+        "required": [
+          "repository",
+          "commit",
+          "job"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string",
+            "description": "The commit whose `.plektaro/shared.toml` has it."
+          },
+          "job": {
+            "type": "string",
+            "description": "Its name there."
+          },
+          "repository": {
+            "type": "string",
+            "description": "The repository, `<owner>/<name>`."
+          }
+        }
+      },
       "SideView": {
         "type": "string",
         "description": "Which side of a diff a line is on.",
@@ -6899,6 +7121,32 @@
               "$ref": "#/components/schemas/UnconfirmedView"
             },
             "description": "The refs it does not account for, as far as the rules protect them or an environment takes commits from them."
+          }
+        }
+      },
+      "StartableView": {
+        "type": "object",
+        "description": "The jobs a person may start at a branch or tag.",
+        "required": [
+          "reference",
+          "commit",
+          "jobs"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string",
+            "description": "The commit it stands at, whose `.plektaro/ci.toml` this is."
+          },
+          "jobs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Their names."
+          },
+          "reference": {
+            "type": "string",
+            "description": "The full name of the branch or tag."
           }
         }
       },

@@ -251,6 +251,11 @@ kernoid_runtime::commands! {
             #[arg(flatten)]
             what: adopt::Adopt,
         },
+        /// Jobs on the server this clone came from.
+        Run {
+            #[arg(flatten)]
+            what: forge::Run,
+        },
         /// Issues on the server this clone came from.
         Issue {
             #[arg(flatten)]
@@ -637,7 +642,7 @@ fn command(mut arguments: Vec<OsString>, environment: impl Fn(&str) -> Option<Os
         };
     }
     read!("account" => Account, "ssh" => Ssh, "verify" => Verify, "key" => Key, "issue" => Issue, "pr" => Pr,
-        "log" => Log, "deploy" => Deploy)
+        "run" => Run, "log" => Log, "deploy" => Deploy)
 }
 
 fn main() -> Result<()> {
@@ -907,6 +912,7 @@ fn main() -> Result<()> {
             println!("{}", LocalWork::sign_ref(repo, &mut device(key)?, &reference, from.as_deref())?);
         }
         Command::Adopt { what } => adopt::run(what)?,
+        Command::Run { what } => tokio::runtime::Runtime::new()?.block_on(forge::run(what))?,
         Command::Issue { what } => tokio::runtime::Runtime::new()?.block_on(forge::issue(what))?,
         Command::Pr { what } => tokio::runtime::Runtime::new()?.block_on(forge::pull(what))?,
         Command::Log { what: Log { repo, what } } => match what {

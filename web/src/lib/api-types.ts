@@ -667,7 +667,11 @@ export interface paths {
         /** The runs of a repository's jobs, newest first, at most 50. */
         get: operations["runs"];
         put?: never;
-        post?: never;
+        /**
+         * Starts a job, with those it needs – for those who may write. It must have `on = ["manual"]`; a deployment needs its
+         *     approval as ever.
+         */
+        post: operations["start"];
         delete?: never;
         options?: never;
         head?: never;
@@ -795,6 +799,23 @@ export interface paths {
         post?: never;
         /** Forgets a secret – for the repository's admins. */
         delete: operations["remove_secret"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repos/{owner}/{name}/startable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The jobs a person may start at a branch or tag: those with `on = ["manual"]`. */
+        get: operations["startable"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1131,6 +1152,8 @@ export interface components {
             /** @description The files it is handed: an approval is of these, too. */
             results: components["schemas"]["BuiltView"][];
             run?: components["schemas"]["RunView"] | null;
+            /** @description The jobs of other repositories that its run uses, as the server's database has them: the commit names them. */
+            shared: components["schemas"]["SharedView"][];
             /** @description Where it stands. */
             state: components["schemas"]["DeploymentState"];
         };
@@ -1286,11 +1309,11 @@ export interface components {
              */
             updated: number;
         };
-        /** @description What a push or a pull request started. */
+        /** @description The jobs something started. */
         JobRunView: {
             /** @description The full name of the ref that pull request is to be brought into. */
             base?: string | null;
-            /** @description Who pushed, or started it again. */
+            /** @description Who pushed or started it; of a schedule, whose push brought the commit. */
             by?: string | null;
             /** @description The commit. */
             commit: string;
@@ -1301,6 +1324,8 @@ export interface components {
             created: number;
             /** @description What is wrong with `.plektaro/ci.toml`, if something is: then it has no jobs. */
             error?: string | null;
+            /** @description What started it. */
+            event: components["schemas"]["RunEventView"];
             /** @description Its jobs, each after those it needs. */
             jobs: components["schemas"]["JobView"][];
             /**
@@ -1313,8 +1338,10 @@ export interface components {
              * @description The number of the pull request it is of, if it is of one.
              */
             pull?: number | null;
-            /** @description The ref that was pushed; the branch of a pull request. */
+            /** @description The ref that was pushed, or that it was started at; the branch of a pull request. */
             reference: string;
+            /** @description The job a person started, or the cron expression whose time came. */
+            selected?: string | null;
             /** @description Whether it was stopped as its branch had moved on. */
             superseded: boolean;
         };
@@ -1338,6 +1365,7 @@ export interface components {
             request?: string | null;
             /** @description The files it built, if it ended well. */
             results: components["schemas"]["ResultView"][];
+            shared?: components["schemas"]["SharedView"] | null;
             /**
              * Format: int64
              * @description When a runner took it, in seconds since 1970.
@@ -1540,6 +1568,13 @@ export interface components {
             /** @description The verdict. */
             verdict: components["schemas"]["VerdictView"];
         };
+        /** @description A job to start by hand. */
+        NewRun: {
+            /** @description Its name in `.plektaro/ci.toml`; of one with variants all of them, or one as `<job>.<variant>`. */
+            job: string;
+            /** @description The branch or tag, by its name or full name; the default branch if missing. */
+            reference?: string | null;
+        };
         /** @description A token for runners to make. */
         NewRunnerToken: {
             /** @description Give its runners only jobs that deploy to an environment, once approved. */
@@ -1721,6 +1756,11 @@ export interface components {
          * @enum {string}
          */
         RoleView: "member" | "owner";
+        /**
+         * @description What started a run.
+         * @enum {string}
+         */
+        RunEventView: "push" | "pull" | "schedule" | "manual";
         /** @description The CI run that asked for a deployment. */
         RunView: {
             /** @description Its id in its CI system. */
@@ -1784,6 +1824,15 @@ export interface components {
             /** @description Where the browser logs in (`/auth/login?next=<path>`), if the server has an OpenID provider. */
             login?: string | null;
         };
+        /** @description A job of another repository on this server, at a commit. */
+        SharedView: {
+            /** @description The commit whose `.plektaro/shared.toml` has it. */
+            commit: string;
+            /** @description Its name there. */
+            job: string;
+            /** @description The repository, `<owner>/<name>`. */
+            repository: string;
+        };
         /**
          * @description Which side of a diff a line is on.
          * @enum {string}
@@ -1807,6 +1856,15 @@ export interface components {
             sha1: boolean;
             /** @description The refs it does not account for, as far as the rules protect them or an environment takes commits from them. */
             unconfirmed: components["schemas"]["UnconfirmedView"][];
+        };
+        /** @description The jobs a person may start at a branch or tag. */
+        StartableView: {
+            /** @description The commit it stands at, whose `.plektaro/ci.toml` this is. */
+            commit: string;
+            /** @description Their names. */
+            jobs: string[];
+            /** @description The full name of the branch or tag. */
+            reference: string;
         };
         /**
          * @description Where a pull request stands.
@@ -4301,6 +4359,64 @@ export interface operations {
             };
         };
     };
+    start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewRun"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobRunView"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     run: {
         parameters: {
             query?: never;
@@ -4640,6 +4756,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Problem"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    startable: {
+        parameters: {
+            query?: {
+                /** @description The branch or tag; the default branch if missing. */
+                reference?: string;
+            };
+            header?: never;
+            path: {
+                owner: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartableView"];
                 };
             };
             404: {

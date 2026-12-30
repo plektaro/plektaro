@@ -45,6 +45,7 @@ use access::PermissionView;
 /// What the API answers, for programs that talk to it.
 pub use browse::RefsView;
 pub use issues::{IssueDetailView, IssueStateView, IssueView};
+pub use jobs::JobRunView;
 pub use pulls::{CheckStateView, CompareView, PullDetailView, PullView, StateView, VerdictView};
 
 /// The description of the API in OpenAPI.
@@ -107,6 +108,8 @@ pub use pulls::{CheckStateView, CompareView, PullDetailView, PullView, StateView
         deployments::approve_deployment,
         deployments::withdraw_approval,
         jobs::runs,
+        jobs::start,
+        jobs::startable,
         jobs::run,
         jobs::log,
         jobs::result,
@@ -957,7 +960,8 @@ pub fn router_full(
         .route("/repos/{owner}/{name}/deployments", get(deployments::deployments).post(deployments::request_deployment))
         .route("/repos/{owner}/{name}/deployments/{request}/approvals", post(deployments::approve_deployment))
         .route("/repos/{owner}/{name}/deployments/{request}/withdrawals", post(deployments::withdraw_approval))
-        .route("/repos/{owner}/{name}/runs", get(jobs::runs))
+        .route("/repos/{owner}/{name}/runs", get(jobs::runs).post(jobs::start))
+        .route("/repos/{owner}/{name}/startable", get(jobs::startable))
         .route("/repos/{owner}/{name}/runs/{number}", get(jobs::run))
         .route("/repos/{owner}/{name}/runs/{number}/again", post(jobs::again))
         .route("/repos/{owner}/{name}/runs/{number}/cancel", post(jobs::cancel))

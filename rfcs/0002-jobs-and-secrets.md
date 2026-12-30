@@ -2,7 +2,7 @@
 # RFC 0002 – Jobs and secrets
 
 - **Status:** draft, 2026-12-22; jobs of pull requests and superseded runs added 2026-12-26,
-  results 2026-12-30
+  results, variants, shared jobs, schedules and starting by hand 2026-12-30
 - **Builds on:** RFC 0001 (sections 7.6 and 9); kernoid's KPR 0018, sections 3 (the queue) and 4 (the runners'
   protocol)
 
@@ -27,7 +27,7 @@ approval of a commit covers what its jobs do.
 run = "make test"
 
 [job.signed]
-on = ["pull"]                     # push, pull or both; default: push
+on = ["pull"]                     # push, pull, schedule, manual; default: push
 run = "./look-at-its-commits.sh"
 
 [job.deploy]
@@ -38,19 +38,52 @@ run = "./deploy.sh"
 ```
 
 Further members: `needs` (jobs that must be done first), `env` (variables), `image` with `memory` and `cpus` (a container),
-`cache` (section 6), `results` (section 7), `requires` (what the runner must offer), `timeout_minutes` (60 by default, a day
-at most). Unknown members are errors. A file that is wrong starts a run that says why. `secrets` without `environment` is an
-error.
+`cache` (section 6), `results` (section 7), `each` (variants), `use` (a shared job), `schedule`, `requires` (what the runner
+must offer), `timeout_minutes` (60 by default, a day at most). Unknown members are errors. A file that is wrong starts a run
+that says why. `secrets` without `environment` is an error.
 
 **Pull requests.** A job with `pull` in `on` runs when a pull request is opened, when its branch moves, and when it is opened
 again at a commit it had no run of. `refs` are then the refs it is to be brought into. The file is the one at the head of
 its branch, and so is the checkout: not a merge with the base, which moves on by itself. Such a job cannot have an
 `environment`: nothing deploys that is not merged. A job on both runs twice, once for each.
 
+**Variants.** `[job.build.each.<variant>]` makes a job of its own for each variant, called `build.<variant>`. A variant has
+only `env`, `requires`, `image` and `cache`: the first two add to the job's, the others replace them. Combinations are
+written out; there is no product of lists. `needs = ["build"]` needs all of them, `needs = ["build.arm64"]` one. A job with
+an `environment` has no variants, as an approval is of one deployment.
+
+**Shared jobs.** A job may take what it runs from another repository on the same server:
+
+```toml
+[job.test]
+use = { repository = "falkoss/blocks", commit = "<64 digits>", job = "cargo-test" }
+```
+
+- The other repository has the job in `.plektaro/shared.toml`, with `run` and, if it wants, `image`, `memory`, `cpus`, `requires`,
+  `cache` and `timeout_minutes`. When it runs, what it needs, its variables, environment and secrets are the user's to say:
+  the shared file cannot ask for a secret. A shared job uses no other.
+- `commit` is the full id, never a branch or tag. So the commit of the user's repository says exactly what runs, and an
+  approval of it covers that, too. Whoever approves sees repository, commit and name of each shared job of the run.
+- The other repository is public or has the same owner. A private one of someone else's is answered as one that is not there. If
+  repository, commit or job are missing, no job of the file starts, and the run says why.
+- `run` and `image` beside `use` are errors; `requires` of both count, and of the rest the user's come first.
+
+**Schedules.** `on = ["schedule"]` with `schedule = "41 4 * * 1"`: minute, hour, day, month, weekday, in UTC. File and commit
+are those of the default branch when the time comes; `refs` do not matter. Jobs with the same schedule run in one run. A time
+that passed while no server ran is made up for, once, however many there were. Of several instances of a server one starts the
+run. A deployment waits for its approval as ever; `by` is the person whose push brought the default branch where it stands.
+
+**By hand.** `on = ["manual"]`: whoever may push starts such a job at a branch or tag its `refs` name, with the file of that
+commit. There are no inputs: what a job does is in the commit, where an approval covers it.
+
+With a job that a schedule or a person starts runs what it needs, whatever starts that otherwise; one that deploys waits for
+its approval there, too. For a push and a pull request, a job that needs one the event does not start is an error, as before.
+
 A job runs `run` with `sh -e` in a fresh checkout of the commit. It finds `PLEKTARO_REPOSITORY`, `PLEKTARO_REPOSITORY_URL`,
 `PLEKTARO_COMMIT`, `PLEKTARO_REF`, `PLEKTARO_RUN`, `PLEKTARO_JOB` and `PLEKTARO_ENVIRONMENT`, for a pull request also
-`PLEKTARO_PULL` (its number) and `PLEKTARO_BASE` (the ref it is to be brought into), with results of other jobs
-`PLEKTARO_RESULTS` (section 7), and reads its own repository, and only that, with a token that ends with the job.
+`PLEKTARO_PULL` (its number) and `PLEKTARO_BASE` (the ref it is to be brought into), for a push `PLEKTARO_BEFORE` (the commit
+the ref named before; empty if it is new), with results of other jobs `PLEKTARO_RESULTS` (section 7), and reads its own
+repository, and only that, with a token that ends with the job.
 
 ## 3. From the push to the end
 
@@ -89,7 +122,8 @@ tokens get it; a token limited to deployments is another account, which only job
 `check` for the commit: `done`, or `failed` if it failed, was cancelled or skipped – of a pull request with the ref it is to
 be brought into (`into`), for which alone it counts. Results of other jobs are not in the
 log, so a rule that is new counts results from then on; a run of before is run again. A file that is wrong starts no job
-and gives no result: the push says so, and the merge is refused.
+and gives no result: the push says so, and the merge is refused. A job with variants gives one result under its own name, once
+the last of them is over: `done` if all are. Runs that a schedule or a person started sign no `check`.
 
 ## 4. Secrets
 
@@ -163,7 +197,7 @@ A job in a container has no `PLEKTARO_RESULTS` yet, and a deployment in one name
 - Caches in containers, and shared between machines.
 - Stopping the runs of a pull request that is closed; running jobs on the merge with the base.
 - Results for jobs in containers, larger than 256 MiB, and signed by the runner that built them.
-- Schedules; starting jobs by hand; a matrix.
+- Shared jobs of repositories on other servers.
 - An annotated tag as the commit of a deployment: the log records the tag's own id, so only lightweight tags match.
 - How long runs and logs are kept.
 - Service accounts for runners (KPR 0018, 4.1) instead of tokens.

@@ -102,6 +102,13 @@ adopt
   --approve
   --note
   --yes switch
+run
+  --repo default=.
+  --remote default=origin
+  --server env=PLEKTARO_SERVER
+run start
+  <job> required
+  --ref
 issue
   --repo default=.
   --remote default=origin

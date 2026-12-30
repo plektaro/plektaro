@@ -5,9 +5,10 @@ nav_order: 5
 
 # Jobs
 
-A push or a pull request starts the jobs that `.plektaro/ci.toml` names at its commit. Runners – your own machines – run
-them. A job that deploys waits for the approval the work's rules ask for, and gets the secrets of its environment only
-then. The specification is [RFC 0002](https://github.com/plektaro/plektaro/blob/main/rfcs/0002-jobs-and-secrets.md).
+A push, a pull request, a time or a person starts the jobs that `.plektaro/ci.toml` names at the commit. Runners – your own
+machines – run them. A job that deploys waits for the approval the work's rules ask for, and gets the secrets of its
+environment only then. The specification is [RFC
+0002](https://github.com/plektaro/plektaro/blob/main/rfcs/0002-jobs-and-secrets.md).
 
 ```toml
 [job.test]
@@ -24,7 +25,10 @@ run = "./deploy.sh"
 | Member | Meaning |
 |---|---|
 | `run` | the script, run with `sh -e` in a checkout of the commit |
-| `on` | what starts it: `["push"]` if missing, `["pull"]` for [pull requests](#pull-requests), or both |
+| `on` | what starts it: `["push"]` if missing; `"pull"` for [pull requests](#pull-requests), `"schedule"` for [a time](#at-a-time), `"manual"` for [a person](#by-hand) – one or several |
+| `schedule` | when it runs by itself, with `"schedule"` in `on` |
+| `each` | its [variants](#variants) |
+| `use` | the [job of another repository](#shared-jobs) that says what it runs, instead of `run` |
 | `refs` | the refs whose pushes start it – or the pull requests into them –, as globs; every branch if missing |
 | `needs` | jobs that must be done first |
 | `environment` | where it deploys: an [environment of the rules](rules.md#deployments) |
@@ -35,6 +39,80 @@ run = "./deploy.sh"
 | `results` | [files it builds](#results), for the jobs that need it and for people |
 | `requires` | what the runner must offer, such as `["linux-aarch64"]` |
 | `timeout_minutes` | 60 if missing, 1440 at most |
+
+In a job, `PLEKTARO_COMMIT` and `PLEKTARO_REF` say what it runs for, and `PLEKTARO_BEFORE` the commit a push found there –
+empty for a new branch. All variables are in the RFC.
+
+## Variants
+
+```toml
+[job.build]
+run = "make dist TARGET=$TARGET"
+results = ["dist.tar.gz"]
+
+[job.build.each.linux-arm64]
+requires = ["linux-aarch64"]
+env = { TARGET = "aarch64-unknown-linux-gnu" }
+
+[job.build.each.linux-x86-64]
+requires = ["linux-x86_64"]
+env = { TARGET = "x86_64-unknown-linux-gnu" }
+
+[job.release]
+needs = ["build"]
+run = "ls $PLEKTARO_RESULTS/build.linux-arm64 $PLEKTARO_RESULTS/build.linux-x86-64"
+```
+
+Each variant is a job of its own, `build.linux-arm64`. It may have `env` and `requires`, which add to the job's, and `image`
+and `cache`, which replace them. Who needs `build` waits for all of them. A rule that asks for the check `build` is met once
+all of them are done. A job with an `environment` cannot have variants.
+
+## Shared jobs
+
+What several repositories run alike, one of them keeps in `.plektaro/shared.toml`:
+
+```toml
+[job.cargo-test]
+run = "cargo test --locked"
+cache = "cargo"
+```
+
+The others name it, in their `.plektaro/ci.toml`:
+
+```toml
+[job.test]
+use = { repository = "falkoss/blocks", commit = "3f0c…", job = "cargo-test" }
+```
+
+`commit` is the full id, 64 digits: no branch and no tag, so what runs changes only with a commit of yours, and an approval covers
+it. The page of a run and of a deployment show whose job it is, and link to it.
+
+The shared file may say `run`, `image`, `memory`, `cpus`, `requires`, `cache` and `timeout_minutes`. When the job runs, its
+variables, environment and secrets are for you to say. The repository must be on the same server, and public or of the same
+owner.
+
+## At a time
+
+```toml
+[job.audit]
+on = ["schedule", "manual"]
+schedule = "41 4 * * 1"          # Mondays at 4:41 UTC: minute, hour, day, month, weekday
+run = "cargo deny check advisories"
+```
+
+It runs on the default branch, as its file stands there. If the server was off, one run makes up for what was missed. A
+deployment waits for its approval like any other, and counts as asked for by the person who last pushed the default branch.
+
+## By hand
+
+A job with `"manual"` in `on` can be started under **Jobs** in the web app, or in a clone:
+
+```sh
+plk run start audit --ref main
+```
+
+Whoever may push may do so, at every branch or tag that the job's `refs` name. What it needs runs with it. Such a run never
+counts as a check before a merge, and neither does one of a schedule.
 
 ## Results
 
@@ -62,8 +140,8 @@ the page **Deployments** shows them. If a file is another one or gone when the j
 SHA-256 says *what* was built, not that it was built from the commit: that you trust the runner for.
 
 Everyone who may read the repository may download results from the run's page, so do not write secrets into them: they are
-not looked for there. The server removes results 30 days after the job ended (`serve --keep-results <days>`), but not while the run
-goes on. They are not in the [backup](server.md#backup-and-restore).
+not looked for there. The server removes results 30 days after the job ended (`serve --keep-results <days>`), but not while
+the run goes on. They are not in the [backup](server.md#backup-and-restore).
 
 Runners of an older plektaro, and `kernoid-runner`, never get a job that is handed results: update the runners first.
 
@@ -183,4 +261,4 @@ starts; `git push` prints `NO JOBS for <ref>` and why.
 - Containers are not tested yet. Their caches are always empty, and they get no `PLEKTARO_RESULTS`; a deployment in one
   names no files.
 - While a runner sends a result, the server holds the whole file in memory: 256 MiB at most for each job that ends.
-- **OPEN:** caches that machines share, schedules, how long logs are kept, untrusted code.
+- **OPEN:** caches that machines share, shared jobs of other servers, how long logs are kept, untrusted code.

@@ -13,6 +13,13 @@ What changes from release to release, newest first. The format follows
   with its SHA-256, so **an approval is of these files, not only of the commit** (RFC 0001, 7.6; RFC 0002, 7). Update the
   server, then the runners: an older one never gets a job that is handed files. An older `plektaro verify` ignores the new
   member. For `plektaro-core`: `Payload::DeploymentRequest` and `Deployment` have a new field `results`.
+- **Variants of a job**: `[job.build.each.linux-arm64]` runs the same job on another machine or with other variables. Together
+  they are one check before a merge ([Variants](docs/jobs.md#variants)).
+- **Shared jobs**: `use = { repository, commit, job }` runs what another repository on the server says in
+  `.plektaro/shared.toml` – at a fixed commit, which whoever approves a deployment sees
+  ([Shared jobs](docs/jobs.md#shared-jobs)).
+- **Jobs at a time and by hand**: `on = ["schedule"]` and `on = ["manual"]`, the button under **Jobs** and
+  `plk run start <job>` ([At a time](docs/jobs.md#at-a-time)). Jobs of a push find the commit before it in `PLEKTARO_BEFORE`.
 - `plektaro serve --keep-results <days>` (`PLEKTARO_KEEP_RESULTS`): how long the server keeps them, 30 days by default.
 - `plektaro account block` and `unblock`: a blocked account gets in with nothing, no login, token or SSH key
   ([Keeping someone out](docs/server.md#keeping-someone-out)). The database gets a new column at the first start; an older

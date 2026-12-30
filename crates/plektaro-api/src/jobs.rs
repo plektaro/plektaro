@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use plektaro_core::Repo;
 use plektaro_service::{
-    AppError, JobLine, JobResult, JobRun, JobState, Jobs, LEASE, ObjectStream, Permission, Role, RunnerToken,
+    AppError, JobLine, JobResult, JobRun, JobState, Jobs, LEASE, ObjectStream, Permission, Role, RunnerToken, Started,
 };
 
 use crate::{ApiError, Caller, Problem, Shared, browse::readable};
@@ -92,6 +92,39 @@ pub struct JobView {
     pub finished: Option<i64>,
     /// The files it built, if it ended well.
     pub results: Vec<ResultView>,
+    /// The job of another repository that says what it runs.
+    pub shared: Option<SharedView>,
+}
+
+/// A job of another repository on this server, at a commit.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SharedView {
+    /// The repository, `<owner>/<name>`.
+    pub repository: String,
+    /// The commit whose `.plektaro/shared.toml` has it.
+    pub commit: String,
+    /// Its name there.
+    pub job: String,
+}
+
+impl From<plektaro_service::Shared> for SharedView {
+    fn from(shared: plektaro_service::Shared) -> Self {
+        SharedView { repository: shared.repository, commit: shared.commit, job: shared.job }
+    }
+}
+
+/// What started a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RunEventView {
+    /// A push.
+    Push,
+    /// A pull request that was opened, or moved.
+    Pull,
+    /// The time its jobs name.
+    Schedule,
+    /// A person.
+    Manual,
 }
 
 /// A file a job built.
@@ -113,12 +146,16 @@ impl From<JobResult> for ResultView {
     }
 }
 
-/// What a push or a pull request started.
+/// The jobs something started.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct JobRunView {
     /// Its number in the repository.
     pub number: i64,
-    /// The ref that was pushed; the branch of a pull request.
+    /// What started it.
+    pub event: RunEventView,
+    /// The job a person started, or the cron expression whose time came.
+    pub selected: Option<String>,
+    /// The ref that was pushed, or that it was started at; the branch of a pull request.
     pub reference: String,
     /// The number of the pull request it is of, if it is of one.
     pub pull: Option<i64>,
@@ -128,7 +165,7 @@ pub struct JobRunView {
     pub superseded: bool,
     /// The commit.
     pub commit: String,
-    /// Who pushed, or started it again.
+    /// Who pushed or started it; of a schedule, whose push brought the commit.
     pub by: Option<String>,
     /// What is wrong with `.plektaro/ci.toml`, if something is: then it has no jobs.
     pub error: Option<String>,
@@ -149,9 +186,18 @@ impl From<JobRun> for JobRunView {
             started: job.started.map(|at| at / 1000),
             finished: job.finished.map(|at| at / 1000),
             results: job.results.into_iter().map(ResultView::from).collect(),
+            shared: job.shared.map(SharedView::from),
         });
-        let (pull, base) = run.pull.map(|pull| (pull.number, pull.base)).unzip();
+        let (event, selected, of) = match run.started {
+            Started::Push { .. } => (RunEventView::Push, None, None),
+            Started::Pull(pull) => (RunEventView::Pull, None, Some((pull.number, pull.base))),
+            Started::Schedule(cron) => (RunEventView::Schedule, Some(cron), None),
+            Started::Manual(job) => (RunEventView::Manual, Some(job), None),
+        };
+        let (pull, base) = of.unzip();
         JobRunView {
+            event,
+            selected,
             number: run.number,
             pull,
             base,
@@ -319,6 +365,68 @@ pub(crate) async fn runs(
     let (_, repo) = readable(&shared, &method, &headers, &owner, &name).await?;
     let runs = jobs_of(&shared)?.runs(&repo, query.commit.as_deref()).await?;
     Ok(Json(runs.into_iter().map(JobRunView::from).collect()))
+}
+
+/// A job to start by hand.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct NewRun {
+    /// Its name in `.plektaro/ci.toml`; of one with variants all of them, or one as `<job>.<variant>`.
+    pub job: String,
+    /// The branch or tag, by its name or full name; the default branch if missing.
+    #[serde(default)]
+    pub reference: Option<String>,
+}
+
+/// The jobs a person may start at a branch or tag.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StartableView {
+    /// The full name of the branch or tag.
+    pub reference: String,
+    /// The commit it stands at, whose `.plektaro/ci.toml` this is.
+    pub commit: String,
+    /// Their names.
+    pub jobs: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct StartableQuery {
+    /// The branch or tag; the default branch if missing.
+    reference: Option<String>,
+}
+
+/// The jobs a person may start at a branch or tag: those with `on = ["manual"]`.
+#[utoipa::path(get, path = "/api/v1/repos/{owner}/{name}/startable",
+    params(("owner" = String, Path), ("name" = String, Path), StartableQuery),
+    responses((status = 200, body = StartableView), (status = 404, body = Problem)))]
+pub(crate) async fn startable(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Query(query): Query<StartableQuery>,
+) -> Result<Json<StartableView>, ApiError> {
+    let (_, repo) = readable(&shared, &method, &headers, &owner, &name).await?;
+    let (reference, commit, jobs) = jobs_of(&shared)?.startable(&repo, query.reference.as_deref()).await?;
+    Ok(Json(StartableView { reference, commit, jobs }))
+}
+
+/// Starts a job, with those it needs – for those who may write. It must have `on = ["manual"]`; a deployment needs its
+/// approval as ever.
+#[utoipa::path(post, path = "/api/v1/repos/{owner}/{name}/runs", request_body = NewRun,
+    params(("owner" = String, Path), ("name" = String, Path)),
+    responses((status = 201, body = JobRunView), (status = 401, body = Problem), (status = 403, body = Problem),
+        (status = 404, body = Problem), (status = 422, body = Problem)))]
+pub(crate) async fn start(
+    State(shared): State<Shared>,
+    method: Method,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Json(new): Json<NewRun>,
+) -> Result<(StatusCode, Json<JobRunView>), ApiError> {
+    let (jobs, repo, who) = allowed(&shared, &method, &headers, &owner, &name, Permission::Write).await?;
+    let started = jobs.start_job(&repo, &new.job, new.reference.as_deref(), who.as_deref()).await?;
+    Ok((StatusCode::CREATED, Json(jobs.run(&repo, started).await?.into())))
 }
 
 /// A run.

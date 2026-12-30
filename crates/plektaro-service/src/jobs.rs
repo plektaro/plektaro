@@ -42,11 +42,11 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
-    AppError, Git,
+    AppError, Git, Moved,
     accounts::now,
     blobs::BlobError,
     blocking,
-    ci::{self, CI_FILE, Event, JobSpec},
+    ci::{self, CI_FILE, Event, JobSpec, SHARED_FILE, Shared, SharedFiles, job_of},
     database::{Database, with_pool},
     keep_merged, load_device, pushes, with_jobs_file,
     work::{LocalWork, RefChange, record_noted, sign_taken},
@@ -175,6 +175,41 @@ pub struct Job {
     pub finished: Option<i64>,
     /// The files it built, if it ended well.
     pub results: Vec<JobResult>,
+    /// The job of another repository that says what it runs.
+    pub shared: Option<Shared>,
+}
+
+/// What started a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Started {
+    /// A push. It moved the ref from this commit, if there was one.
+    Push { before: Option<String> },
+    /// A pull request.
+    Pull(PullOf),
+    /// The time of a cron expression.
+    Schedule(String),
+    /// A person, who started this job.
+    Manual(String),
+}
+
+impl Started {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Started::Push { .. } => "push",
+            Started::Pull(_) => "pull",
+            Started::Schedule(_) => "schedule",
+            Started::Manual(_) => "manual",
+        }
+    }
+
+    fn event<'a>(&'a self, reference: &'a str) -> Event<'a> {
+        match self {
+            Started::Push { .. } => Event::Push(reference),
+            Started::Pull(pull) => Event::Pull(&pull.base),
+            Started::Schedule(cron) => Event::Schedule(cron),
+            Started::Manual(job) => Event::Manual { job, reference },
+        }
+    }
 }
 
 /// The pull request a run is of.
@@ -186,20 +221,20 @@ pub struct PullOf {
     pub base: String,
 }
 
-/// What a push or a pull request started.
+/// The jobs something started.
 #[derive(Debug, Clone)]
 pub struct JobRun {
     /// Its number in the repository.
     pub number: i64,
     /// The ref that was pushed; the branch of a pull request.
     pub reference: String,
-    /// The pull request it is of, if it is of one.
-    pub pull: Option<PullOf>,
+    /// What started it.
+    pub started: Started,
     /// Whether it was stopped as its branch had moved on.
     pub superseded: bool,
     /// The commit.
     pub commit: String,
-    /// Who pushed, or started it again.
+    /// Who pushed or started it; of a schedule, whose push brought the commit.
     pub by: Option<String>,
     /// Why it has no jobs, if the file is wrong.
     pub error: Option<String>,
@@ -316,6 +351,7 @@ impl JobRow {
 
     fn job(self, results: Vec<JobResult>) -> Result<Job, AppError> {
         Ok(Job {
+            shared: self.spec()?.shared,
             state: self.state()?,
             id: self.id,
             title: self.title,
@@ -340,6 +376,32 @@ struct RunRow {
     pull: Option<i64>,
     base: Option<String>,
     superseded: bool,
+    event: String,
+    selected: Option<String>,
+    before: Option<String>,
+}
+
+impl RunRow {
+    fn started(&self) -> Started {
+        let selected = || self.selected.clone().unwrap_or_default();
+        match (self.pull, &self.base) {
+            (Some(number), Some(base)) => Started::Pull(PullOf { number, base: base.clone() }),
+            _ if self.event == "schedule" => Started::Schedule(selected()),
+            _ if self.event == "manual" => Started::Manual(selected()),
+            _ => Started::Push { before: self.before.clone() },
+        }
+    }
+}
+
+/// The columns of a [`RunRow`], before the rest of a query.
+macro_rules! select_runs {
+    ($rest:literal) => {
+        concat!(
+            "SELECT number, reference, commit_id, by_handle, error, created, pull, base, superseded, event, selected, ",
+            "before FROM plektaro_runs ",
+            $rest
+        )
+    };
 }
 
 /// The columns of a [`JobRow`], before the rest of a query.
@@ -362,8 +424,10 @@ macro_rules! change {
 }
 
 mod results;
+mod schedules;
 pub use results::JobResult;
 use results::Kept;
+use schedules::Due;
 
 fn hash(token: &str) -> String {
     secret::lookup_hash(token).iter().map(|byte| format!("{byte:02x}")).collect()
@@ -464,8 +528,109 @@ impl Jobs {
         reference: &str,
         commit: &str,
         by: Option<&str>,
+        before: Option<&str>,
     ) -> Result<Option<i64>, AppError> {
-        self.start_for(repo, reference, commit, by, None).await
+        let started = Started::Push { before: before.map(str::to_owned) };
+        self.start_for(repo, reference, commit, by, &started, None).await
+    }
+
+    /// Starts a job – all its variants, or one – at the branch or tag `reference`, the default branch if there is none,
+    /// for `by`. With it runs what it needs.
+    pub async fn start_job(
+        &self,
+        repo: &Repo,
+        job: &str,
+        reference: Option<&str>,
+        by: Option<&str>,
+    ) -> Result<i64, AppError> {
+        let (reference, commit) = self.at(repo, reference).await?;
+        let started = self.start_for(repo, &reference, &commit, by, &Started::Manual(job.into()), None).await?;
+        let none = || format!("no job {job} that a person may start at {reference}: its `on` names \"manual\"");
+        started.ok_or_else(|| JobError::Invalid(none()).into())
+    }
+
+    /// The full name of a branch or tag – the default branch, if none is given –, its commit, and the jobs a person may
+    /// start there.
+    pub async fn startable(
+        &self,
+        repo: &Repo,
+        reference: Option<&str>,
+    ) -> Result<(String, String, Vec<String>), AppError> {
+        let (reference, commit) = self.at(repo, reference).await?;
+        let jobs = self.jobs_file(repo, &commit).await?.and_then(Result::ok).unwrap_or_default();
+        let jobs = ci::startable(&jobs, &reference);
+        Ok((reference, commit, jobs))
+    }
+
+    /// A branch or tag by its name or full name, and its commit.
+    async fn at(&self, repo: &Repo, reference: Option<&str>) -> Result<(String, String), AppError> {
+        let found = self.git.references(repo).await?;
+        let name = match reference.map(str::to_owned).or(found.default) {
+            Some(name) => name,
+            None => return Err(JobError::NotFound("default branch".into()).into()),
+        };
+        let of = |full: &str, of: &[plektaro_git::browse::Reference]| {
+            let short = name.strip_prefix(full).unwrap_or(&name);
+            of.iter().find(|r| r.name == short).map(|r| (format!("{full}{}", r.name), r.commit.clone()))
+        };
+        let (heads, tags) = ("refs/heads/", "refs/tags/");
+        let branch = if name.starts_with(tags) { None } else { of(heads, &found.branches) };
+        let tag = if name.starts_with(heads) { None } else { of(tags, &found.tags) };
+        branch.or(tag).ok_or_else(|| JobError::NotFound(format!("branch or tag {name}")).into())
+    }
+
+    /// The file with the jobs at a commit, if it has one; an error, if it is none that can be read.
+    async fn jobs_file(&self, repo: &Repo, commit: &str) -> Result<Option<Result<String, String>>, AppError> {
+        Ok(match self.git.content(repo, commit, CI_FILE).await? {
+            Some(Content::Blob(blob)) => {
+                let text = blob.content.and_then(|bytes| String::from_utf8(bytes).ok());
+                Some(text.ok_or_else(|| format!("{CI_FILE} is too large or no text")))
+            }
+            _ => None,
+        })
+    }
+
+    /// The jobs of other repositories that a file of `repo` uses. One that is private is there only for those of the same
+    /// owner – and for others as if it were not.
+    async fn shared(&self, repo: &Repo, text: &str) -> Result<SharedFiles, AppError> {
+        let mut files = SharedFiles::new();
+        for (repository, commit) in ci::uses(text) {
+            let found = self.shared_file(repo, &repository, &commit).await?;
+            files.insert((repository, commit), found);
+        }
+        Ok(files)
+    }
+
+    async fn shared_file(&self, repo: &Repo, of: &str, commit: &str) -> Result<Result<String, String>, AppError> {
+        if commit.len() != 64 || !commit.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Ok(Err(
+                "commit is the full id of one in a repository with SHA-256: 64 digits, no branch or tag".into()
+            ));
+        }
+        let none = || Ok(Err("there is no such commit here in a repository that may be used".to_owned()));
+        let Some(other) = of.split_once('/').and_then(|(owner, name)| Repo::new(owner, name).ok()) else {
+            return none();
+        };
+        if self.git.repositories.find(&other).is_err() {
+            return none();
+        }
+        let private: Option<bool> = with_pool!(&self.database, pool => {
+            sqlx::query_scalar("SELECT private FROM plektaro_repos WHERE owner = $1 AND name = $2")
+                .bind(&other.owner).bind(&other.name).fetch_optional(pool).await.map_err(failed)?
+        });
+        if private == Some(true) && other.owner != repo.owner {
+            return none();
+        }
+        if self.git.resolve(&other, commit).await?.as_deref() != Some(commit) {
+            return none();
+        }
+        Ok(match self.git.content(&other, commit, SHARED_FILE).await? {
+            Some(Content::Blob(blob)) => {
+                let text = blob.content.and_then(|bytes| String::from_utf8(bytes).ok());
+                text.ok_or_else(|| format!("{SHARED_FILE} is too large or no text"))
+            }
+            _ => Err(format!("it has no {SHARED_FILE}")),
+        })
     }
 
     /// Starts the jobs of a pull request – it was opened, or its branch moved – at `commit`, where its branch
@@ -489,7 +654,7 @@ impl Jobs {
         if had > 0 {
             return Ok(None);
         }
-        self.start_for(repo, reference, commit, by, Some(pull)).await
+        self.start_for(repo, reference, commit, by, &Started::Pull(pull.clone()), None).await
     }
 
     /// After the branch `reference` moved: starts the jobs of the open pull requests that bring it, and gives the
@@ -575,7 +740,7 @@ impl Jobs {
     pub(crate) async fn start_pushed(
         &self,
         repo: &Repo,
-        mut moved: Vec<(String, String)>,
+        mut moved: Vec<Moved>,
         pusher: Option<&str>,
     ) -> Result<Vec<String>, AppError> {
         let mut done = Vec::new();
@@ -583,9 +748,9 @@ impl Jobs {
             done.push("jobs start for the first 20 refs of a push only".into());
             moved.truncate(20);
         }
-        for (reference, commit) in moved {
+        for Moved { reference, commit, before } in moved {
             let mut started = Vec::new();
-            if let Some(run) = self.start(repo, &reference, &commit, pusher).await? {
+            if let Some(run) = self.start(repo, &reference, &commit, pusher, before.as_deref()).await? {
                 started.push((run, reference.clone()));
             }
             for (pull, run) in self.start_pulls(repo, &reference, &commit, pusher).await? {
@@ -640,19 +805,20 @@ impl Jobs {
                     stands.push(change.clone());
                 }
             }
+            self.plan(repo, &stands, noted.push.by.pusher.as_deref()).await?;
             let mut moved = Vec::new();
-            for (reference, commit) in with_jobs_file(&self.git, repo, &stands).await? {
+            for of in with_jobs_file(&self.git, repo, &stands).await? {
                 // Its hook may have come that far.
                 let had: i64 = with_pool!(&self.database, pool => {
                     sqlx::query_scalar(
                         "SELECT COUNT(*) FROM plektaro_runs WHERE owner = $1 AND name = $2 AND reference = $3
-                         AND commit_id = $4 AND pull IS NULL AND created >= $5",
+                         AND commit_id = $4 AND event = 'push' AND created >= $5",
                     )
-                    .bind(&repo.owner).bind(&repo.name).bind(&reference).bind(&commit).bind(noted.at)
+                    .bind(&repo.owner).bind(&repo.name).bind(&of.reference).bind(&of.commit).bind(noted.at)
                     .fetch_one(pool).await.map_err(failed)?
                 });
                 if had == 0 {
-                    moved.push((reference, commit));
+                    moved.push(of);
                 }
             }
             self.start_pushed(repo, moved, noted.push.by.pusher.as_deref()).await?;
@@ -668,24 +834,31 @@ impl Jobs {
         reference: &str,
         commit: &str,
         by: Option<&str>,
-        pull: Option<&PullOf>,
+        started: &Started,
+        due: Option<&Due>,
     ) -> Result<Option<i64>, AppError> {
-        let event = pull.map_or(Event::Push(reference), |pull| Event::Pull(&pull.base));
-        let text = match self.git.content(repo, commit, CI_FILE).await? {
-            Some(Content::Blob(blob)) => blob.content.and_then(|bytes| String::from_utf8(bytes).ok()),
-            _ => return Ok(None),
+        let Some(text) = self.jobs_file(repo, commit).await? else { return Ok(None) };
+        let shared = match &text {
+            Ok(text) => self.shared(repo, text).await?,
+            Err(_) => SharedFiles::new(),
         };
-        let found = match text {
-            // The run of the push says already what is wrong with the file.
-            Some(text) if pull.is_some() && ci::jobs(&text, Event::Push(reference)).is_err() => return Ok(None),
-            None if pull.is_some() => return Ok(None),
-            Some(text) => ci::jobs(&text, event),
-            None => Err(format!("{CI_FILE} is too large or no text")),
-        };
-        let (jobs, error) = match found {
+        let jobs = |event| text.as_ref().map_err(Clone::clone).and_then(|text| ci::jobs(text, event, &shared));
+        // The run of the push says already what is wrong with the file.
+        if matches!(started, Started::Pull(_)) && jobs(Event::Push(reference)).is_err() {
+            return Ok(None);
+        }
+        let (jobs, error) = match jobs(started.event(reference)) {
             Ok(jobs) if jobs.is_empty() => return Ok(None),
             Ok(jobs) => (jobs, None),
+            Err(why) if matches!(started, Started::Manual(_) | Started::Schedule(_)) => {
+                return Err(JobError::Invalid(why).into());
+            }
             Err(why) => (Vec::new(), Some(why)),
+        };
+        let (pull, selected, before) = match started {
+            Started::Push { before } => (None, None, before.as_ref()),
+            Started::Pull(pull) => (Some(pull), None, None),
+            Started::Schedule(of) | Started::Manual(of) => (None, Some(of), None),
         };
         let at = now();
         let mut rows = Vec::new();
@@ -698,9 +871,22 @@ impl Jobs {
             let text = serde_json::to_string(&spec).map_err(|e| JobError::Invalid(e.to_string()))?;
             rows.push((uuid::Uuid::now_v7().to_string(), title, text, spec.environment, state.as_str()));
         }
-        let made: Result<i64, sqlx::Error> = with_pool!(&self.database, pool => {
+        let made: Result<Option<i64>, sqlx::Error> = with_pool!(&self.database, pool => {
             async {
                 let mut tx = pool.begin().await?;
+                // Of several instances of the server, one starts what is due – and if it stops before the run is
+                // there, it is still due.
+                if let Some(due) = due {
+                    let mine = sqlx::query(
+                        "UPDATE plektaro_schedules SET next = $5 WHERE owner = $1 AND name = $2 AND cron = $3 AND next = $4",
+                    )
+                    .bind(&repo.owner).bind(&repo.name).bind(&due.cron).bind(due.at).bind(due.next)
+                    .execute(&mut *tx).await?;
+                    if mine.rows_affected() == 0 {
+                        tx.rollback().await?;
+                        return Ok(None);
+                    }
+                }
                 // A server that ran open has repositories that are not in the database yet: they are public.
                 sqlx::query(
                     "INSERT INTO plektaro_repos (owner, name, private, created) VALUES ($1, $2, $3, $4)
@@ -713,12 +899,13 @@ impl Jobs {
                 )
                 .bind(&repo.owner).bind(&repo.name).fetch_one(&mut *tx).await?;
                 sqlx::query(
-                    "INSERT INTO plektaro_runs (owner, name, number, reference, commit_id, by_handle, error, created, pull, base)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                    "INSERT INTO plektaro_runs (owner, name, number, reference, commit_id, by_handle, error, created, pull, base,
+                         event, selected, before)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
                 )
                 .bind(&repo.owner).bind(&repo.name).bind(number).bind(reference).bind(commit).bind(by)
                 .bind(&error).bind(at).bind(pull.map(|p| p.number)).bind(pull.map(|p| &p.base))
-                .execute(&mut *tx).await?;
+                .bind(started.as_str()).bind(selected).bind(before).execute(&mut *tx).await?;
                 for (position, (id, title, spec, environment, state)) in rows.iter().enumerate() {
                     sqlx::query(
                         "INSERT INTO plektaro_jobs (id, owner, name, run, position, title, spec, environment, state, created)
@@ -728,10 +915,10 @@ impl Jobs {
                     .bind(spec).bind(environment).bind(*state).bind(at).execute(&mut *tx).await?;
                 }
                 tx.commit().await?;
-                Ok(number)
+                Ok(Some(number))
             }.await
         });
-        let number = made.map_err(failed)?;
+        let Some(number) = made.map_err(failed)? else { return Ok(None) };
         self.queue_up(self.jobs_of(repo, number).await?).await?;
         Ok(Some(number))
     }
@@ -778,9 +965,9 @@ impl Jobs {
     pub async fn runs(&self, repo: &Repo, commit: Option<&str>) -> Result<Vec<JobRun>, AppError> {
         let rows: Vec<RunRow> = with_pool!(&self.database, pool => {
             sqlx::query_as(
-                "SELECT number, reference, commit_id, by_handle, error, created, pull, base, superseded FROM plektaro_runs
-                 WHERE owner = $1 AND name = $2 AND ($3 IS NULL OR commit_id = $3) ORDER BY number DESC LIMIT 50",
-            )
+                select_runs!(
+                "WHERE owner = $1 AND name = $2 AND ($3 IS NULL OR commit_id = $3) ORDER BY number DESC LIMIT 50"
+            ))
             .bind(&repo.owner).bind(&repo.name).bind(commit).fetch_all(pool).await.map_err(failed)?
         });
         let mut runs = Vec::new();
@@ -794,9 +981,7 @@ impl Jobs {
     pub async fn run(&self, repo: &Repo, number: i64) -> Result<JobRun, AppError> {
         let row: Option<RunRow> = with_pool!(&self.database, pool => {
             sqlx::query_as(
-                "SELECT number, reference, commit_id, by_handle, error, created, pull, base, superseded FROM plektaro_runs
-                 WHERE owner = $1 AND name = $2 AND number = $3",
-            )
+                select_runs!("WHERE owner = $1 AND name = $2 AND number = $3"))
             .bind(&repo.owner).bind(&repo.name).bind(number).fetch_optional(pool).await.map_err(failed)?
         });
         let row = row.ok_or_else(|| JobError::NotFound(format!("run {number}")))?;
@@ -814,9 +999,9 @@ impl Jobs {
             job.job(built)
         });
         Ok(JobRun {
+            started: row.started(),
             number: row.number,
             reference: row.reference,
-            pull: row.pull.zip(row.base).map(|(number, base)| PullOf { number, base }),
             superseded: row.superseded,
             commit: row.commit_id,
             by: row.by_handle,
@@ -879,8 +1064,27 @@ impl Jobs {
         if run.jobs.iter().any(|job| !job.state.over()) {
             return Err(JobError::Invalid(format!("run {number} is not over")).into());
         }
-        let started = self.start_for(repo, &run.reference, &run.commit, by, run.pull.as_ref()).await?;
+        let started = self.start_for(repo, &run.reference, &run.commit, by, &run.started, None).await?;
         started.ok_or_else(|| JobError::Invalid("the commit starts no jobs".into()).into())
+    }
+
+    /// The jobs of other repositories that ran, or will, in the runs that asked for deployments, by the
+    /// `deployment_request` of each.
+    pub async fn shared_of(&self, repo: &Repo) -> Result<HashMap<String, BTreeSet<Shared>>, AppError> {
+        let rows: Vec<(String, String)> = with_pool!(&self.database, pool => {
+            sqlx::query_as(
+                "SELECT j.request, o.spec FROM plektaro_jobs j
+                 JOIN plektaro_jobs o ON o.owner = j.owner AND o.name = j.name AND o.run = j.run
+                 WHERE j.owner = $1 AND j.name = $2 AND j.request IS NOT NULL AND o.spec LIKE '%\"use\":%'",
+            )
+            .bind(&repo.owner).bind(&repo.name).fetch_all(pool).await.map_err(failed)?
+        });
+        let mut found: HashMap<String, BTreeSet<Shared>> = HashMap::new();
+        for (request, spec) in rows {
+            let spec: JobSpec = serde_json::from_str(&spec).map_err(|e| JobError::Invalid(e.to_string()))?;
+            found.entry(request).or_default().extend(spec.shared);
+        }
+        Ok(found)
     }
 
     /// Stops a run: what waits is cancelled, what runs is told to stop.
@@ -1219,7 +1423,10 @@ impl Jobs {
         ] {
             env.insert(name.into(), value);
         }
-        if let Some(pull) = &run.pull {
+        if let Started::Push { before } = &run.started {
+            env.insert("PLEKTARO_BEFORE".into(), before.clone().unwrap_or_default());
+        }
+        if let Started::Pull(pull) = &run.started {
             env.insert("PLEKTARO_PULL".into(), pull.number.to_string());
             env.insert("PLEKTARO_BASE".into(), pull.base.clone());
         }
@@ -1392,6 +1599,9 @@ impl Jobs {
                     eprintln!("plektaro: results: {error}");
                 }
                 caught_up = Some(std::time::Instant::now());
+            }
+            if let Err(error) = self.start_due().await {
+                eprintln!("plektaro: schedules: {error}");
             }
             if let Err(error) = self.round().await {
                 eprintln!("plektaro: jobs: {error}");
@@ -1595,7 +1805,9 @@ impl Jobs {
 
 impl Jobs {
     /// Signs into the work's log how a job ended, if a rule asks for it as a check; one that never ran, or was stopped,
-    /// failed. `asked`: the checks the rules of a repository ask for, as far as they were read.
+    /// failed. Of a job with variants there is one check, signed as the last of them is over: `done` if all are. Only
+    /// what a push or a pull request started counts. `asked`: the checks the rules of a repository ask for, as far as
+    /// they were read.
     async fn report_check(&self, job: &JobRow, asked: &mut HashMap<Repo, BTreeSet<String>>) -> Result<(), AppError> {
         let repo = job.repo()?;
         if !asked.contains_key(&repo) {
@@ -1605,24 +1817,40 @@ impl Jobs {
             asked.insert(repo.clone(), names);
         }
         let sql = "UPDATE plektaro_jobs SET checked = $2 WHERE id = $1 AND checked <> $2";
-        if change!(&self.database, sql, &job.id, true)? == 0 || !asked[&repo].contains(&job.title) {
+        let name = job_of(&job.title);
+        if change!(&self.database, sql, &job.id, true)? == 0 || !asked[&repo].contains(name) {
             return Ok(());
         }
         let signed = async {
             let run = self.run(&repo, job.run).await?;
-            let result = match job.state()? {
-                JobState::Done => DeployOutcome::Done,
-                _ => DeployOutcome::Failed,
-            };
+            if matches!(run.started, Started::Schedule(_) | Started::Manual(_)) {
+                return Ok(None);
+            }
+            // As the table has them: one that is over there is looked at here, and the last one sees that all are.
+            let of: Vec<JobState> = self
+                .jobs_of(&repo, job.run)
+                .await?
+                .iter()
+                .filter(|j| job_of(&j.title) == name)
+                .map(JobRow::state)
+                .collect::<Result<_, _>>()?;
+            let done = of.iter().all(|state| *state == JobState::Done);
+            if of.iter().any(|state| !state.over()) || (of.len() > 1 && run.superseded && !done) {
+                return Ok(None);
+            }
+            let result = if done { DeployOutcome::Done } else { DeployOutcome::Failed };
             let url = format!("{}/{}/{}/runs/{}", self.url(), repo.owner, repo.name, run.number);
             let payload = Payload::Check {
                 commit: format!("git:{}", run.commit),
-                name: job.title.clone(),
+                name: name.to_owned(),
                 result,
-                run: Some(CiRun { id: format!("{} {}", run.number, job.title), url }),
-                into: run.pull.map(|pull| pull.base),
+                run: Some(CiRun { id: format!("{} {name}", run.number), url }),
+                into: match run.started {
+                    Started::Pull(pull) => Some(pull.base),
+                    _ => None,
+                },
             };
-            self.sign(&repo, payload, |_| Ok(())).await
+            self.sign(&repo, payload, |_| Ok(())).await.map(Some)
         };
         match signed.await {
             Ok(_) => Ok(()),
@@ -1719,8 +1947,8 @@ mod tests {
 
         let jobs = Jobs::open(git, database.clone(), root).unwrap();
         jobs.set_url("https://code.example.org/");
-        assert_eq!(jobs.start(&repo, "refs/tags/v1", &commit, None).await.unwrap(), None);
-        assert_eq!(jobs.start(&repo, "refs/heads/main", &commit, Some("ada")).await.unwrap(), Some(1));
+        assert_eq!(jobs.start(&repo, "refs/tags/v1", &commit, None, None).await.unwrap(), None);
+        assert_eq!(jobs.start(&repo, "refs/heads/main", &commit, Some("ada"), None).await.unwrap(), Some(1));
         let state = async |title: &str| {
             let run = jobs.run(&repo, 1).await.unwrap();
             run.jobs.into_iter().find(|job| job.title == title).unwrap().state
@@ -1845,7 +2073,7 @@ mod tests {
                 run_git(&["commit", "-q", "-a", "--allow-empty", "-m", branch]);
                 run_git(&["push", "-q", &served, &format!("HEAD:{reference}")]);
                 let commit = run_git(&["rev-parse", "HEAD"]);
-                started.push(jobs.start(&repo, &reference, &commit, None).await.unwrap().unwrap());
+                started.push(jobs.start(&repo, &reference, &commit, None, None).await.unwrap().unwrap());
                 jobs.supersede(&repo, &reference).await.unwrap();
             }
             let [before, last] =
@@ -1870,7 +2098,7 @@ mod tests {
             jobs.register(&made.id, &owner, &new).await.unwrap()
         };
         let (plain, able) = (register(vec![]).await, register(vec![ci::RESULTS.into()]).await);
-        let run = jobs.start(&repo, "refs/heads/results", &commit, None).await.unwrap().unwrap();
+        let run = jobs.start(&repo, "refs/heads/results", &commit, None, None).await.unwrap().unwrap();
         // What waits from before is not of interest here.
         let of_run = async |runner: Uuid| loop {
             let claimed = queue.claim_for_runner(runner, &owner, LEASE).await.unwrap()?;
@@ -1910,12 +2138,111 @@ mod tests {
         let left = std::fs::read_dir(root.join(".plektaro/blobs/results")).unwrap().map(|e| e.unwrap().file_name());
         assert_eq!(left.collect::<Vec<_>>(), ["sha256"], "more than the empty store itself");
 
+        // A job of another repository runs as it stands at its commit – if that is public, or of the same owner.
+        let push = async |of: &Repo, at: &str, file: &str, text: &str| {
+            let served = jobs.git.repositories.find(of).unwrap().to_str().unwrap().to_owned();
+            std::fs::write(work.join(CI_FILE), "").unwrap();
+            std::fs::write(work.join(file), text).unwrap();
+            run_git(&["add", "."]);
+            run_git(&["commit", "-q", "--allow-empty", "-m", at]);
+            run_git(&["push", "-q", &served, &format!("HEAD:{at}")]);
+            run_git(&["rev-parse", "HEAD"])
+        };
+        let blocks = jobs.git.create_repo(&format!("{owner}x"), "blocks").await.unwrap();
+        let at = push(&blocks, "refs/heads/main", SHARED_FILE, "[job.look]\nrun = 'look closely'").await;
+        let uses = |commit: &str| {
+            let of = format!("{owner}x/blocks");
+            format!("[job.s]\nuse = {{ repository = '{of}', commit = '{commit}', job = 'look' }}")
+        };
+        let run_of = async |text: &str| {
+            let commit = push(&repo, "refs/heads/shared", CI_FILE, text).await;
+            let run = jobs.start(&repo, "refs/heads/shared", &commit, None, None).await.unwrap().unwrap();
+            jobs.run(&repo, run).await.unwrap()
+        };
+        let run = run_of(&uses(&at)).await;
+        assert_eq!((run.error, run.jobs[0].shared.as_ref().map(|s| &s.commit)), (None, Some(&at)));
+        assert_eq!(jobs.jobs_of(&repo, run.number).await.unwrap()[0].spec().unwrap().run, "look closely");
+        for (commit, why) in [("main", "full id"), (&at[..40], "full id"), (&"0".repeat(64)[..], "no such commit")] {
+            let error = run_of(&uses(commit)).await.error.unwrap();
+            assert!(error.contains(why), "{error}");
+        }
+        for (private, says) in [(true, Some("no such commit")), (false, None)] {
+            change!(
+                &jobs.database,
+                "INSERT INTO plektaro_repos (owner, name, private, created) VALUES ($1, 'blocks', $2, 0)
+                 ON CONFLICT (owner, name) DO UPDATE SET private = excluded.private",
+                &blocks.owner,
+                private
+            )
+            .unwrap();
+            let error = run_of(&uses(&at)).await.error;
+            assert_eq!(error.is_some(), says.is_some(), "{error:?}");
+            assert!(error.unwrap_or_default().contains(says.unwrap_or_default()));
+        }
+
+        // The default branch says when jobs run by themselves; each time starts one run, however late and however many
+        // servers look.
+        let planned = async || -> Vec<(String, i64, Option<String>)> {
+            with_pool!(&jobs.database, pool => {
+                sqlx::query_as("SELECT cron, next, by_handle FROM plektaro_schedules WHERE owner = $1 ORDER BY cron")
+                    .bind(&owner).fetch_all(pool).await.unwrap()
+            })
+        };
+        let timed = "[job.t]\nrun = 'true'\non = ['schedule', 'manual']\nschedule = '41 4 * * 1'\n\
+                     [job.u]\nrun = 'true'\non = ['schedule']\nschedule = '0 0 1 * *'";
+        push(&repo, "refs/heads/main", CI_FILE, timed).await;
+        jobs.plan_as_it_stands(&repo, Some(Some("lin"))).await.unwrap();
+        let first = planned().await;
+        assert_eq!(first.iter().map(|(cron, ..)| &cron[..]).collect::<Vec<_>>(), ["0 0 1 * *", "41 4 * * 1"]);
+        let weekly = first[1].1;
+        assert!(weekly > now() && first[1].2.as_deref() == Some("lin"));
+        let newest = async || jobs.runs(&repo, None).await.unwrap().remove(0);
+        let before = newest().await.number;
+        jobs.start_due_at(weekly - 1).await.unwrap();
+        // Three weeks later, two servers at once.
+        let late = weekly + 21 * 24 * 3600 * 1000 + 1;
+        let twin = jobs.clone();
+        let (one, two) = tokio::join!(jobs.start_due_at(late), twin.start_due_at(late));
+        one.and(two).unwrap();
+        let timed_runs = |cron: &'static str| {
+            let of = jobs.clone();
+            let repo = repo.clone();
+            async move {
+                let runs = of.runs(&repo, None).await.unwrap();
+                runs.into_iter().filter(|r| r.started == Started::Schedule(cron.into())).collect::<Vec<_>>()
+            }
+        };
+        let runs = timed_runs("41 4 * * 1").await;
+        assert!(runs.len() == 1 && runs[0].number > before, "{runs:?}");
+        assert_eq!((runs[0].reference.as_str(), runs[0].by.as_deref()), ("refs/heads/main", Some("lin")));
+        assert_eq!(runs[0].jobs.iter().map(|job| &job.title[..]).collect::<Vec<_>>(), ["t"]);
+        assert_eq!(planned().await[1].1, weekly + 28 * 24 * 3600 * 1000);
+        // Once the file no longer says so, nothing starts, and nothing stays noted.
+        push(&repo, "refs/heads/main", CI_FILE, "[job.t]\nrun = 'true'\non = ['manual']").await;
+        jobs.start_due_at(late + 40 * 24 * 3600 * 1000).await.unwrap();
+        assert_eq!(timed_runs("41 4 * * 1").await.len(), 1);
+        assert!(planned().await.is_empty());
+
+        // Also of a repository that an open server has not noted yet.
+        let unlisted = jobs.git.create_repo(&owner, "unlisted").await.unwrap();
+        let commit = push(&unlisted, "refs/heads/main", CI_FILE, timed).await;
+        let change = RefChange { old: "0".repeat(64), new: commit, reference: "refs/heads/main".into() };
+        jobs.plan(&unlisted, &[change], None).await.unwrap();
+        assert_eq!(planned().await.len(), 2);
+
+        // By hand: only what says so, where it says so.
+        assert_eq!(jobs.startable(&repo, None).await.unwrap().2, ["t"]);
+        let run = jobs.start_job(&repo, "t", Some("main"), Some("ada")).await.unwrap();
+        assert_eq!(jobs.run(&repo, run).await.unwrap().started, Started::Manual("t".into()));
+        assert!(jobs.start_job(&repo, "u", None, None).await.is_err());
+        assert!(jobs.start_job(&repo, "t", Some("nowhere"), None).await.is_err());
+
         // A server on the same database that lacks the repository does not hold up the one that has it.
         std::fs::write(work.join(CI_FILE), "[job.d]\nrun = 'true'\nenvironment = 'production'").unwrap();
         run_git(&["commit", "-q", "-a", "-m", "Deploy"]);
         run_git(&["push", "-q", &served, "HEAD:refs/heads/main"]);
         let commit = run_git(&["rev-parse", "HEAD"]);
-        let started = jobs.start(&repo, "refs/heads/main", &commit, None).await.unwrap().unwrap();
+        let started = jobs.start(&repo, "refs/heads/main", &commit, None, None).await.unwrap().unwrap();
         let elsewhere = root.join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
         let other =

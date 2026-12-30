@@ -5,6 +5,7 @@
   import type { components } from "../lib/api-types";
   import { ago, short, size, when } from "../lib/format";
   import { go, href } from "../lib/router.svelte";
+  import SharedJob from "./SharedJob.svelte";
 
   type Run = components["schemas"]["JobRunView"];
   type Job = components["schemas"]["JobView"];
@@ -105,7 +106,12 @@
     {#if run.pull != null}<a href={href([owner, name, "pull", String(run.pull)])}>pull request #{run.pull}</a>{/if}
     {#if run.superseded}<span class="badge job-cancelled" title="Its branch moved on">superseded</span>{/if}
     <a class="mono" href={href([owner, name, "commit", run.commit])}>{short(run.commit)}</a>
-    <span class="muted" title={when(run.created)}>{run.by ?? "someone"} {ago(run.created)}</span>
+    {#if run.event === "schedule"}<span class="badge" title="Minute, hour, day, month, weekday in UTC">{run.selected}</span>{/if}
+    {#if run.event === "manual"}<span class="badge" title="Started by hand">{run.selected} by hand</span>{/if}
+    <span class="muted" title={when(run.created)}>
+      {run.event === "schedule" ? "schedule" : (run.by ?? "someone")}
+      {ago(run.created)}
+    </span>
     <span class="grow"></span>
     {#if mayStart && over}<button onclick={again}>Run again</button>{/if}
     {#if mayStart && !over}<button onclick={cancel}>Stop</button>{/if}
@@ -119,6 +125,7 @@
         {#if job.environment}
           <a href={href([owner, name, "deployments"])}>deploys to {job.environment}</a>
         {/if}
+        {#if job.shared}<SharedJob shared={job.shared} />{/if}
         <span class="grow"></span>
         <span class="muted">{took(job)}</span>
         {#if job.started}

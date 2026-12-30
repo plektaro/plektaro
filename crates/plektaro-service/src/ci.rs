@@ -4,13 +4,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use kernoid_platform::jobs::kernoid_jobs::Cron;
 use plektaro_core::rules::glob;
 use serde::{Deserialize, Serialize};
 
 /// Where a repository keeps it.
 pub const CI_FILE: &str = ".plektaro/ci.toml";
-/// The most jobs of one file.
+/// Where a repository keeps the jobs that others use.
+pub const SHARED_FILE: &str = ".plektaro/shared.toml";
+/// The most jobs of one file, each variant one.
 const JOBS_MAX: usize = 100;
+/// The most jobs of other repositories one file uses.
+const SHARED_MAX: usize = 20;
 /// The most results of one job.
 const RESULTS_MAX: usize = 50;
 /// What a runner offers that hands a job the results of others: the server asks for it.
@@ -41,6 +46,10 @@ pub enum On {
     Push,
     /// A pull request into one of its refs: as it is opened, and as its branch moves.
     Pull,
+    /// The time its `schedule` names.
+    Schedule,
+    /// A person who may push.
+    Manual,
 }
 
 /// What happened, for the jobs it starts.
@@ -50,6 +59,10 @@ pub enum Event<'a> {
     Push(&'a str),
     /// A pull request into this ref was opened, or moved.
     Pull(&'a str),
+    /// The time of this cron expression came.
+    Schedule(&'a str),
+    /// Someone started this job – all its variants, or one – at a ref.
+    Manual { job: &'a str, reference: &'a str },
 }
 
 impl std::fmt::Display for Event<'_> {
@@ -57,11 +70,43 @@ impl std::fmt::Display for Event<'_> {
         match self {
             Event::Push(reference) => write!(f, "{reference}"),
             Event::Pull(reference) => write!(f, "a pull request into {reference}"),
+            Event::Schedule(cron) => write!(f, "the schedule {cron:?}"),
+            Event::Manual { job, reference } => write!(f, "{job} at {reference}"),
         }
     }
 }
 
-/// A job as the file has it.
+/// A job of another repository on the same server, at a commit that never changes.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shared {
+    /// The repository, `<owner>/<name>`.
+    pub repository: String,
+    /// The full id of the commit whose [`SHARED_FILE`] has the job.
+    pub commit: String,
+    /// The job's name there.
+    pub job: String,
+}
+
+/// What a variant of a job has of its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Variant {
+    /// Variables, beside those of the job and before them.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// What its runner must offer, beside what the job asks for.
+    #[serde(default)]
+    pub requires: Vec<String>,
+    /// The container image, instead of the job's.
+    #[serde(default)]
+    pub image: Option<String>,
+    /// The cache, instead of the job's.
+    #[serde(default)]
+    pub cache: Option<String>,
+}
+
+/// A job as the file has it – and, with `use` and `each` resolved, as it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JobSpec {
@@ -71,7 +116,17 @@ pub struct JobSpec {
     /// The refs whose pushes start it – or the pull requests into them –, as globs; every branch by default.
     #[serde(default = "every_branch")]
     pub refs: Vec<String>,
+    /// When it runs by itself: a cron expression of five fields, in UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
+    /// The job of another repository that says what it runs.
+    #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
+    pub shared: Option<Shared>,
+    /// Its variants: each is a job of its own, `<job>.<variant>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub each: BTreeMap<String, Variant>,
     /// The shell script it runs in a checkout of the commit.
+    #[serde(default)]
     pub run: String,
     /// The jobs that must be done first.
     #[serde(default)]
@@ -147,16 +202,139 @@ pub fn variable(name: &str) -> bool {
         && !["PLEKTARO_", "GIT_", "LD_", "DYLD_"].iter().any(|taken| name.to_ascii_uppercase().starts_with(taken))
 }
 
+/// The job of the file that `title` is, or is a variant of. No name in the file has a `.`.
+pub fn job_of(title: &str) -> &str {
+    title.split('.').next().unwrap_or(title)
+}
+
+/// A schedule: five fields, or a name such as `@daily`. One with seconds would start more than anyone wants to run.
+pub fn cron(text: &str) -> Result<Cron, String> {
+    if text.split_whitespace().count() != 5 && !text.starts_with('@') {
+        return Err(format!("{text:?} is no schedule: it has minute, hour, day, month and weekday"));
+    }
+    Cron::parse(text).map_err(|why| format!("schedule {text:?}: {why}"))
+}
+
+/// The jobs another repository offers: what it says in [`SHARED_FILE`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Offered {
+    #[serde(default)]
+    job: BTreeMap<String, Offer>,
+}
+
+/// A job for others: what it runs, and where it can. When, for what and with which secrets is not its to say.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Offer {
+    run: String,
+    #[serde(default)]
+    image: Option<String>,
+    #[serde(default)]
+    memory: Option<String>,
+    #[serde(default)]
+    cpus: Option<String>,
+    #[serde(default)]
+    requires: Vec<String>,
+    #[serde(default)]
+    cache: Option<String>,
+    #[serde(default)]
+    timeout_minutes: Option<u64>,
+}
+
+/// The files of other repositories, by repository and commit, or why there is none.
+pub type SharedFiles = BTreeMap<(String, String), Result<String, String>>;
+
+/// `spec` with what the shared job it uses says.
+fn resolved(title: &str, mut spec: JobSpec, files: &SharedFiles) -> Result<JobSpec, String> {
+    let Some(shared) = &spec.shared else { return Ok(spec) };
+    let Shared { repository, commit, job } = shared;
+    let of = format!("job {title}: {job} of {repository} at {}", commit.get(..10).unwrap_or(commit));
+    if !spec.run.is_empty() || spec.image.is_some() || spec.each.values().any(|variant| variant.image.is_some()) {
+        return Err(format!("job {title}: what it uses says what it runs and in which image"));
+    }
+    let text = match files.get(&(repository.clone(), commit.clone())) {
+        Some(Ok(text)) => text,
+        Some(Err(why)) => return Err(format!("{of}: {why}")),
+        None => return Err(format!("{of}: not read")),
+    };
+    let mut offered: Offered = toml::from_str(text).map_err(|e| format!("{of}: {SHARED_FILE}: {e}"))?;
+    let offer = offered.job.remove(job).ok_or_else(|| format!("{of}: {SHARED_FILE} has no such job"))?;
+    spec.run = offer.run;
+    spec.image = offer.image;
+    spec.memory = spec.memory.or(offer.memory);
+    spec.cpus = spec.cpus.or(offer.cpus);
+    spec.cache = spec.cache.or(offer.cache);
+    spec.timeout_minutes = spec.timeout_minutes.or(offer.timeout_minutes);
+    for needed in offer.requires {
+        if !spec.requires.contains(&needed) {
+            spec.requires.push(needed);
+        }
+    }
+    Ok(spec)
+}
+
+/// The jobs with each variant as one of its own; who needs a job with variants needs all of them.
+fn expanded(jobs: BTreeMap<String, JobSpec>) -> Result<BTreeMap<String, JobSpec>, String> {
+    let mut variants: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut all = BTreeMap::new();
+    for (title, mut spec) in jobs {
+        let each = std::mem::take(&mut spec.each);
+        if each.is_empty() {
+            all.insert(title, spec);
+            continue;
+        }
+        if spec.environment.is_some() {
+            return Err(format!("job {title}: one that deploys has no variants, as an approval is of one deployment"));
+        }
+        for (name, variant) in each {
+            if !plain(&name) {
+                return Err(format!(
+                    "job {title}: a variant is named with 1–64 letters, digits, '-' and '_', not {name:?}"
+                ));
+            }
+            let mut spec = spec.clone();
+            spec.env.extend(variant.env);
+            spec.requires.extend(variant.requires);
+            spec.image = variant.image.or(spec.image);
+            spec.cache = variant.cache.or(spec.cache);
+            let full = format!("{title}.{name}");
+            variants.entry(title.clone()).or_default().push(full.clone());
+            all.insert(full, spec);
+        }
+    }
+    for spec in all.values_mut() {
+        let needs = std::mem::take(&mut spec.needs);
+        for needed in needs {
+            match variants.get(&needed) {
+                Some(each) => spec.needs.extend(each.iter().cloned()),
+                None => spec.needs.push(needed),
+            }
+        }
+        // One of them and all of them may both be named.
+        let mut seen = BTreeSet::new();
+        spec.needs.retain(|needed| seen.insert(needed.clone()));
+    }
+    Ok(all)
+}
+
 fn check(title: &str, spec: &JobSpec, all: &BTreeMap<String, JobSpec>) -> Result<(), String> {
     let wrong = |why: String| Err(format!("job {title}: {why}"));
-    if !plain(title) {
-        return Err(format!("a job is named with 1–64 letters, digits, '-' and '_', not {title:?}"));
-    }
     if spec.run.trim().is_empty() {
         return wrong("run is empty".into());
     }
     if spec.on.is_empty() {
-        return wrong("on names push, pull or both".into());
+        return wrong("on names what starts it: push, pull, schedule, manual".into());
+    }
+    match &spec.schedule {
+        Some(text) if spec.on.contains(&On::Schedule) => {
+            if let Err(why) = cron(text) {
+                return wrong(why);
+            }
+        }
+        Some(_) => return wrong("it has a schedule, but on does not name \"schedule\"".into()),
+        None if spec.on.contains(&On::Schedule) => return wrong("on names \"schedule\", but it has none".into()),
+        None => {}
     }
     // It would ask people to approve what may never be merged, and could be asked for by opening one.
     if spec.environment.is_some() && spec.on.contains(&On::Pull) {
@@ -201,15 +379,56 @@ fn check(title: &str, spec: &JobSpec, all: &BTreeMap<String, JobSpec>) -> Result
     }
 }
 
+fn read(text: &str) -> Result<BTreeMap<String, JobSpec>, String> {
+    let File { job: jobs } = toml::from_str(text).map_err(|e| format!("{CI_FILE}: {e}"))?;
+    if let Some(title) = jobs.keys().find(|title| !plain(title)) {
+        return Err(format!("{CI_FILE}: a job is named with 1–64 letters, digits, '-' and '_', not {title:?}"));
+    }
+    Ok(jobs)
+}
+
+/// The jobs of other repositories that the file uses: their repository and commit, each once. Nothing of a file that is
+/// wrong: [`jobs`] says what is.
+pub fn uses(text: &str) -> BTreeSet<(String, String)> {
+    let found = read(text).unwrap_or_default().into_values().filter_map(|spec| spec.shared);
+    found.map(|shared| (shared.repository, shared.commit)).take(SHARED_MAX).collect()
+}
+
+/// When the jobs of the file run by themselves: their cron expressions, each once. None of a file that is wrong.
+pub fn schedules(text: &str) -> BTreeSet<String> {
+    let found = read(text).unwrap_or_default().into_values().filter(|spec| spec.on.contains(&On::Schedule));
+    found.filter_map(|spec| spec.schedule).filter(|text| cron(text).is_ok()).collect()
+}
+
+/// The jobs of the file that a person may start at `reference`.
+pub fn startable(text: &str, reference: &str) -> Vec<String> {
+    let starts = |spec: &JobSpec| spec.on.contains(&On::Manual) && spec.refs.iter().any(|r| glob(r, reference));
+    read(text).unwrap_or_default().into_iter().filter(|(_, spec)| starts(spec)).map(|(title, _)| title).collect()
+}
+
 /// The jobs `event` starts, each after those it needs. What is wrong with the file, if something is – also in a job this
-/// event does not start.
-pub fn jobs(text: &str, event: Event<'_>) -> Result<Vec<(String, JobSpec)>, String> {
-    let File { job: all } = toml::from_str(text).map_err(|e| format!("{CI_FILE}: {e}"))?;
+/// event does not start. `shared`: the files of the repositories it [`uses`] jobs of.
+///
+/// A push and a pull request start what names them; a job that needs one they do not start is a mistake. A schedule and a
+/// person start one job, and with it what it needs, whatever starts that otherwise.
+pub fn jobs(text: &str, event: Event<'_>, shared: &SharedFiles) -> Result<Vec<(String, JobSpec)>, String> {
+    let said = |why| format!("{CI_FILE}: {why}");
+    let mut jobs = BTreeMap::new();
+    let mut used = BTreeSet::new();
+    for (title, spec) in read(text)? {
+        used.extend(spec.shared.iter().map(|shared| (shared.repository.clone(), shared.commit.clone())));
+        if used.len() > SHARED_MAX {
+            return Err(said(format!("at most {SHARED_MAX} commits of other repositories")));
+        }
+        let spec = resolved(&title, spec, shared).map_err(said)?;
+        jobs.insert(title, spec);
+    }
+    let all = expanded(jobs).map_err(said)?;
     if all.len() > JOBS_MAX {
-        return Err(format!("{CI_FILE}: at most {JOBS_MAX} jobs"));
+        return Err(said(format!("at most {JOBS_MAX} jobs")));
     }
     for (title, spec) in &all {
-        check(title, spec, &all).map_err(|why| format!("{CI_FILE}: {why}"))?;
+        check(title, spec, &all).map_err(said)?;
     }
     // Every job after those it needs; a round without one is a circle.
     let (mut order, mut placed) = (Vec::new(), BTreeSet::new());
@@ -219,22 +438,39 @@ pub fn jobs(text: &str, event: Event<'_>) -> Result<Vec<(String, JobSpec)>, Stri
             .filter(|(title, spec)| !placed.contains(*title) && spec.needs.iter().all(|n| placed.contains(n)))
             .collect();
         if next.is_empty() {
-            return Err(format!("{CI_FILE}: jobs need each other in a circle"));
+            return Err(said("jobs need each other in a circle".into()));
         }
         for (title, spec) in next {
             placed.insert(title);
             order.push((title.clone(), spec.clone()));
         }
     }
-    let (on, reference) = match event {
-        Event::Push(reference) => (On::Push, reference),
-        Event::Pull(reference) => (On::Pull, reference),
+    let at = |spec: &JobSpec, reference: &str| spec.refs.iter().any(|pattern| glob(pattern, reference));
+    let starts = |title: &str, spec: &JobSpec| match event {
+        Event::Push(reference) => spec.on.contains(&On::Push) && at(spec, reference),
+        Event::Pull(reference) => spec.on.contains(&On::Pull) && at(spec, reference),
+        Event::Schedule(cron) => spec.on.contains(&On::Schedule) && spec.schedule.as_deref() == Some(cron),
+        Event::Manual { job, reference } => {
+            spec.on.contains(&On::Manual) && at(spec, reference) && (title == job || job_of(title) == job)
+        }
     };
-    let starts = |spec: &JobSpec| spec.on.contains(&on) && spec.refs.iter().any(|pattern| glob(pattern, reference));
-    order.retain(|(_, spec)| starts(spec));
+    let mut started: BTreeSet<String> =
+        order.iter().filter(|(title, spec)| starts(title, spec)).map(|(title, _)| title.clone()).collect();
+    match event {
+        Event::Push(_) | Event::Pull(_) => {}
+        // Backwards, each job comes before those it needs.
+        Event::Schedule(_) | Event::Manual { .. } => {
+            for (title, spec) in order.iter().rev() {
+                if started.contains(title) {
+                    started.extend(spec.needs.iter().cloned());
+                }
+            }
+        }
+    }
+    order.retain(|(title, _)| started.contains(title));
     for (title, spec) in &order {
-        if let Some(needed) = spec.needs.iter().find(|n| !order.iter().any(|(t, _)| t == *n)) {
-            return Err(format!("{CI_FILE}: job {title} needs {needed}, which does not run for {event}"));
+        if let Some(needed) = spec.needs.iter().find(|needed| !started.contains(*needed)) {
+            return Err(said(format!("job {title} needs {needed}, which does not run for {event}")));
         }
     }
     // Not every runner hands a job the results of others.
@@ -263,7 +499,7 @@ mod tests {
     "#;
 
     fn titles(text: &str, reference: &str) -> Vec<String> {
-        jobs(text, Event::Push(reference)).unwrap().into_iter().map(|(title, _)| title).collect()
+        jobs(text, Event::Push(reference), &SharedFiles::new()).unwrap().into_iter().map(|(title, _)| title).collect()
     }
 
     #[test]
@@ -278,12 +514,14 @@ mod tests {
     fn a_pull_request_starts_the_jobs_that_say_so() {
         let file = "[job.a]\nrun = 'x'\n[job.b]\nrun = 'x'\non = ['pull']\nrefs = ['refs/heads/main']\n\
                     [job.c]\nrun = 'x'\non = ['push', 'pull']";
-        let of = |event| jobs(file, event).unwrap().into_iter().map(|(title, _)| title).collect::<Vec<_>>();
+        let of = |event| {
+            jobs(file, event, &SharedFiles::new()).unwrap().into_iter().map(|(title, _)| title).collect::<Vec<_>>()
+        };
         assert_eq!(of(Event::Push("refs/heads/main")), ["a", "c"]);
         assert_eq!(of(Event::Pull("refs/heads/main")), ["b", "c"]);
         assert_eq!(of(Event::Pull("refs/heads/next")), ["c"]);
         let file = "[job.a]\nrun = 'x'\n[job.b]\nrun = 'x'\non = ['pull']\nneeds = ['a']";
-        let error = jobs(file, Event::Pull("refs/heads/main")).unwrap_err();
+        let error = jobs(file, Event::Pull("refs/heads/main"), &SharedFiles::new()).unwrap_err();
         assert!(error.contains("does not run for a pull request into refs/heads/main"), "{error}");
     }
 
@@ -292,15 +530,95 @@ mod tests {
         let file = "[job.a]\nrun = 'x'\nresults = ['dist/app.gz']\n[job.b]\nrun = 'x'\nneeds = ['a']\n\
                     [job.c]\nrun = 'x'\nneeds = ['b']\n[job.d]\nrun = 'x'\nneeds = ['a']\nimage = 'alpine'";
         let asks = |(title, spec): (String, JobSpec)| (spec.requires == [RESULTS]).then_some(title);
-        let found: Vec<_> = jobs(file, Event::Push("refs/heads/main")).unwrap().into_iter().filter_map(asks).collect();
+        let found: Vec<_> = jobs(file, Event::Push("refs/heads/main"), &SharedFiles::new())
+            .unwrap()
+            .into_iter()
+            .filter_map(asks)
+            .collect();
         assert_eq!(found, ["b"]);
         assert_eq!(result_name("dist/app.gz").as_deref(), Some("dist_app.gz"));
     }
 
     #[test]
+    fn a_variant_is_a_job_of_its_own() {
+        let file = "[job.build]\nrun = 'x'\nresults = ['app']\nrequires = ['big']\nenv = { A = '1', B = '1' }\n\
+                    [job.build.each.arm]\nrequires = ['arm']\nenv = { A = '2' }\n[job.build.each.x86]\ncache = 'c'\n\
+                    [job.all]\nrun = 'x'\nneeds = ['build.arm', 'build']\n[job.one]\nrun = 'x'\nneeds = ['build.x86']";
+        let found: BTreeMap<_, _> =
+            jobs(file, Event::Push("refs/heads/main"), &SharedFiles::new()).unwrap().into_iter().collect();
+        assert_eq!(found.keys().collect::<Vec<_>>(), ["all", "build.arm", "build.x86", "one"]);
+        assert_eq!(found["all"].needs, ["build.arm", "build.x86"]);
+        assert_eq!(found["one"].needs, ["build.x86"]);
+        assert_eq!(found["all"].requires, [RESULTS]);
+        let arm = &found["build.arm"];
+        assert_eq!(
+            (&arm.requires[..], &arm.env["A"][..], &arm.env["B"][..]),
+            (&["big", "arm"].map(String::from)[..], "2", "1")
+        );
+        assert_eq!((arm.cache.as_deref(), found["build.x86"].cache.as_deref()), (None, Some("c")));
+        assert_eq!((job_of("build.arm"), job_of("all")), ("build", "all"));
+        // What is stored is what an older plektaro reads, too.
+        assert!(!serde_json::to_string(arm).unwrap().contains("each"));
+    }
+
+    #[test]
+    fn a_schedule_and_a_person_start_what_a_job_needs_too() {
+        let file = "[job.build]\nrun = 'x'\non = ['pull']\n[job.night]\nrun = 'x'\nneeds = ['build']\n\
+                    on = ['schedule', 'manual']\nschedule = '41 4 * * 1'\nrefs = ['refs/heads/main']\n\
+                    [job.other]\nrun = 'x'\non = ['manual']\n[job.other.each.a]\n[job.other.each.b]";
+        let of = |event| -> Vec<String> {
+            jobs(file, event, &SharedFiles::new()).unwrap().into_iter().map(|(title, _)| title).collect()
+        };
+        assert!(of(Event::Push("refs/heads/main")).is_empty());
+        assert_eq!(of(Event::Schedule("41 4 * * 1")), ["build", "night"]);
+        assert!(of(Event::Schedule("0 0 * * *")).is_empty());
+        let manual = |job, reference| of(Event::Manual { job, reference });
+        assert_eq!(manual("night", "refs/heads/main"), ["build", "night"]);
+        assert!(manual("night", "refs/heads/topic").is_empty() && manual("build", "refs/heads/main").is_empty());
+        assert_eq!(manual("other", "refs/heads/topic"), ["other.a", "other.b"]);
+        assert_eq!(manual("other.b", "refs/heads/topic"), ["other.b"]);
+        assert_eq!(schedules(file).into_iter().collect::<Vec<_>>(), ["41 4 * * 1"]);
+        assert_eq!(startable(file, "refs/heads/main"), ["night", "other"]);
+        assert_eq!(startable(file, "refs/heads/topic"), ["other"]);
+    }
+
+    #[test]
+    fn a_shared_job_says_what_runs_and_nothing_else() {
+        let commit = "ab".repeat(32);
+        let uses_it = |more: &str| {
+            format!("[job.a]\n{more}\nuse = {{ repository = 'o/blocks', commit = '{commit}', job = 'dco' }}")
+        };
+        let event = Event::Push("refs/heads/main");
+        let with = |file: &str, offered: Result<&str, &str>| {
+            assert_eq!(uses(file).into_iter().collect::<Vec<_>>(), [("o/blocks".to_owned(), commit.clone())]);
+            let offered = offered.map(str::to_owned).map_err(str::to_owned);
+            jobs(file, event, &[(("o/blocks".into(), commit.clone()), offered)].into())
+        };
+        let offered = "[job.dco]\nrun = 'look'\nrequires = ['git']\ncache = 'theirs'\ntimeout_minutes = 5";
+        let found = with(&uses_it("requires = ['fast', 'git']\ncache = 'ours'"), Ok(offered)).unwrap();
+        let spec = &found[0].1;
+        assert_eq!((&spec.run[..], &spec.requires[..]), ("look", &["fast", "git"].map(String::from)[..]));
+        assert_eq!((spec.cache.as_deref(), spec.timeout_minutes), (Some("ours"), Some(5)));
+        assert_eq!(spec.shared.as_ref().unwrap().job, "dco");
+        for (file, offered, why) in [
+            (uses_it("run = 'x'"), Ok(offered), "says what it runs"),
+            (uses_it("image = 'x'"), Ok(offered), "says what it runs"),
+            (uses_it(""), Ok(""), "has no such job"),
+            (uses_it(""), Err("no such repository"), "no such repository"),
+            // It cannot ask for more than to be run.
+            (uses_it(""), Ok("[job.dco]\nrun = 'x'\nsecrets = ['KEY']"), "unknown field"),
+            (uses_it(""), Ok("[job.dco]\nrun = 'x'\nenvironment = 'production'"), "unknown field"),
+            (uses_it(""), Ok("[job.dco]\nrun = 'x'\nuse = {}"), "unknown field"),
+        ] {
+            let error = with(&file, offered).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        }
+    }
+
+    #[test]
     fn a_file_that_makes_no_sense_says_why() {
         for (text, why) in [
-            ("[job.a]", "missing field `run`"),
+            ("[job.a]", "run is empty"),
             ("[job.a]\nrun = ''", "run is empty"),
             ("[job.a]\nrun = 'x'\nscret = 1", "unknown field"),
             ("[job.a]\nrun = 'x'\nneeds = ['b']", "there is not"),
@@ -320,8 +638,16 @@ mod tests {
             ("[job.a]\nrun = 'x'\non = ['pull']\nenvironment = 'p'", "deploys nothing"),
             ("[job.a]\nrun = 'x'\ntimeout_minutes = 100000", "timeout_minutes"),
             ("[job.a]\nrun = 'x'\nneeds = ['b']\n[job.b]\nrun = 'x'\nrefs = ['refs/tags/*']", "does not run for"),
+            ("[job.'a.b']\nrun = 'x'", "a job is named"),
+            ("[job.a]\nrun = 'x'\n[job.a.each.'x y']", "a variant is named"),
+            ("[job.a]\nrun = 'x'\n[job.a.each.x]\nrun = 'y'", "unknown field"),
+            ("[job.a]\nrun = 'x'\nenvironment = 'p'\n[job.a.each.x]", "has no variants"),
+            ("[job.a]\nrun = 'x'\nschedule = '0 4 * * *'", "does not name"),
+            ("[job.a]\nrun = 'x'\non = ['schedule']", "it has none"),
+            ("[job.a]\nrun = 'x'\non = ['schedule']\nschedule = '* * * * * *'", "is no schedule"),
+            ("[job.a]\nrun = 'x'\non = ['schedule']\nschedule = '0 0 30 2 *'", "schedule"),
         ] {
-            let error = jobs(text, Event::Push("refs/heads/main")).unwrap_err();
+            let error = jobs(text, Event::Push("refs/heads/main"), &SharedFiles::new()).unwrap_err();
             assert!(error.contains(why), "{text}: {error}");
         }
     }

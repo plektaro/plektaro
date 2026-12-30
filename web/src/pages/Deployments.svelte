@@ -7,6 +7,7 @@
   import * as sdk from "../lib/sdk";
   import { mayChange } from "../lib/session.svelte";
   import { Signer } from "../lib/signer.svelte";
+  import SharedJob from "./SharedJob.svelte";
   import SigningKey from "./SigningKey.svelte";
 
   type All = components["schemas"]["DeploymentsView"];
@@ -185,6 +186,9 @@
           {/each}
         </ul>
       {/if}
+      {#each deployment.shared as shared (`${shared.repository} ${shared.commit} ${shared.job}`)}
+        <p><SharedJob {shared} /></p>
+      {/each}
       {#each deployment.approvals as approval (approval.id)}
         <p class:outdated={approval.withdrawn}>
           {approval.signer} approved <span class="muted" title={when(approval.created)}>{ago(approval.created)}</span>

@@ -12,6 +12,7 @@ pub use adopt::{
 pub use backup::{Backup, BackupError, backup, restore};
 pub use blobs::{BlobError, Blobs, MAX_DIRECT_UPLOAD, ObjectStream, UploadLink, valid_oid};
 pub use ci::RESULTS;
+pub use ci::Shared;
 pub use database::{Database, DatabaseError, database_file, database_url, database_url_file};
 pub use deploy::{DeployRequest, report_deployment, request_deployment, wait_for_approval};
 pub use import::{GITHUB_API, Import, ImportError, Imported, import};
@@ -20,6 +21,7 @@ pub use issues::{
 };
 pub use jobs::{
     JOB_TOKEN, Job, JobError, JobLine, JobResult, JobRun, JobState, Jobs, LEASE, PullOf, RunnerInfo, RunnerToken,
+    Started,
 };
 pub use lfs::{Lfs, LfsError};
 use plektaro_core::NameError;
@@ -196,17 +198,32 @@ pub async fn start_jobs(repo: &Path, changes: &[RefChange], pusher: Option<&str>
     let (Some(owner), Some(name)) = (part(repo.parent()), part(Some(repo))) else { return Ok(Vec::new()) };
     let repo = Repo::new(&owner, name.strip_suffix(".git").unwrap_or(&name))?;
     let with_file = with_jobs_file(&git, &repo, changes).await?;
-    if with_file.is_empty() {
+    // The default branch says when jobs run by themselves – and that none does any more, once the file is gone.
+    let default = git.references(&repo).await?.default.map(|branch| format!("refs/heads/{branch}"));
+    let plans = changes.iter().any(|change| Some(&change.reference) == default.as_ref());
+    if with_file.is_empty() && !plans {
         return Ok(Vec::new());
     }
     let url =
         database_url(&data, std::env::var("PLEKTARO_DATABASE_URL").ok()).map_err(|e| AppError::Account(e.into()))?;
     let database = Database::open(&data, url.as_deref()).await.map_err(|e| AppError::Account(e.into()))?;
-    Jobs::open(git, database, &data)?.start_pushed(&repo, with_file, pusher).await
+    let jobs = Jobs::open(git, database, &data)?;
+    if plans {
+        jobs.plan(&repo, changes, pusher).await?;
+    }
+    jobs.start_pushed(&repo, with_file, pusher).await
 }
 
-/// The branches and tags a push moved to a commit that names jobs, and that commit.
-async fn with_jobs_file(git: &Git, repo: &Repo, changes: &[RefChange]) -> Result<Vec<(String, String)>, AppError> {
+/// A branch or tag that a push moved, the commit it now names, and the one it named before.
+#[derive(Debug, Clone)]
+struct Moved {
+    reference: String,
+    commit: String,
+    before: Option<String>,
+}
+
+/// The branches and tags a push moved to a commit that names jobs.
+async fn with_jobs_file(git: &Git, repo: &Repo, changes: &[RefChange]) -> Result<Vec<Moved>, AppError> {
     let moved = |c: &&RefChange| {
         (c.reference.starts_with("refs/heads/") || c.reference.starts_with("refs/tags/"))
             && !c.new.bytes().all(|b| b == b'0')
@@ -216,7 +233,8 @@ async fn with_jobs_file(git: &Git, repo: &Repo, changes: &[RefChange]) -> Result
         // A tag may be an object of its own; what it names is the commit.
         let Some(commit) = git.resolve(repo, &change.new).await? else { continue };
         if git.content(repo, &commit, ci::CI_FILE).await?.is_some() {
-            with_file.push((change.reference.clone(), commit));
+            let before = Some(change.old.clone()).filter(|old| !old.bytes().all(|b| b == b'0'));
+            with_file.push(Moved { reference: change.reference.clone(), commit, before });
         }
     }
     Ok(with_file)

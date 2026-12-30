@@ -10,8 +10,8 @@ use kernoid_runtime::{
     format_err,
 };
 use plektaro_api::{
-    CheckStateView, CompareView, IssueDetailView, IssueStateView, IssueView, PullDetailView, PullView, RefsView,
-    StateView, VerdictView,
+    CheckStateView, CompareView, IssueDetailView, IssueStateView, IssueView, JobRunView, PullDetailView, PullView,
+    RefsView, StateView, VerdictView,
 };
 use plektaro_service::{Access, Device, Payload, Remote, day, load_device, printable};
 use serde_json::json;
@@ -257,6 +257,40 @@ kernoid_runtime::commands! {
         #[arg(command)]
         pub what: PullCommand,
     }
+}
+
+kernoid_runtime::commands! {
+    pub enum RunCommand {
+        /// Starts a job, with those it needs: one that has "manual" in `on`.
+        Start {
+            /// Its name; of one with variants all of them, or one as <job>.<variant>.
+            job: String,
+            /// The branch or tag, as it stands on the server; its default branch if missing.
+            #[arg(long = "ref")]
+            reference: Option<String>,
+        },
+    }
+}
+
+kernoid_runtime::commands! {
+    /// Jobs on the server this clone came from.
+    pub struct Run {
+        #[arg(flatten)]
+        pub place: Place,
+        #[arg(command)]
+        pub what: RunCommand,
+    }
+}
+
+/// `plk run …`
+pub async fn run(Run { place, what }: Run) -> Result<()> {
+    let remote = place.open()?;
+    let RunCommand::Start { job, reference } = what;
+    let run: JobRunView = remote.send("POST", "runs", &json!({"job": job, "reference": reference})).await?;
+    let jobs: Vec<String> = run.jobs.iter().map(|job| line(&job.title)).collect();
+    println!("run {} at {} ({}): {}", run.number, line(&run.reference), short(&line(&run.commit)), jobs.join(", "));
+    println!("{}", remote.page(&format!("runs/{}", run.number)));
+    Ok(())
 }
 
 /// One line of text from the server.

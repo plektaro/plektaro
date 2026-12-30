@@ -18,7 +18,7 @@ use utoipa::ToSchema;
 use plektaro_core::Repo;
 use plektaro_service::{DeployOutcome, Deployment, Git, LocalWork, Outcome, Payload, Permission, Verifier};
 
-use crate::{ApiError, Caller, Problem, Shared, browse::readable, pulls::NewRecord};
+use crate::{ApiError, Caller, Problem, Shared, browse::readable, jobs::SharedView, pulls::NewRecord};
 
 /// The most deployments a list shows, the newest.
 const SHOWN: usize = 100;
@@ -110,6 +110,8 @@ pub struct DeploymentView {
     pub run: Option<RunView>,
     /// The files it is handed: an approval is of these, too.
     pub results: Vec<BuiltView>,
+    /// The jobs of other repositories that its run uses, as the server's database has them: the commit names them.
+    pub shared: Vec<SharedView>,
     /// Where it stands.
     pub state: DeploymentState,
     /// Why, in English.
@@ -159,6 +161,7 @@ fn view(verifier: &Verifier, found: Deployment, now: u64) -> DeploymentView {
             .into_iter()
             .map(|built| BuiltView { job: built.job, name: built.name, sha256: built.sha256 })
             .collect(),
+        shared: Vec::new(),
         state,
         reasons: answer.reasons,
         approvals: approvals.collect(),
@@ -183,8 +186,21 @@ fn views(work: &LocalWork) -> DeploymentsView {
     DeploymentsView { environments: environments.unwrap_or_default(), deployments }
 }
 
+/// Adds to deployments what jobs of other repositories their runs use.
+async fn with_shared(shared: &Shared, repo: &Repo, deployments: &mut [DeploymentView]) -> Result<(), ApiError> {
+    if let Some(jobs) = &shared.jobs {
+        let mut found = jobs.shared_of(repo).await?;
+        for deployment in deployments {
+            let of = found.remove(&deployment.id).unwrap_or_default();
+            deployment.shared = of.into_iter().map(SharedView::from).collect();
+        }
+    }
+    Ok(())
+}
+
 /// Someone who may sign into a repository's work: an account that sees it, or anyone on an open server.
 struct Signing<'a> {
+    shared: &'a Shared,
     git: &'a Git,
     repo: Repo,
     /// The caller's handle, whose key must have signed; none on an open server.
@@ -207,7 +223,7 @@ async fn signing<'a>(
         Caller::Person(account) => Some(account.handle),
         Caller::New(_) | Caller::Nobody => return Err(crate::unauthorized()),
     };
-    Ok(Signing { git, repo, caller, permission })
+    Ok(Signing { shared, git, repo, caller, permission })
 }
 
 /// The record is the caller's: signed by their key.
@@ -224,7 +240,9 @@ impl Signing<'_> {
         let work = self.git.work(&self.repo).await?;
         let found = request.parse().ok().and_then(|id| work.verifier().deployment(&id));
         let found = found.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("no deployment {request}")))?;
-        Ok(view(work.verifier(), found, now_ms()))
+        let mut view = view(work.verifier(), found, now_ms());
+        with_shared(self.shared, &self.repo, std::slice::from_mut(&mut view)).await?;
+        Ok(view)
     }
 }
 
@@ -239,7 +257,9 @@ pub(crate) async fn deployments(
     Path((owner, name)): Path<(String, String)>,
 ) -> Result<Json<DeploymentsView>, ApiError> {
     let (git, repo) = readable(&shared, &method, &headers, &owner, &name).await?;
-    Ok(Json(views(&git.work(&repo).await?)))
+    let mut views = views(&git.work(&repo).await?);
+    with_shared(&shared, &repo, &mut views.deployments).await?;
+    Ok(Json(views))
 }
 
 /// Asks for a deployment: a `deployment_request` signed by the caller's key, for those who may write.
