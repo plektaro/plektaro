@@ -1,5 +1,22 @@
 {
   "nodes": {
+    "aktujo": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798487834,
+        "narHash": "sha256-XNIQcyVKcCYj/8HruEqAHPjOcVo5iqfmeNp5akTB0gM=",
+        "owner": "aktujo",
+        "repo": "aktujo",
+        "rev": "27b710bd59d7b1bca9c5a5f63bfa1720e0e9043a",
+        "type": "github"
+      },
+      "original": {
+        "owner": "aktujo",
+        "ref": "v0.10.0",
+        "repo": "aktujo",
+        "type": "github"
+      }
+    },
     "kernoid": {
       "inputs": {
         "nixpkgs": [
@@ -40,10 +57,35 @@
         "type": "github"
       }
     },
+    "released": {
+      "inputs": {
+        "kernoid": [
+          "kernoid"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "rust-overlay": [
+          "rust-overlay"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798422914,
+        "narHash": "sha256-Ej0ydIF4XO7iKy97g5boJsVAqhuxnv9buCQdbo4x6wU=",
+        "type": "tarball",
+        "url": "https://github.com/plektaro/plektaro/archive/refs/tags/v0.1.0.tar.gz"
+      },
+      "original": {
+        "type": "tarball",
+        "url": "https://github.com/plektaro/plektaro/archive/refs/tags/v0.1.0.tar.gz"
+      }
+    },
     "root": {
       "inputs": {
+        "aktujo": "aktujo",
         "kernoid": "kernoid",
         "nixpkgs": "nixpkgs",
+        "released": "released",
         "rust-overlay": "rust-overlay"
       }
     },

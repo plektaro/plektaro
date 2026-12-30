@@ -11,6 +11,7 @@ What changes from release to release, newest first. The format follows
 - `plektaro account block` and `unblock`: a blocked account gets in with nothing, no login, token or SSH key
   ([Keeping someone out](docs/server.md#keeping-someone-out)). The database gets a new column at the first start; an older
   plektaro does not open it afterwards, so make a backup before the update.
+- A runner as a service on NixOS: `services.plektaro-runner` ([A runner](docs/jobs.md#a-runner)).
 
 ### Fixed
 
@@ -24,6 +25,7 @@ What changes from release to release, newest first. The format follows
   new branches at once took 87 seconds, now 33. The server remembers which signatures it checked (`plektaro-checked` in the
   repository); `plektaro verify` still checks all of them itself.
 - Git's objects and references are written through to the disk before a push is confirmed.
+- The package for Nix has the SQLite that `Cargo.lock` names, like every other build, and no longer the one of nixpkgs.
 - Restarting the service no longer cuts off pushes under way: `KillMode=mixed` in `setup/plektaro.service` and in the module
   for NixOS. Copy the unit again if you set up a machine by hand.
 

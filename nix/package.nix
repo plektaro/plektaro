@@ -52,9 +52,9 @@ rustPlatform.buildRustPackage (finalAttrs: {
   dontUseCmakeConfigure = true;
 
   # As `pnpm wasm && pnpm build`: the web app bundles plektaro-core as WebAssembly, the program embeds the web app.
-  # AWS-LC is the one Cargo.lock names, not a system's, which nixpkgs asks for.
+  # AWS-LC and SQLite are those Cargo.lock names, not a system's, which nixpkgs asks for.
   preBuild = ''
-    unset AWS_LC_SYS_USE_SYSTEM
+    unset AWS_LC_SYS_USE_SYSTEM LIBSQLITE3_SYS_USE_PKG_CONFIG
     sh web/scripts/wasm.sh
     (cd web && node_modules/.bin/vite build)
   '';

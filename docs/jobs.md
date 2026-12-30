@@ -81,6 +81,20 @@ what `--capability` adds. With `--container-tool podman` (or `docker`) it also r
 runs as. Give it a user of its own. For deployments, use a second runner on another machine with a token for *approved
 deployments only*: it never runs what no one approved.
 
+On NixOS the flake's module ([Running a server](server.md#on-nixos)) has it as a service, with a user of its own that
+exists only while it runs:
+
+```nix
+services.plektaro-runner = {
+  enable = true;
+  server = "https://code.example.org";
+  tokenFile = "/run/secrets/plektaro-runner";   # plr_…, readable for root alone
+  packages = [ pkgs.nix ];                      # what jobs find in PATH beside git and a shell
+};
+```
+
+Its options are in `nix/runner.nix`. Its folder, `/var/lib/plektaro-runner`, keeps the caches over a restart.
+
 ### Its variables
 
 A job starts with almost no environment: `PATH` as the runner has it, and `HOME`, which is the job's own folder. What else

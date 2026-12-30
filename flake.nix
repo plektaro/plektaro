@@ -18,6 +18,17 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.rust-overlay.follows = "rust-overlay";
     };
+    # Only for the test of all three together: aktujo's newest release, and the one of plektaro an update comes from.
+    aktujo = {
+      url = "github:aktujo/aktujo/v0.10.0";
+      flake = false;
+    };
+    released = {
+      url = "https://github.com/plektaro/plektaro/archive/refs/tags/v0.1.0.tar.gz";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.rust-overlay.follows = "rust-overlay";
+      inputs.kernoid.follows = "kernoid";
+    };
   };
 
   outputs =
@@ -26,6 +37,8 @@
       nixpkgs,
       rust-overlay,
       kernoid,
+      aktujo,
+      released,
     }:
     let
       inherit (nixpkgs) lib;
@@ -34,8 +47,9 @@
         "x86_64-linux"
         "aarch64-darwin"
       ];
-      package =
-        system:
+      # Built with the Rust that rust-toolchain.toml names.
+      build =
+        system: file: arguments:
         let
           pkgs = import nixpkgs {
             inherit system;
@@ -43,43 +57,54 @@
           };
           toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
         in
-        pkgs.callPackage ./nix/package.nix {
-          rustPlatform = pkgs.makeRustPlatform {
-            cargo = toolchain;
-            rustc = toolchain;
-          };
-        };
+        pkgs.callPackage file (
+          {
+            rustPlatform = pkgs.makeRustPlatform {
+              cargo = toolchain;
+              rustc = toolchain;
+            };
+          }
+          // arguments
+        );
     in
     {
       packages = each (system: rec {
-        plektaro = package system;
+        plektaro = build system ./nix/package.nix { };
         default = plektaro;
       });
 
       nixosModules.default =
         { pkgs, ... }:
         {
-          imports = [ ./nix/module.nix ];
-          services.plektaro.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.plektaro;
+          imports = [
+            ./nix/module.nix
+            ./nix/runner.nix
+          ];
+          services = lib.genAttrs [ "plektaro" "plektaro-runner" ] (_: {
+            package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.plektaro;
+          });
         };
 
       # On a Mac the machines run there too; a Linux builder has to build them.
       checks = each (
         system:
         let
+          linux = builtins.replaceStrings [ "darwin" ] [ "linux" ] system;
           test =
             file: modules:
             nixpkgs.legacyPackages.${system}.testers.runNixOSTest {
               imports = [ file ];
-              node.pkgs =
-                lib.mkForce
-                  nixpkgs.legacyPackages.${builtins.replaceStrings [ "darwin" ] [ "linux" ] system};
+              node.pkgs = lib.mkForce nixpkgs.legacyPackages.${linux};
               defaults.imports = [ self.nixosModules.default ] ++ modules;
             };
         in
         {
           nixos = test ./nix/test.nix [ ];
           login = test ./nix/test-login.nix [ kernoid.nixosModules.kernoid ];
+          together = test (import ./nix/test-together.nix {
+            aktujo = build linux ./nix/test-aktujo.nix { src = aktujo; };
+            released = released.packages.${linux}.plektaro;
+          }) [ kernoid.nixosModules.kernoid ];
         }
       );
     };

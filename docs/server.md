@@ -114,11 +114,18 @@ The server's folder is `/var/lib/plektaro`; the options are in `nix/module.nix`.
 opens no Git repositories with SHA-256, as this one is. From a clone, build a plain copy:
 `mkdir ../plain && git archive HEAD | tar -x -C ../plain && nix build path:../plain`.
 
-`nix/test.nix` runs a server and a client in virtual machines: HTTPS and SSH, Git LFS's links, the backup, a restore, a
-reboot. `nix/test-login.nix` runs plektaro with a kernoid and a browser: the first login with the choice of a handle, a
-push, logging out at both, a restart, and the end of a session at kernoid that ends plektaro's. On Linux with KVM, or on a
-Mac with a Linux builder: `nix build path:../plain#checks.<system>.nixos`, and `.login` for the second. **OPEN:** running
-them in CI; S3; in the second the machines have private addresses, so both servers are allowed to reach those there.
+Three tests run in virtual machines, on Linux with KVM or on a Mac with a Linux builder: `nix build
+path:../plain#checks.<system>.<name>`.
+
+- `nixos` – a server and a client: HTTPS and SSH, Git LFS's links, the backup, a restore, a reboot.
+- `login` – with a kernoid and a browser: the first login with the choice of a handle, a push, logging out at both, a restart,
+  and the end of a session at kernoid that ends plektaro's.
+- `together` – kernoid, [aktujo](https://aktujo.dev), plektaro and a runner on four machines, two people at a fifth: one login
+  for both programs, changes that go from a branch over a job and a signed review to `main` and, once approved, into a
+  deployment with its secret; the update from 0.1.0 and the way back; each server lost and restored.
+
+**OPEN:** running them in CI; S3; x86-64; public addresses – in the last two tests the machines have private ones, so the
+servers are allowed to reach those there.
 
 ## Two ways to run it
 
