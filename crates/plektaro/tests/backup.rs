@@ -401,6 +401,8 @@ fn nothing_damaged_or_half_done_passes() {
     let in_store = |store: PathBuf| store.join("sha256").join(&oid()[..2]).join(oid());
     let of_release = in_store(release);
     std::fs::rename(&of_release, root.join("aside")).unwrap();
+    // A backup is named by its second.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     refused(back_up(&[]), "is not in the server's folder");
     std::fs::rename(root.join("aside"), &of_release).unwrap();
     let kept = in_store(data.join(".plektaro/blobs/lfs"));
