@@ -130,6 +130,8 @@
         server.succeed(f"test $(stat -c %U:%a {backup}) = git:700")
 
     restic = "sudo -u git restic-plektaro"
+    # A backup of what never ends: it keeps its lock until it is stopped, and leaves nothing.
+    held = "/run/current-system/sw/bin/restic-plektaro backup --stdin-from-command -- sleep 1000"
     copied = "systemctl show -P ActiveState restic-backups-plektaro | grep -x inactive"
 
     with subtest("its copy on the other machine, encrypted"):
@@ -156,7 +158,13 @@
         assert main in client.succeed("git ls-remote git@server:ada/notes.git main")
         assert api("/api/v1/repos/ada/notes/refs")[0] == 404
         client.succeed("cd work && git commit -q --allow-empty -m Three && git push -q git@server:ada/notes.git main")
+        # Another one is at the copies when the next is made: it waits, and is made all the same.
+        lock = "/var/lib/restic/plektaro/locks"
+        server.succeed(f"systemd-run --unit=other --uid=git {held}")
+        elsewhere.wait_until_succeeds(f"test -n \"$(ls {lock})\"", timeout=60)
         server.succeed("systemctl start plektaro-backup.service")
+        server.wait_until_succeeds("journalctl -u restic-backups-plektaro | grep 'waiting up to 30m'", timeout=120)
+        server.succeed("systemctl stop other")
         server.wait_until_succeeds(f"test $({restic} snapshots --json | grep -o short_id | wc -l) = 2", timeout=120)
         server.wait_until_succeeds(copied, timeout=120)
 

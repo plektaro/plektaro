@@ -334,7 +334,10 @@ in
       inherit (elsewhere) repository passwordFile environmentFile;
       paths = [ cfg.backup.to ];
       initialize = true;
-      pruneOpts = elsewhere.forget;
+      # The other machine may be at the copies just then, such as to delete old ones: wait for it.
+      extraBackupArgs = [ "--retry-lock=30m" ];
+      pruneOpts = lib.optionals (elsewhere.forget != [ ]) ([ "--retry-lock=30m" ] ++ elsewhere.forget);
+      checkOpts = [ "--retry-lock=30m" ];
       runCheck = true;
       # After each backup, not at a time of its own.
       timerConfig = null;

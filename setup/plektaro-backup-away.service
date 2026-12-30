@@ -15,8 +15,9 @@ Group=git
 EnvironmentFile=/etc/plektaro/restic.env
 CacheDirectory=plektaro-restic
 Environment=RESTIC_CACHE_DIR=/var/cache/plektaro-restic
-ExecStart=/usr/bin/restic backup /var/backups/plektaro
-ExecStart=/usr/bin/restic check
+# The other machine may be at the copies just then, such as to delete old ones: wait for it.
+ExecStart=/usr/bin/restic backup --retry-lock=30m /var/backups/plektaro
+ExecStart=/usr/bin/restic check --retry-lock=30m
 UMask=0077
 Nice=10
 IOSchedulingClass=idle
