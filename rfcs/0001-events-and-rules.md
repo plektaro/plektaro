@@ -300,7 +300,10 @@ use `*` (within one segment) and `**` (any number of segments).
 ### 8.2 What each rule requires
 
 - **A person's verdict** on a commit is their last `approve` or `changes` on it that is not withdrawn and not signed with a
-  compromised key. A `comment` changes no verdict.
+  compromised key. A `comment` changes no verdict. (Settled 2026-12-30; a verifier from before lets a comment undo the verdict
+  before it, and counts an `approve` for `protect.push` even after a later `changes`.) Verdicts of a person who left still
+  count while the group names them: change the group when someone leaves. Their `changes` can no longer be withdrawn; a new head
+  or a change of the group ends it.
 - **`protect.push`** – a `ref_update` of a matching ref is valid if its signer belongs to the group, or if it merges a
   proposal whose reviews meet `reviews`. With a `threshold` above 1, further persons count if their verdict on exactly
   the new commit – in reviews of any proposal, or none – is `approve`. `changes` does not count, but does not stop the

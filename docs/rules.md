@@ -71,10 +71,16 @@ approval or objection on the commit counts:
 - A **comment** changes nothing: an objection stands until the same person approves or withdraws it, and so does an approval.
 - An objection of the group in `reviews` stops a merge that rests on reviews. It does not stop a push: there, it only does not
   count as consent.
+- Whoever is in the group of `push` may merge without the reviews that `reviews` asks for, and against an objection; checks still
+  hold. With a `threshold` above 1, enough others of that group must have approved the very commit that is pushed. If everyone needs reviews,
+  leave `push` out.
+- When someone leaves the work, change the groups too: while a group names them, their verdicts count, and their objection can no
+  longer be withdrawn. Taking them out of the group ends it, and so does a new commit on the branch.
 
 **After an update** from 0.2.0 or before: those versions let a comment undo the verdict before it, and counted an approval for a push
 even after an objection. The log is read anew each time, so a move of a branch from before may now be judged differently. Everyone who
-verifies needs the new version.
+verifies needs the new version. `plk verify ref <ref>` shows a move that no longer holds as `invalid`; look at what it brought, and
+if it should stay, `plk adopt` confirms it with a baseline.
 
 ## Checks before a merge
 
