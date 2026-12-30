@@ -69,30 +69,32 @@ jobs:
       - name: Design tokens – the generated files match brand/tokens.toml
         if: runner.os == 'Linux' # Python 3.11 or newer, which a Mac of our own may lack; the files are the same everywhere
         run: python3 brand/tokens.py --check
-      # plektaro-git needs the newest git (GIT_MIN in crates/plektaro-git); the runners' own may be older.
-      - name: The newest git
-        run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo add-apt-repository -y ppa:git-core/ppa && sudo apt-get install -y git
-          else
-            brew install git || brew upgrade git
-          fi
-          hash -r
-          git --version
+      # plektaro-git needs a new git (GIT_MIN in crates/plektaro-git); the runners' own may be older.
+      - uses: falkoss/starterpack/.github/actions/nix@b4cc2c5f9e7ffec6c05586502dd092f953416e50
+        with:
+          packages: git postgresql_18
+      - run: git --version
       # Not on a Mac of our own: it clears ~/.cargo afterwards, which all runners there share and build from.
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         if: runner.environment == 'github-hosted'
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets
-      # The sessions' tests in PostgreSQL too: the runner's own, on Linux (on macOS they run in SQLite only).
+      # The sessions' tests in PostgreSQL too: a cluster of the job's own on a free port, since a runner of our own stays,
+      # and other jobs run beside this one.
       - name: PostgreSQL for the tests
-        if: runner.os == 'Linux'
+        env:
+          LC_ALL: ${{ runner.os == 'macOS' && 'en_US.UTF-8' || 'C.UTF-8' }} # without a locale it does not start on macOS
         run: |
-          sudo systemctl start postgresql.service
-          sudo -u postgres psql -q -c "CREATE USER plektaro PASSWORD 'plektaro'"
-          sudo -u postgres createdb -O plektaro plektaro
-          echo "PLEKTARO_TEST_DATABASE_URL=postgres://plektaro:plektaro@localhost/plektaro" >> "$GITHUB_ENV"
+          port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+          initdb -D "$RUNNER_TEMP/pg" -U plektaro -A trust -E UTF8 >/dev/null
+          pg_ctl -w -D "$RUNNER_TEMP/pg" -l "$RUNNER_TEMP/pg.log" \
+            -o "-p $port -c listen_addresses=localhost -c unix_socket_directories=''" start
+          createdb -h localhost -p "$port" -U plektaro plektaro
+          echo "PLEKTARO_TEST_DATABASE_URL=postgres://plektaro:plektaro@localhost:$port/plektaro" >> "$GITHUB_ENV"
       - run: cargo test --locked
+      - name: Stop PostgreSQL
+        if: always()
+        run: if [ -f "$RUNNER_TEMP/pg/postmaster.pid" ]; then pg_ctl -D "$RUNNER_TEMP/pg" -m immediate stop; fi
       - name: api/openapi.json matches the code
         run: |
           cargo run --locked -q -p plektaro -- openapi > api/openapi.json
