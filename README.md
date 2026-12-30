@@ -6,7 +6,8 @@
 plektaro is young: before 1.0, a new minor version may break things, and the changelog says what to do.
 `cargo install --locked plektaro` builds the program; the server is a container image, too, `ghcr.io/plektaro/plektaro`
 ([Running a server](https://plektaro.dev/server/)).
-The idea and the plan are in the [whitepaper](https://github.com/plektaro/whitepaper).
+Why plektaro exists and what it wants to become is in the [whitepaper](https://github.com/plektaro/whitepaper); how it is cut in
+[docs/design.md](docs/design.md), what is planned in [docs/roadmap.md](docs/roadmap.md).
 The documentation is at [plektaro.dev](https://plektaro.dev).
 
 | Path | What |

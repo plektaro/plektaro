@@ -5,7 +5,7 @@ Rules for working in this repository. This file is public: nothing personal goes
 ## What this is
 
 plektaro – where every work comes together: branches, merges and signed approvals for any kind of work – self-hosted, federated or local-first. A falkOSS project.
-<!-- OPEN: scope, architecture, where the design lives (docs/spec.md, RFCs). -->
+The design is in `docs/design.md`, the formats in `rfcs/`, what is planned in `docs/roadmap.md`; why it exists: the whitepaper, `plektaro/whitepaper`.
 
 ## Layout
 
