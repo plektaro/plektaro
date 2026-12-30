@@ -228,6 +228,10 @@ in
         run = job(main, "deploy", "done")
         said = json.dumps(api("GET", f"/repos/ada/notes/runs/{run}/jobs/deploy/log"))
         assert "deployed with ***" in said and "hunter2" not in said, said
+        # The server signs that a moment after the job ended; both clones are to have it.
+        until("recorded as deployed", lambda: any(
+            d["id"] == request["id"] and d["state"] == "done" for d in api("GET", "/repos/ada/notes/deployments")["deployments"]
+        ))
         holds("ada", main)
         holds("lin", main)
         return main
