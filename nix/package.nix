@@ -19,6 +19,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     fileset = lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
+      ../LICENSE
       ../rust-toolchain.toml
       ../api
       (lib.fileset.difference ../crates (lib.fileset.maybeMissing ../crates/plektaro-api/web))

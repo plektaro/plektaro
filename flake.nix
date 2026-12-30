@@ -54,15 +54,19 @@
         "x86_64-linux"
         "aarch64-darwin"
       ];
+      packagesOf =
+        system:
+        import nixpkgs {
+          inherit system;
+          overlays = [ rust-overlay.overlays.default ];
+        };
+      toolchainOf = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
       # Built with the Rust that rust-toolchain.toml names.
       build =
         system: file: arguments:
         let
-          pkgs = import nixpkgs {
-            inherit system;
-            overlays = [ rust-overlay.overlays.default ];
-          };
-          toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+          pkgs = packagesOf system;
+          toolchain = toolchainOf pkgs;
         in
         pkgs.callPackage file (
           {
@@ -89,6 +93,41 @@
       packages = each (system: rec {
         plektaro = build system ./nix/package.nix { };
         default = plektaro;
+        # The program as a file for machines without Nix, which a release has.
+        portable =
+          let
+            pkgs = packagesOf system;
+          in
+          pkgs.callPackage ./nix/portable.nix {
+            inherit plektaro;
+            toolchain = toolchainOf pkgs;
+          };
+      });
+
+      # What the jobs in .plektaro/ci.toml run in: `nix develop path:. -c sh .plektaro/test.sh`.
+      devShells = each (system: {
+        default =
+          let
+            pkgs = packagesOf system;
+          in
+          pkgs.mkShell {
+            packages = [
+              (toolchainOf pkgs)
+            ]
+            ++ lib.attrVals [
+              "cargo-deny"
+              "cmake"
+              "git"
+              "git-lfs"
+              "jq"
+              "nodejs_26"
+              "openssh"
+              "pnpm"
+              "postgresql_18"
+              "python3"
+              "reuse"
+            ] pkgs;
+          };
       });
 
       nixosModules.default =

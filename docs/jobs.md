@@ -210,8 +210,9 @@ Its options are in `nix/runner.nix`. Its folder, `/var/lib/plektaro-runner`, kee
 
 ### Its variables
 
-A job starts with almost no environment: `PATH` as the runner has it, and `HOME`, which is the job's own folder. What else
-the machine's tools need, name with `--env`, once for each variable:
+A job starts with almost no environment: `PATH` as the runner has it, and `HOME`, which is the job's own folder and holds the
+checkout: what a tool keeps in `~/.cache` lies among your files, unless you set `XDG_CACHE_HOME`. What else the machine's tools
+need, name with `--env`, once for each variable:
 
 ```sh
 plektaro runner --server https://code.example.org --env RUSTUP_HOME=/opt/rustup --env TEST_DATABASE_URL

@@ -115,9 +115,11 @@ fn git_over_ssh_as_sshd_runs_it() {
 
 #[test]
 fn git_over_ssh_through_a_real_sshd() {
-    match SSHDS.into_iter().find(|sshd| Path::new(sshd).exists()) {
+    // Nor on NixOS: `/usr/bin/env` is in the Nix store there, whose folder a group may write to, which sshd refuses.
+    let nixos = std::fs::canonicalize("/usr/bin/env").is_ok_and(|env| env.starts_with("/nix/store"));
+    match SSHDS.into_iter().find(|sshd| !nixos && Path::new(sshd).exists()) {
         Some(sshd) => git_over_ssh("real", Some(sshd)),
-        None => eprintln!("no sshd here: left out"),
+        None => eprintln!("no sshd here that can be used: left out"),
     }
 }
 

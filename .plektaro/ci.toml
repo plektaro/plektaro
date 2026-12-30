@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# plektaro's own jobs, on a plektaro (docs/jobs.md). On GitHub, .github/workflows does the same and more: only there are the
+# server's image and the crates published. The runners need Nix alone: the tools are those flake.nix names (devShells).
+
+[job.test]
+on = ["push", "pull"]
+refs = ["refs/heads/main", "refs/tags/v*"]
+cache = "test"
+timeout_minutes = 120
+env = { RUSTFLAGS = "-D warnings", CARGO_TERM_COLOR = "never" }
+run = "sh .plektaro/in-nix.sh sh .plektaro/test.sh"
+
+[job.test.each.linux]
+requires = ["linux-x86_64"]
+
+[job.test.each.macos]
+requires = ["macos-aarch64"]
+
+# What the dependencies may be, and the licence of every file.
+[job.dependencies]
+on = ["push", "pull"]
+refs = ["refs/heads/main", "refs/tags/v*"]
+cache = "small"
+run = """
+export CARGO_HOME="$PLEKTARO_CACHE/cargo"
+sh .plektaro/in-nix.sh sh -ec 'cargo deny check && reuse lint'
+"""
+
+# Every commit a pull request brings has its author's sign-off (DCO).
+[job.signed-off]
+on = ["pull"]
+run = """
+git fetch -q --unshallow origin "$PLEKTARO_BASE"
+for commit in $(git rev-list --no-merges FETCH_HEAD..HEAD); do
+  git log -1 --format=%B "$commit" | grep -q '^Signed-off-by: ' || { echo "$commit is not signed off"; exit 1; }
+done
+"""
+
+# Known vulnerabilities, every day: `dependencies` runs only when somebody pushes.
+[job.advisories]
+on = ["schedule", "manual"]
+schedule = "41 4 * * *"
+cache = "small"
+run = """
+export CARGO_HOME="$PLEKTARO_CACHE/cargo"
+sh .plektaro/in-nix.sh sh -ec 'cargo deny check advisories && cd web && pnpm audit'
+"""
+
+# A tag vX.Y.Z on a commit of main, with that version everywhere and in the changelog.
+[job.candidate]
+refs = ["refs/tags/v*"]
+cache = "small"
+run = """
+git fetch -q --unshallow origin refs/heads/main
+git merge-base --is-ancestor HEAD FETCH_HEAD || { echo "$PLEKTARO_REF is not on main"; exit 1; }
+sh .plektaro/in-nix.sh sh -ec 'scripts/release-check.sh "${PLEKTARO_REF#refs/tags/v}"
+  scripts/release-notes.sh "${PLEKTARO_REF#refs/tags/v}" > notes.md'
+"""
+results = ["notes.md"]
+
+# From main too, so that a tag does not find it broken.
+[job.build]
+refs = ["refs/heads/main", "refs/tags/v*"]
+cache = "small"
+timeout_minutes = 120
+run = """
+export XDG_CACHE_HOME="$PLEKTARO_CACHE/xdg"
+nix --extra-experimental-features "nix-command flakes" build path:.#portable
+cp result/*.tar.gz plektaro.tar.gz
+"""
+results = ["plektaro.tar.gz"]
+
+[job.build.each.linux-x86_64]
+requires = ["linux-x86_64"]
+
+[job.build.each.macos-aarch64]
+requires = ["macos-aarch64"]
+
+# Once somebody approved these very files: the release.
+[job.release]
+refs = ["refs/tags/v*"]
+needs = ["test", "dependencies", "candidate", "build"]
+environment = "release"
+secrets = ["RELEASE_TOKEN"]
+requires = ["linux-x86_64"]
+run = "sh .plektaro/release.sh"
