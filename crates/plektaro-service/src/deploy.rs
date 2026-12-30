@@ -35,7 +35,7 @@ pub struct DeployRequest {
 }
 
 pub(crate) fn git(repo: &Path) -> std::process::Command {
-    let mut command = std::process::Command::new("git");
+    let mut command = plektaro_git::program();
     command.arg("-C").arg(repo).env("GIT_TERMINAL_PROMPT", "0");
     command
 }

@@ -17,7 +17,7 @@ pub const LOG_REF: &str = "refs/plektaro/log";
 pub const MERGED_REFS: &str = "refs/plektaro/merged/";
 
 fn git(repo: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = crate::program();
     command
         .args(crate::DURABLE)
         .arg("-C")

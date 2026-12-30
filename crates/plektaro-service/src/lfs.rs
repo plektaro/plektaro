@@ -50,7 +50,7 @@ impl Lfs {
     /// the repository's.
     pub async fn put<S, E>(&self, repo: &Repo, oid: &str, size: u64, body: S) -> Result<(), LfsError>
     where
-        S: Stream<Item = Result<bytes::Bytes, E>> + Unpin,
+        S: Stream<Item = Result<bytes::Bytes, E>> + Send + Unpin + 'static,
         E: std::fmt::Display,
     {
         self.blobs.put_verified(oid, size, body).await?;
@@ -58,8 +58,18 @@ impl Lfs {
     }
 
     /// Records an object sent to the store directly (with [`Blobs::upload_url`]) as one of `repo`'s – if the store has
-    /// it, as large as announced. The store took only what hashes to `oid`.
+    /// it, as large as announced. The store took only what hashes to `oid`. Not one another repository has: its hash is no
+    /// proof of having it, so it must be sent through the server.
     pub async fn verify(&self, repo: &Repo, oid: &str, size: u64) -> Result<(), LfsError> {
+        if self.size(repo, oid).await?.is_none() {
+            let others: i64 = with_pool!(&self.database, pool => {
+                sqlx::query_scalar("SELECT COUNT(*) FROM plektaro_lfs_objects WHERE oid = $1")
+                    .bind(oid).fetch_one(pool).await?
+            });
+            if others > 0 {
+                return Err(BlobError::Mismatch("another repository has it; push it once more".into()).into());
+            }
+        }
         match self.blobs.size(oid).await? {
             Some(kept) if kept == size => self.record(repo, oid, size).await,
             Some(kept) => Err(BlobError::Mismatch(format!("{kept} bytes, not the {size} announced")).into()),

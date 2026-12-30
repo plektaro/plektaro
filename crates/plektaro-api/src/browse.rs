@@ -531,13 +531,23 @@ pub(crate) async fn former_ids(
     method: Method,
     headers: HeaderMap,
     Path((owner, name)): Path<(String, String)>,
-) -> Result<String, ApiError> {
+) -> Result<Response, ApiError> {
     let (_, repo) = readable(&shared, &method, &headers, &owner, &name).await?;
-    let all = match &shared.former {
-        Some(former) => former.all(&repo).await?,
-        None => Vec::new(),
-    };
-    Ok(all.into_iter().map(|(former, id)| format!("{former} {id}\n")).collect())
+    // In pages, as there may be millions.
+    let pages = futures_util::stream::unfold(shared.former.clone().map(|f| (f, String::new())), move |at| {
+        let repo = repo.clone();
+        async move {
+            let (former, after) = at?;
+            let page = match former.page(&repo, &after, 10_000).await {
+                Ok(page) => page,
+                Err(error) => return Some((Err(std::io::Error::other(ApiError::from(error).1)), None)),
+            };
+            let last = page.last()?.0.clone();
+            let lines: String = page.into_iter().map(|(former, id)| format!("{former} {id}\n")).collect();
+            Some((Ok(lines), Some((former, last))))
+        }
+    });
+    Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], Body::from_stream(pages)).into_response())
 }
 
 #[cfg(test)]

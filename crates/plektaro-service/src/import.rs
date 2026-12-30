@@ -56,6 +56,9 @@ pub enum ImportError {
     /// The store of large files here.
     #[error(transparent)]
     Blob(#[from] BlobError),
+    /// Someone stopped it.
+    #[error("stopped")]
+    Stopped,
 }
 
 impl From<GitError> for ImportError {
@@ -246,6 +249,7 @@ struct Batch {
 #[derive(Debug, Deserialize)]
 struct BatchObject {
     oid: String,
+    size: Option<u64>,
     actions: Option<BatchActions>,
 }
 
@@ -284,6 +288,15 @@ impl GitHub {
         Ok(GitHub { client, files, api, token })
     }
 
+    /// Whether an address the API names may be asked: one on this machine only if the API is there, too.
+    fn secure(&self, url: &Url) -> Result<(), ImportError> {
+        secure(url)?;
+        match is_here(url) && !is_here(&self.api) {
+            true => Err(ImportError::Invalid(format!("{url}: an address of this machine, not of the source"))),
+            false => Ok(()),
+        }
+    }
+
     /// The answer at `path`, and the address of the next page, if there is one.
     async fn get<T: DeserializeOwned>(&self, url: Url) -> Result<(T, Option<Url>), ImportError> {
         let failed = |e: kernoid_http::Error| ImportError::Source(e.to_string());
@@ -319,7 +332,11 @@ impl GitHub {
 
     async fn all<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>, ImportError> {
         let (mut all, mut next) = (Vec::new(), Some(self.url(path)?));
+        let mut seen = BTreeSet::new();
         while let Some(url) = next {
+            if !seen.insert(url.to_string()) || seen.len() > PAGES_MAX {
+                return Err(ImportError::Source(format!("{path}: its pages do not end")));
+            }
             let (page, more): (Vec<T>, _) = self.get(url).await?;
             all.extend(page);
             next = more;
@@ -327,6 +344,9 @@ impl GitHub {
         Ok(all)
     }
 }
+
+/// The most pages of a list, with a hundred of something each.
+const PAGES_MAX: usize = 100_000;
 
 /// The answer, if it is one with what was asked for; else why not.
 fn answered(hub: &GitHub, answer: kernoid_http::Response, what: &str) -> Result<kernoid_http::Response, ImportError> {
@@ -371,7 +391,7 @@ async fn fetch_asset(hub: &GitHub, asset: &SourceAsset, spare: &std::path::Path)
         // The API answers few requests an hour without a token, and these do not count.
         None => {
             let url = address(&asset.browser_download_url)?;
-            secure(&url)?;
+            hub.secure(&url)?;
             hub.files.get(url)
         }
     };
@@ -423,16 +443,10 @@ async fn fetch_lfs(
     tell: &(dyn Fn(String) + Sync),
 ) -> Result<BTreeSet<Pointer>, ImportError> {
     let failed = |e: kernoid_http::Error| ImportError::Source(format!("Git LFS: {e}"));
-    let (mut there, mut missing) = (BTreeSet::new(), Vec::new());
-    for pointer in wanted {
-        match store.size(&pointer.oid).await? == Some(pointer.size) {
-            true => _ = there.insert(pointer.clone()),
-            false => missing.push(pointer),
-        }
-    }
+    let mut there = BTreeSet::new();
     let address = format!("{}/info/lfs/objects/batch", clone.as_str().trim_end_matches('/'));
-    for (index, some) in missing.chunks(LFS_BATCH).enumerate() {
-        tell(format!("{} files in Git LFS, {} done", missing.len(), index * LFS_BATCH));
+    for (index, some) in wanted.chunks(LFS_BATCH).enumerate() {
+        tell(format!("{} files in Git LFS, {} done", wanted.len(), index * LFS_BATCH));
         #[derive(Serialize)]
         struct Object<'a> {
             oid: &'a str,
@@ -457,19 +471,51 @@ async fn fetch_lfs(
         for object in batch.objects {
             // One that is missing there has no link, but an error.
             let Some(link) = object.actions.and_then(|actions| actions.download) else { continue };
-            let Some(pointer) = some.iter().find(|p| p.oid == object.oid) else { continue };
+            // Anyone's pull request may have a pointer with another size: that one is not there.
+            let Some(pointer) = some.iter().find(|p| p.oid == object.oid && object.size.is_none_or(|s| s == p.size))
+            else {
+                continue;
+            };
+            // Here already, for another repository. That the source gives it is what makes it this one's, too.
+            if store.size(&pointer.oid).await? == Some(pointer.size) {
+                there.insert(pointer.clone());
+                continue;
+            }
             let url = Url::parse(&link.href).map_err(|e| ImportError::Source(format!("Git LFS: {e}")))?;
-            secure(&url)?;
+            hub.secure(&url)?;
             let mut request = hub.files.get(url);
             for (name, value) in &link.header {
                 request = request.header(name, value);
             }
             let answer = request.send().await.and_then(|answer| answer.error_for_status()).map_err(failed)?;
-            store.put_verified(&pointer.oid, pointer.size, body(answer)).await?;
-            there.insert((*pointer).clone());
+            match store.put_verified(&pointer.oid, pointer.size, body(answer)).await {
+                Ok(()) => _ = there.insert(pointer.clone()),
+                // It is said below which did not come.
+                Err(BlobError::Mismatch(_)) => {}
+                Err(BlobError::TooLarge(max)) => {
+                    left_out.push(format!("a file in Git LFS of {} bytes: more than the {max} allowed", pointer.size));
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
     }
     Ok(there)
+}
+
+/// What commits converted before are called now. The same one can have two names, if it was converted twice, with and
+/// without its own submodules: then what `owner` has counts, and if that does not tell either, none.
+fn new_names(owner: &str, known: &[(String, String, String)]) -> HashMap<[u8; 20], [u8; 32]> {
+    let of = |own: bool| {
+        let mut names: HashMap<[u8; 20], Option<[u8; 32]>> = HashMap::new();
+        for (_, old, new) in known.iter().filter(|(of, ..)| !own || of == owner) {
+            let (Some(old), Some(new)) = (convert::id(old.as_bytes()), convert::id(new.as_bytes())) else { continue };
+            names.entry(old).and_modify(|name| *name = name.filter(|had| *had == new)).or_insert(Some(new));
+        }
+        names
+    };
+    let mut names = of(false);
+    names.extend(of(true));
+    names.into_iter().filter_map(|(old, new)| Some((old, new?))).collect()
 }
 
 /// A release, as it is written: its files are in the store already, below its id.
@@ -509,6 +555,11 @@ async fn fetch_releases(
                 left_out.push(format!("the file {:?} of the release {tag}: {why}", asset.name));
                 continue;
             }
+            if let Some(max) = store.max_size().filter(|max| asset.size > *max) {
+                left_out
+                    .push(format!("the file {:?} of the release {tag}: more than the {max} bytes allowed", asset.name));
+                continue;
+            }
             let spare = fetched.spare_file();
             let hash = fetch_asset(hub, &asset, &spare).await?;
             keep(&part, &hash, asset.size, &spare).await?;
@@ -519,12 +570,18 @@ async fn fetch_releases(
     Ok(out)
 }
 
+/// Whether the address is this machine's.
+fn is_here(url: &Url) -> bool {
+    let address = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    address == "localhost"
+        || address.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
 /// HTTPS, or plain HTTP to this machine.
 fn secure(url: &Url) -> Result<(), ImportError> {
-    let here = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
     match url.scheme() {
         "https" => Ok(()),
-        "http" if here => Ok(()),
+        "http" if is_here(url) => Ok(()),
         _ => Err(ImportError::Invalid(format!("{url}: only https://"))),
     }
 }
@@ -563,9 +620,13 @@ pub async fn import(
     database: &Database,
     what: &Import,
     tell: &(dyn Fn(String) + Sync),
+    stop: impl Future<Output = ()>,
 ) -> Result<Imported, ImportError> {
     let mut releases = Vec::new();
-    let done = bring(git, database, what, tell, &mut releases).await;
+    let done = tokio::select! {
+        done = bring(git, database, what, tell, &mut releases) => done,
+        () = stop => Err(ImportError::Stopped),
+    };
     if done.is_err() {
         for id in releases {
             what.release_files.part(&id)?.clear().await?;
@@ -586,6 +647,9 @@ async fn bring(
         sqlx::query_scalar("SELECT created FROM plektaro_repos WHERE owner = $1 AND name = $2")
             .bind(&into.owner).bind(&into.name).fetch_optional(pool).await?
     });
+    if known.is_none() {
+        git.repositories.remove_unsettled(into)?;
+    }
     if known.is_some() || git.repositories.find(into).is_ok() {
         return Err(AppError::from(AccountError::RepoExists(into.owner.clone(), into.name.clone())).into());
     }
@@ -601,7 +665,7 @@ async fn bring(
     let base = format!("repos/{}", what.source);
     let source: SourceRepo = hub.one(&base).await?;
     let clone = Url::parse(&source.clone_url).map_err(|e| ImportError::Source(e.to_string()))?;
-    secure(&clone).map_err(|_| ImportError::Source(format!("clones from {clone}, which is not https://")))?;
+    hub.secure(&clone).map_err(|_| ImportError::Source(format!("clones from {clone}, which is not https://")))?;
     let host = clone.host_str().unwrap_or("github.com").to_owned();
     let who = |user: Option<User>| {
         let login = user.map_or("ghost".into(), |u| u.login);
@@ -638,7 +702,8 @@ async fn bring(
         format!("Basic {}", base64::STANDARD.encode(pair))
     };
     // The token is for the host of the API and its own repositories: github.com for api.github.com.
-    let own = hub.api.host_str().is_some_and(|api| api == host || api == format!("api.{host}"));
+    let port = hub.api.port_or_known_default() == clone.port_or_known_default();
+    let own = port && hub.api.host_str().is_some_and(|api| api == host || api == format!("api.{host}"));
     let authorization = what.token.as_ref().filter(|_| own).map(basic);
     let mut fetched =
         git.repositories.fetch(clone.as_str(), authorization.as_deref(), source.default_branch.as_deref()).await?;
@@ -647,19 +712,27 @@ async fn bring(
     if !what.keep_ids && fetched.is_sha1().await? {
         tell(format!("{}: converting it to SHA-256", source.full_name));
         // Submodules may be repositories that were converted before.
-        let known: Vec<(String, String)> = with_pool!(database, pool => {
-            sqlx::query_as("SELECT former, id FROM plektaro_former_ids").fetch_all(pool).await?
+        let known: Vec<(String, String, String)> = with_pool!(database, pool => {
+            sqlx::query_as("SELECT owner, former, id FROM plektaro_former_ids").fetch_all(pool).await?
         });
-        let known =
-            known.iter().filter_map(|(old, new)| Some((convert::id(old.as_bytes())?, convert::id(new.as_bytes())?)));
+        let has_log = fetched.has_log().await?;
         let converted;
-        (fetched, converted) = git.repositories.convert(fetched, known.collect()).await?;
+        (fetched, converted) = git.repositories.convert(fetched, new_names(&into.owner, &known)).await?;
+        if has_log {
+            left_out.push("the log of the work: its records name commits by their old ids".into());
+        }
+        left_out.extend(converted.old_tags.iter().map(|commit| {
+            format!("the new ids in the tag that the merge {commit} carries: what it names is not there")
+        }));
         ids = converted.ids.into_iter().collect();
         left_out.extend(converted.submodules.iter().map(|commit| {
             format!(
                 "the new id of the submodule's commit {commit}: import the submodule's repository first, if you can"
             )
         }));
+    }
+    if fetched.has_log().await? {
+        tell("the log of a work comes with it: whoever founded that work made its rules, and they hold here".into());
     }
     // What is not known, as no branch has it any more, keeps the name it had.
     let now_called = |id: &String| ids.get(id).unwrap_or(id).clone();
@@ -757,10 +830,10 @@ async fn bring(
             (true, _) => pull.head.name.clone(),
             (false, "open") => {
                 let name = format!("github-pull-{}", pull.number);
-                if let Some(commit) = fetched.commit(&format!("refs/pull/{}/head", pull.number)).await? {
-                    fetched.branch(&name, &commit).await?;
+                match fetched.commit(&format!("refs/pull/{}/head", pull.number)).await? {
+                    Some(commit) => fetched.branch(&name, &commit).await?,
+                    None => name,
                 }
-                name
             }
             (false, _) => pull.head.label.clone().unwrap_or_else(|| format!("{host}:{}", pull.head.name)),
         };
@@ -871,9 +944,16 @@ async fn bring(
             .bind(review.body).bind(review.commit).bind(review.created)
             .execute(&mut *tx).await?;
         }
-        for (former, id) in &ids {
-            sqlx::query("INSERT INTO plektaro_former_ids (owner, name, former, id) VALUES ($1, $2, $3, $4)")
-                .bind(owner).bind(name).bind(former).bind(id).execute(&mut *tx).await?;
+        // Many at once: others wait to write as long as this takes.
+        for some in ids.iter().collect::<Vec<_>>().chunks(500) {
+            let rows: Vec<_> = (0..some.len()).map(|n| format!("($1, $2, ${}, ${})", 2 * n + 3, 2 * n + 4)).collect();
+            let sql = format!("INSERT INTO plektaro_former_ids (owner, name, former, id) VALUES {}", rows.join(", "));
+            // Made of numbers only.
+            let mut insert = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(owner).bind(name);
+            for (former, id) in some {
+                insert = insert.bind(*former).bind(*id);
+            }
+            insert.execute(&mut *tx).await?;
         }
         for pointer in &lfs {
             sqlx::query(
@@ -898,10 +978,12 @@ async fn bring(
                     .bind(&id).bind(file).bind(hash).bind(size as i64).execute(&mut *tx).await?;
             }
         }
-        // The last thing that may fail but the commit itself: before it, nothing of the import is there.
+        // The last thing that may fail but the commit itself: before it, nothing of the import is there. If the commit
+        // fails, or this is killed before it, the repository is marked, and no server shows it.
         git.repositories.place(into, fetched)?;
         tx.commit().await?;
     });
+    git.repositories.settle(into)?;
     Ok(done)
 }
 
@@ -921,5 +1003,30 @@ mod tests {
             assert_eq!(secure(&Url::parse(url).unwrap()).is_ok(), good, "{url}");
         }
         assert_eq!(clean(Some("a\r\nb\0 \n".into())), "a\nb\u{fffd}");
+    }
+
+    #[test]
+    fn an_api_elsewhere_names_no_address_of_this_machine() {
+        for (api, url, good) in [
+            ("https://api.example.org", "https://files.example.org/x", true),
+            ("https://api.example.org", "http://127.0.0.1:5984/x", false),
+            ("https://api.example.org", "https://localhost/x", false),
+            ("https://api.example.org", "https://[::1]/x", false),
+            ("http://127.0.0.1:1", "http://localhost:2/x", true),
+        ] {
+            let hub = GitHub::new(api, None).unwrap();
+            assert_eq!(hub.secure(&Url::parse(url).unwrap()).is_ok(), good, "{api} {url}");
+        }
+    }
+
+    #[test]
+    fn a_commit_with_two_new_names_is_the_owners_or_none() {
+        let known = |owner: &str, old: u8, new: u8| {
+            let hex = |byte: u8, count: usize| format!("{byte:02x}").repeat(count);
+            (owner.to_owned(), hex(old, 20), hex(new, 32))
+        };
+        let known = [known("ada", 1, 1), known("lin", 1, 2), known("lin", 2, 3), known("sam", 2, 3)];
+        assert_eq!(new_names("ada", &known), HashMap::from([([1; 20], [1; 32]), ([2; 20], [3; 32])]));
+        assert_eq!(new_names("kim", &known), HashMap::from([([2; 20], [3; 32])]));
     }
 }

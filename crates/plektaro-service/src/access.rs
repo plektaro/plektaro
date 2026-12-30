@@ -18,7 +18,7 @@ use plektaro_core::{Repo, name};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AppError, Git,
+    AppError, Git, GitError,
     accounts::{AccountError, Accounts, new_handle, now},
     database::with_pool,
 };
@@ -553,16 +553,31 @@ impl Accounts {
     }
 
     /// Takes the repositories on disk that the server does not know yet – from before it kept them in its database –
-    /// as public ones.
-    pub async fn adopt(&self, repos: &[Repo]) -> Result<usize, AccountError> {
+    /// as public ones. Not one whose import did not get as far as to say who may see it: it stays out of sight.
+    pub async fn adopt(&self, git: &Git) -> Result<usize, AppError> {
         let mut adopted = 0;
-        for repo in repos {
+        for repo in &git.repositories.list().map_err(GitError::from)? {
+            if git.repositories.unsettled(repo) {
+                let known: i64 = with_pool!(self.database(), pool => {
+                    sqlx::query_scalar("SELECT COUNT(*) FROM plektaro_repos WHERE owner = $1 AND name = $2")
+                        .bind(&repo.owner).bind(&repo.name).fetch_one(pool).await.map_err(AccountError::from)?
+                });
+                match known {
+                    0 => eprintln!(
+                        "plektaro: the import of {}/{} did not finish: import it again",
+                        repo.owner, repo.name
+                    ),
+                    _ => git.repositories.settle(repo)?,
+                }
+                continue;
+            }
             adopted += with_pool!(self.database(), pool => {
                 sqlx::query(
                     "INSERT INTO plektaro_repos (owner, name, private, created) VALUES ($1, $2, $3, $4)
                      ON CONFLICT (owner, name) DO NOTHING",
                 )
-                .bind(&repo.owner).bind(&repo.name).bind(false).bind(now()).execute(pool).await?.rows_affected()
+                .bind(&repo.owner).bind(&repo.name).bind(false).bind(now()).execute(pool).await
+                .map_err(AccountError::from)?.rows_affected()
             });
         }
         Ok(adopted as usize)
@@ -749,9 +764,24 @@ mod tests {
 
         // Repositories from before are adopted as public ones, once.
         let old = git.create_repo("old", "thing").await.unwrap();
-        assert_eq!(accounts.adopt(&git.repos().unwrap()).await.unwrap(), 1);
-        assert_eq!(accounts.adopt(&git.repos().unwrap()).await.unwrap(), 0);
+        assert_eq!(accounts.adopt(git).await.unwrap(), 1);
+        assert_eq!(accounts.adopt(git).await.unwrap(), 0);
         assert_eq!(accounts.permission(None, &old).await.unwrap(), read);
+
+        // Not what an import left that was killed before it said who may see it: that may be private.
+        let half = git.create_repo("old", "half").await.unwrap();
+        let mark = git.repositories.find(&half).unwrap().join("plektaro-unsettled");
+        std::fs::write(&mark, "").unwrap();
+        assert_eq!(accounts.adopt(git).await.unwrap(), 0);
+        assert_eq!(accounts.permission(None, &half).await.unwrap(), None);
+        assert!(!git.repos().unwrap().contains(&half));
+        // One whose import got further is as it says.
+        let done = git.create_repo("old", "done").await.unwrap();
+        assert_eq!(accounts.adopt(git).await.unwrap(), 1);
+        let mark = git.repositories.find(&done).unwrap().join("plektaro-unsettled");
+        std::fs::write(&mark, "").unwrap();
+        assert_eq!(accounts.adopt(git).await.unwrap(), 0);
+        assert!(!mark.exists() && git.repos().unwrap().contains(&done));
     }
 
     #[tokio::test]

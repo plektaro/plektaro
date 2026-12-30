@@ -20,7 +20,7 @@ use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use kernoid_blob::{Blobs as _, FolderBlobs, ObjectBlobs, S3Config, put_stream_verified};
 use kernoid_core::Sha256Hash;
-use tokio::sync::mpsc;
+use tokio::sync::Semaphore;
 
 /// Why an object could not be kept or read.
 #[derive(Debug, thiserror::Error)]
@@ -81,6 +81,40 @@ pub struct Blobs {
     max_size: Option<u64>,
     /// Whether clients are sent to S3 directly, with signed links.
     links: bool,
+    /// Places for what is being written: each holds a thread until it is there.
+    writing: Arc<Semaphore>,
+}
+
+/// How many objects are written at once; more wait for their turn.
+const WRITING: usize = 64;
+
+/// How long a sender may send nothing.
+const IDLE: Duration = Duration::from_secs(60);
+
+/// What a client sends, until it sends nothing for a minute: then it ends with an error, so that no one keeps a place
+/// others wait for.
+pub fn while_sent<S, E>(body: S) -> Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>
+where
+    S: Stream<Item = Result<Bytes, E>> + Send + Unpin + 'static,
+    E: std::fmt::Display,
+{
+    sent_within(body, IDLE)
+}
+
+fn sent_within<S, E>(body: S, idle: Duration) -> Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>
+where
+    S: Stream<Item = Result<Bytes, E>> + Send + Unpin + 'static,
+    E: std::fmt::Display,
+{
+    Box::pin(futures_util::stream::unfold(Some(body), move |body| async move {
+        let mut body = body?;
+        match tokio::time::timeout(idle, body.next()).await {
+            Ok(None) => None,
+            Ok(Some(Ok(part))) => Some((Ok(part), Some(body))),
+            Ok(Some(Err(error))) => Some((Err(std::io::Error::other(error.to_string())), None)),
+            Err(_) => Some((Err(std::io::Error::other("nothing came for a while")), None)),
+        }
+    }))
 }
 
 /// The largest object S3 takes in one `PUT`: larger ones go through the server, which sends them in parts.
@@ -166,7 +200,7 @@ impl Blobs {
                 Store::Folder(FolderBlobs::open(&folder)?, folder)
             }
         };
-        Ok(Blobs { store, max_size: None, links: true })
+        Ok(Blobs { store, max_size: None, links: true, writing: Arc::new(Semaphore::new(WRITING)) })
     }
 
     /// The part of the store below `name`: what is kept there is apart from the rest, and goes with [`Self::clear`].
@@ -251,7 +285,7 @@ impl Blobs {
     /// hashes to `oid`; otherwise nothing is kept.
     pub async fn put_verified<S, E>(&self, oid: &str, size: u64, body: S) -> Result<(), BlobError>
     where
-        S: Stream<Item = Result<Bytes, E>> + Unpin,
+        S: Stream<Item = Result<Bytes, E>> + Send + Unpin + 'static,
         E: std::fmt::Display,
     {
         let hash = hash(oid)?;
@@ -264,7 +298,8 @@ impl Blobs {
             Store::Folder(folder, _) => Arc::new(folder.clone()),
             Store::Objects(objects) => Arc::new(objects.clone()),
         };
-        Ok(put_stream_verified(store, &hash, size, body).await?)
+        let _place = self.writing.acquire().await.expect("never closed");
+        Ok(put_stream_verified(store, &hash, size, while_sent(body)).await?)
     }
 
     /// The object's content, as a stream checked against its hash at the end, and its size.
@@ -283,26 +318,22 @@ impl Blobs {
                         Ok((size, folder.open(&hash)?.ok_or(BlobError::NotFound)?))
                     })
                     .await?;
-                let (sender, mut receiver) = mpsc::channel::<Result<Bytes, BlobError>>(4);
-                tokio::task::spawn_blocking(move || {
-                    let mut reader = reader;
-                    loop {
+                // A thread for each part and none in between: who reads slowly, or not at all, holds none.
+                let parts = futures_util::stream::unfold(Some(reader), |reader| async move {
+                    let mut reader = reader?;
+                    let read = tokio::task::spawn_blocking(move || {
                         let mut part = vec![0; PART];
-                        let read = match reader.read(&mut part) {
-                            Ok(0) => return,
-                            Ok(n) => n,
-                            Err(error) => {
-                                let _ = sender.blocking_send(Err(BlobError::Store(error.to_string())));
-                                return;
-                            }
-                        };
-                        part.truncate(read);
-                        if sender.blocking_send(Ok(Bytes::from(part))).is_err() {
-                            return;
-                        }
+                        reader.read(&mut part).map(|read| {
+                            part.truncate(read);
+                            (Bytes::from(part), reader)
+                        })
+                    });
+                    match read.await.map_err(std::io::Error::other).flatten() {
+                        Ok((part, _)) if part.is_empty() => None,
+                        Ok((part, reader)) => Some((Ok(part), Some(reader))),
+                        Err(error) => Some((Err(BlobError::Store(error.to_string())), None)),
                     }
                 });
-                let parts = futures_util::stream::poll_fn(move |context| receiver.poll_recv(context));
                 Ok((size, Box::pin(parts)))
             }
         }
@@ -344,6 +375,36 @@ mod tests {
 
     fn body(data: &'static [u8]) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Unpin {
         futures_util::stream::iter(data.chunks(3).map(|c| Ok(Bytes::from_static(c))).collect::<Vec<_>>())
+    }
+
+    /// As many slow readers as the runtime has threads for blocking work take none of them.
+    #[test]
+    fn slow_readers_hold_no_thread() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(2).build();
+        runtime.unwrap().block_on(async {
+            let root = std::env::temp_dir().join(format!("plektaro-slow-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let blobs = Blobs::open(&root, None).unwrap();
+            let data: &'static [u8] = vec![7; 8 * PART].leak();
+            let oid = oid_of(data);
+            let whole = futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(data))]);
+            blobs.put_verified(&oid, data.len() as u64, whole).await.unwrap();
+            let mut readers = Vec::new();
+            for _ in 0..3 {
+                let get = tokio::time::timeout(Duration::from_secs(20), blobs.get(&oid));
+                let (_, mut stream) = get.await.expect("a thread is free").unwrap();
+                stream.next().await.unwrap().unwrap();
+                readers.push(stream);
+            }
+            let _ = std::fs::remove_dir_all(&root);
+        });
+    }
+
+    #[tokio::test]
+    async fn a_sender_who_stops_is_not_waited_for() {
+        let silent = Box::pin(body(b"abc").chain(futures_util::stream::pending()));
+        let parts: Vec<_> = sent_within(silent, Duration::from_millis(100)).collect().await;
+        assert!(parts.len() == 2 && parts[0].is_ok() && parts[1].is_err(), "{parts:?}");
     }
 
     async fn exercise(blobs: &Blobs) {

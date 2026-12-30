@@ -217,7 +217,14 @@ pub(crate) async fn batch(
                 }
                 let through_server =
                     Action { href: object_url(&oid), header: credentials.clone(), expires_in: LINKS_HOLD.as_secs() };
-                match lfs.blobs().upload_url(&oid, size, LINKS_HOLD) {
+                // One that is in the store for another repository comes through the server: only so it proves that whoever
+                // sends it has it.
+                let link = match lfs.blobs().size(&oid).await {
+                    Ok(None) => lfs.blobs().upload_url(&oid, size, LINKS_HOLD),
+                    Ok(Some(_)) => Ok(None),
+                    Err(error) => Err(error),
+                };
+                match link {
                     // To S3 directly; then the client asks the server to verify it, which records it.
                     Ok(Some(link)) => {
                         let header = link.headers.into_iter().collect();

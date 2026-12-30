@@ -17,6 +17,8 @@ const PLEKTARO: &str = env!("CARGO_BIN_EXE_plektaro");
 const TOKEN: &str = "a-token-of-the-test";
 /// A file in Git LFS there, and one of a release.
 const MODEL: &[u8] = b"a model, larger than its pointer would be if it were one";
+/// One that another repository here has, and that one there does not.
+const PRIVATE: &[u8] = b"weights nobody else has";
 const TOOL: &[u8] = b"\x7fELF, nearly";
 
 fn sha256(bytes: &[u8]) -> String {
@@ -173,6 +175,9 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
     git(&work, &["checkout", "-q", "-b", "feature"]);
     let feature = commit("c.txt");
     git(&work, &["checkout", "-q", "-b", "theirs", "trunk"]);
+    // Anyone may write a pull request, with pointers to files they do not have.
+    std::fs::write(work.join("larger.bin"), pointer(&sha256(MODEL), MODEL.len() + 1)).unwrap();
+    std::fs::write(work.join("another.bin"), pointer(&sha256(PRIVATE), PRIVATE.len())).unwrap();
     let theirs = commit("d.txt");
     git(&work, &["tag", "v1", "trunk"]);
     let bare = root.join("there.git");
@@ -190,6 +195,7 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
             "gone:refs/pull/2/head",
             "feature:refs/pull/4/head",
             "theirs:refs/pull/5/head",
+            "trunk:github-pull-5",
         ],
     );
     git(&bare, &["update-server-info"]);
@@ -246,6 +252,14 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
             "clone_url": format!("{hub}/octo/Notes.git")}),
         ),
         (format!("{repo}/labels"), String::new(), json!([bug])),
+        // One whose list has no end.
+        (
+            "/api/repos/octo/Endless".into(),
+            String::new(),
+            json!({"full_name": "octo/Endless", "private": false, "default_branch": "trunk",
+            "clone_url": format!("{hub}/octo/Endless.git")}),
+        ),
+        ("/api/repos/octo/Endless/labels".into(), "/api/repos/octo/Endless/labels".into(), json!([bug])),
         // Two pages; the pull requests are among the issues.
         (
             format!("{repo}/issues"),
@@ -326,12 +340,31 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
     let address = line.split("http://").nth(1).unwrap().split(' ').next().unwrap().to_owned();
     let _server = Server(server);
 
+    // Another's private file is here before.
+    let sam = format!("sam-{nanos}");
+    assert!(plektaro(&["account", "add", &sam]).output().unwrap().status.success());
+    let sams = String::from_utf8(plektaro(&["account", "token", &sam]).output().unwrap().stdout).unwrap();
+    let send = |method: &str, path: &str, body: &[u8]| {
+        let bearer = format!("Authorization: Bearer {}", sams.trim());
+        let mut curl = Command::new("curl");
+        curl.args(["-sSf", "-X", method, "-H", &bearer, "-H", "Content-Type: application/json", "--data-binary", "@-"]);
+        let mut curl = curl.arg(format!("http://{address}{path}")).stdin(Stdio::piped()).spawn().unwrap();
+        curl.stdin.take().unwrap().write_all(body).unwrap();
+        assert!(curl.wait().unwrap().success(), "{method} {path}");
+    };
+    send("POST", "/api/v1/repos", json!({"owner": sam, "name": "model", "private": true}).to_string().as_bytes());
+    send("PUT", &format!("/{sam}/model.git/info/lfs/objects/{}", sha256(PRIVATE)), PRIVATE);
+    // And what an import left that was killed.
+    std::fs::create_dir_all(data.join(".plektaro/import-1-2-sha256/objects")).unwrap();
+    std::fs::write(data.join(".plektaro/import-1-2-sha256.lock"), "").unwrap();
+
     let (api, into, person) = (format!("{hub}/api"), format!("{ada}/notes"), format!("octocat={ada}"));
     let import = |args: &[&str]| plektaro(&[&["import", "--api", &api], args].concat()).args(&blobs).output().unwrap();
     for (args, why) in [
         (&["octo/Notes", "--into", "nobody-here/notes"][..], "nobody-here"),
         (&["octo/Other", "--into", &into], "not found"),
         (&["octo", "--into", &into], "not <owner>/<name>"),
+        (&["octo/Endless", "--into", &into], "pages do not end"),
         (&["octo/Notes", "--into", &into, "--person", "octocat=nobody-here"], "nobody-here"),
     ] {
         let output = import(args);
@@ -348,6 +381,8 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
         "left out: the draft of the release untagged-1",
         "left out: the file \"a b\" of the release v1",
         &format!("left out: the file {} in Git LFS", "0".repeat(64)),
+        &format!("left out: the file {} in Git LFS", sha256(MODEL)),
+        &format!("left out: the file {} in Git LFS", sha256(PRIVATE)),
     ] {
         assert!(said.contains(line), "{line}: {said}");
     }
@@ -395,8 +430,10 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
     let five = repo("/pulls/5");
     assert_eq!(
         (&five["pull"]["head"], &five["compare"]["head_commit"]),
-        (&json!("github-pull-5"), &json!(now(&theirs)))
+        (&json!("github-pull-5-2"), &json!(now(&theirs)))
     );
+    // The branch that had the name already is where it was.
+    assert_eq!(repo("/commits?ref=github-pull-5")[0]["id"], json!(now(&merged)));
     let six = repo("/pulls/6");
     assert_eq!((&six["pull"]["head"], &six["compare"]), (&json!("x:trunk"), &Value::Null));
 
@@ -424,13 +461,16 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
     git(&clone, &["push", "-q", "origin", "HEAD"]);
     git(&there, &["fsck", "--strict"]);
     assert_eq!(git(&there, &["rev-parse", "--show-object-format"]), "sha256");
-    let asked = json!({"operation": "download", "objects": [{"oid": sha256(MODEL), "size": MODEL.len()}]}).to_string();
+    let asked = json!({"operation": "download", "objects": [{"oid": sha256(MODEL), "size": MODEL.len()},
+        {"oid": sha256(PRIVATE), "size": PRIVATE.len()}]});
+    let asked = asked.to_string();
     let batch = format!("http://{address}/{into}.git/info/lfs/objects/batch");
     let json = "Content-Type: application/vnd.git-lfs+json";
     let output = Command::new("curl").args(["-sS", "-H", json, "-d", &asked, &batch]).output().unwrap();
     let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
     let link = answer["objects"][0]["actions"]["download"]["href"].as_str().unwrap_or_else(|| panic!("{answer}"));
     assert_eq!(Command::new("curl").args(["-sS", link]).output().unwrap().stdout, MODEL);
+    assert_eq!(answer["objects"][1]["error"]["code"], 404, "{answer}");
 
     // It can have rules now: they confirm what was imported, and a clone checks it.
     let rules = root.join("rules.json");

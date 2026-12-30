@@ -28,6 +28,7 @@ use uuid::Uuid;
 use plektaro_core::Repo;
 use plektaro_service::{
     AppError, JobLine, JobResult, JobRun, JobState, Jobs, LEASE, ObjectStream, Permission, Role, RunnerToken, Started,
+    while_sent,
 };
 
 use crate::{
@@ -724,11 +725,25 @@ pub(crate) async fn ask(State(shared): State<Shared>, request: Request) -> Resul
     pass_on(&shared, from, body).await
 }
 
-/// A file a job built. Kernoid's route holds it in memory, so only a runner gets that far.
-pub(crate) async fn put_result(State(shared): State<Shared>, request: Request) -> Result<Response, ApiError> {
+/// How many results are taken at once: kernoid's route holds each in memory, up to 256 MiB.
+static RESULTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
+/// A file a job built. Only the runner that has the job gets so far as to send it.
+pub(crate) async fn put_result(
+    State(shared): State<Shared>,
+    Path((job, _)): Path<(Uuid, String)>,
+    request: Request,
+) -> Result<Response, ApiError> {
     let (from, body) = request.into_parts();
-    runner(jobs_of(&shared)?, &from.headers).await?;
-    pass_on(&shared, from, body).await
+    let jobs = jobs_of(&shared)?;
+    let (_, account) = runner(jobs, &from.headers).await?;
+    let holds = jobs.queue().runner_holding(job, &account).await;
+    match holds.map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))? {
+        Some(_) => {}
+        None => return Err(ApiError(StatusCode::CONFLICT, "no runner of this token has the job".into())),
+    }
+    let _place = RESULTS.acquire().await.expect("never closed");
+    pass_on(&shared, from, Body::from_stream(while_sent(body.into_data_stream()))).await
 }
 
 /// A file another job built, for the running job whose token asks: one it is handed.

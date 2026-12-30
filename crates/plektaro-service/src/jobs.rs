@@ -930,7 +930,10 @@ impl Jobs {
                 continue;
             }
             let spec = job.spec()?;
-            let mut accounts = vec![account(&job.owner, false)];
+            // An owner with a token for deployments alone keeps them apart: every job on another runner can read that
+            // runner's token, and must not get them with it.
+            let apart = job.environment.is_some() && self.deploys_apart(&job.owner).await?;
+            let mut accounts = if apart { Vec::new() } else { vec![account(&job.owner, false)] };
             if job.environment.is_some() {
                 accounts.push(account(&job.owner, true));
             }
@@ -1238,6 +1241,15 @@ impl Jobs {
             created
         )?;
         Ok((RunnerToken { id, title: title.to_owned(), deployments, created, runners: Vec::new() }, token))
+    }
+
+    /// Whether `owner` has a token that is for approved deployments only.
+    async fn deploys_apart(&self, owner: &str) -> Result<bool, AppError> {
+        let tokens: i64 = with_pool!(&self.database, pool => {
+            sqlx::query_scalar("SELECT COUNT(*) FROM plektaro_runner_tokens WHERE owner = $1 AND deployments = $2")
+                .bind(owner).bind(true).fetch_one(pool).await.map_err(failed)?
+        });
+        Ok(tokens > 0)
     }
 
     /// The tokens for runners of `owner`, and the runners.
@@ -1616,7 +1628,13 @@ impl Jobs {
 
     async fn in_state(&self, state: JobState) -> Result<Vec<JobRow>, AppError> {
         with_pool!(&self.database, pool => {
-            sqlx::query_as(select_jobs!("WHERE state = $1 ORDER BY created, run, position LIMIT 1000"))
+            // The oldest of each owner first: many of one do not keep the others' from their turn.
+            sqlx::query_as(select_jobs!(
+                "WHERE id IN (SELECT id FROM (SELECT id, created,
+                     ROW_NUMBER() OVER (PARTITION BY owner ORDER BY created, run, position) AS place
+                     FROM plektaro_jobs WHERE state = $1) AS placed ORDER BY place, created LIMIT 1000)
+                 ORDER BY created, run, position"
+            ))
                 .bind(state.as_str()).fetch_all(pool).await.map_err(failed)
         })
     }
@@ -1720,6 +1738,11 @@ impl Jobs {
         }
         let (repo, environment) = (job.repo()?, job.environment.clone().unwrap_or_default());
         let run = self.run(&repo, job.run).await?;
+        // Whoever brought the commit asks for it, and may not approve it alone: without a name, that could not be told.
+        if matches!(run.started, Started::Schedule(_)) && run.by.is_none() {
+            let why = "no one is on record as having brought the default branch here: start the job by hand";
+            return self.end(job, JobState::Failed, Some(why)).await;
+        }
         let commit = format!("git:{}", run.commit);
         let url = format!("{}/{}/{}/runs/{}", self.url(), repo.owner, repo.name, run.number);
         let payload = Payload::DeploymentRequest {
@@ -2217,10 +2240,28 @@ mod tests {
         assert_eq!((runs[0].reference.as_str(), runs[0].by.as_deref()), ("refs/heads/main", Some("lin")));
         assert_eq!(runs[0].jobs.iter().map(|job| &job.title[..]).collect::<Vec<_>>(), ["t"]);
         assert_eq!(planned().await[1].1, weekly + 28 * 24 * 3600 * 1000);
+        // While that run goes on, its next time is left out; once it is over, the one after it is not.
+        let week = 7 * 24 * 3600 * 1000;
+        jobs.start_due_at(weekly + 4 * week).await.unwrap();
+        assert_eq!(timed_runs("41 4 * * 1").await.len(), 1);
+        assert_eq!(planned().await[1].1, weekly + 5 * week);
+        let over = async || {
+            change!(&jobs.database, "UPDATE plektaro_jobs SET state = 'done' WHERE owner = $1", &owner).unwrap();
+        };
+        over().await;
+        // Not for an owner who is blocked, though.
+        accounts.create(&owner, None, None).await.unwrap();
+        accounts.set_blocked(&owner, true).await.unwrap();
+        jobs.start_due_at(weekly + 5 * week).await.unwrap();
+        assert_eq!(timed_runs("41 4 * * 1").await.len(), 1);
+        accounts.set_blocked(&owner, false).await.unwrap();
+        jobs.start_due_at(weekly + 5 * week).await.unwrap();
+        assert_eq!(timed_runs("41 4 * * 1").await.len(), 2);
+        over().await;
         // Once the file no longer says so, nothing starts, and nothing stays noted.
         push(&repo, "refs/heads/main", CI_FILE, "[job.t]\nrun = 'true'\non = ['manual']").await;
         jobs.start_due_at(late + 40 * 24 * 3600 * 1000).await.unwrap();
-        assert_eq!(timed_runs("41 4 * * 1").await.len(), 1);
+        assert_eq!(timed_runs("41 4 * * 1").await.len(), 2);
         assert!(planned().await.is_empty());
 
         // Also of a repository that an open server has not noted yet.
@@ -2229,6 +2270,33 @@ mod tests {
         let change = RefChange { old: "0".repeat(64), new: commit, reference: "refs/heads/main".into() };
         jobs.plan(&unlisted, &[change], None).await.unwrap();
         assert_eq!(planned().await.len(), 2);
+
+        // Many jobs of one owner that wait keep no other's from being looked at.
+        let mut waiting = Vec::new();
+        for (of, count) in [(format!("{owner}many"), 1200), (format!("{owner}one"), 1)] {
+            let other = jobs.git.create_repo(&of, "r").await.unwrap();
+            let commit = push(&other, "refs/heads/main", CI_FILE, plain_job).await;
+            let run = jobs.start(&other, "refs/heads/main", &commit, None, None).await.unwrap().unwrap();
+            let job = jobs.jobs_of(&other, run).await.unwrap().remove(0);
+            for n in 1..i64::from(count) {
+                change!(
+                    &jobs.database,
+                    "INSERT INTO plektaro_jobs (id, owner, name, run, position, title, spec, state, created)
+                     SELECT $1, owner, name, run, $2, $3, spec, 'waiting', created FROM plektaro_jobs WHERE id = $4",
+                    &format!("{}-{n}", job.id),
+                    n,
+                    &format!("e{n}"),
+                    &job.id
+                )
+                .unwrap();
+            }
+            change!(&jobs.database, "UPDATE plektaro_jobs SET state = 'waiting' WHERE id = $1", &job.id).unwrap();
+            waiting.push(of);
+        }
+        let looked_at = jobs.in_state(JobState::Waiting).await.unwrap();
+        assert!(looked_at.iter().any(|job| job.owner == waiting[1]), "{} looked at", looked_at.len());
+        change!(&jobs.database, "DELETE FROM plektaro_jobs WHERE owner = $1 OR owner = $2", &waiting[0], &waiting[1])
+            .unwrap();
 
         // By hand: only what says so, where it says so.
         assert_eq!(jobs.startable(&repo, None).await.unwrap().2, ["t"]);

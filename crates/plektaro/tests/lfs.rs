@@ -177,6 +177,25 @@ fn large_files_go_through_git_lfs() {
     assert!(verify(&lin, &other, 5).starts_with("HTTP/1.1 403"));
     assert!(verify(&ada, &other, 5).starts_with("HTTP/1.1 200"));
 
+    // To know what a file of another repository hashes to is not to have it: it is sent, and through the server.
+    let lins =
+        request(&server.1, "POST", "/api/v1/repos", &lin, "application/json", br#"{"owner":"lin","name":"mine"}"#);
+    assert!(lins.starts_with("HTTP/1.1 201"), "{lins}");
+    let of_lin = |method: &str, rest: &str, body: &[u8]| {
+        let path = format!("/lin/mine.git/info/lfs/objects/{rest}");
+        request(&server.1, method, &path, &lin, "application/vnd.git-lfs+json", body)
+    };
+    let body = format!(r#"{{"oid":"{other}","size":5}}"#);
+    assert!(of_lin("POST", &format!("{other}/verify"), body.as_bytes()).starts_with("HTTP/1.1 422"));
+    let ask = |operation: &str| {
+        of_lin("POST", "batch", format!(r#"{{"operation":"{operation}","objects":[{body}]}}"#).as_bytes())
+    };
+    assert!(ask("download").contains(r#""code":404"#));
+    let offered = ask("upload");
+    assert!(offered.contains(r#""upload""#) && !offered.contains("X-Amz-Signature"), "{offered}");
+    assert!(of_lin("PUT", &other, b"hello").starts_with("HTTP/1.1 200"));
+    assert!(ask("download").contains(r#""download""#));
+
     // With S3, clients fetch and send directly, with signed links; the server records what they send once verified.
     let upload = batch(&ada, "upload", &missing);
     let download = batch(&ada, "download", &other);

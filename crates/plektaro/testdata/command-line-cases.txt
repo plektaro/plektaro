@@ -191,7 +191,7 @@ backup --to b --every 6	exit 2
 backup --to b --keep 2	Backup { data: "plektaro-data", to: "b", keep: Some(2), database: DatabaseArg { url: None }, blobs: None }
 import a/b --owner me	exit 2
 import --help	exit 0
-import a/b --into c/d --keep-ids --blobs s3://x	Import { source: "a/b", into: "c/d", data: "plektaro-data", database: DatabaseArg { url: None }, people: [], private: false, public: false, token_file: None, keep_ids: true, blobs: Some("s3://x"), api: "https://api.github.com" }
+import a/b --into c/d --keep-ids --blobs s3://x	Import { source: "a/b", into: "c/d", data: "plektaro-data", database: DatabaseArg { url: None }, people: [], private: false, public: false, token_file: None, keep_ids: true, blobs: Some("s3://x"), max_blob_size: None, api: "https://api.github.com" }
 deploy report --request x --result done	Deploy { what: Deploy { repo: ".", remote: "origin", what: Report { key: None, request: "x", result: Done } } }
 deploy report --request x --result maybe	exit 2
 deploy --remote r wait --request x --timeout 1	Deploy { what: Deploy { repo: ".", remote: "r", what: Wait { request: "x", timeout: 1, every: 10 } } }

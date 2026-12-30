@@ -9,16 +9,22 @@ use std::{path::Path, process::Stdio};
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    process::{ChildStdout, Command},
+    process::Command,
 };
 
-use crate::{GitError, Repo, Repositories, std_git};
+use crate::{GitError, Repo, Repositories, output::Output, std_git};
 
 /// The most a file's content is read into memory to be shown; larger files are only offered to download.
 pub const SHOW_MAX: u64 = 1 << 20;
 
 /// The most a diff is read before it is cut off, in bytes of its patch.
 pub const DIFF_MAX: usize = 4 << 20;
+
+/// How much of the list of files a commit changed is read.
+const LIST_MAX: usize = 8 << 20;
+
+/// The most files and folders of a commit that is compared or handed out as an archive.
+pub const TREE_MAX: usize = 500_000;
 
 /// The most commits one page of a history has.
 pub const PAGE_MAX: usize = 100;
@@ -221,12 +227,41 @@ async fn run(mut command: Command) -> Result<Vec<u8>, GitError> {
     }
 }
 
+/// At most the first `max` bytes a command writes, and whether there were more.
+async fn first(mut command: Command, max: usize) -> Result<(Vec<u8>, bool), GitError> {
+    let mut child =
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
+    let mut bytes = Vec::new();
+    child.stdout.take().expect("a pipe").take(max as u64 + 1).read_to_end(&mut bytes).await?;
+    let cut = bytes.len() > max;
+    if cut {
+        let _ = child.kill().await;
+        bytes.truncate(max);
+    } else if !child.wait().await?.success() {
+        return Err(GitError::Git("git did not finish".into()));
+    }
+    Ok((bytes, cut))
+}
+
+/// Refuses a commit or tree with more than [`TREE_MAX`] files and folders. A few folders that hold each other many times
+/// over are millions of files in a repository of some kilobytes, and other commands of git keep all of them in memory;
+/// this one does not.
+async fn bounded(repository: &Path, tree: &str) -> Result<(), GitError> {
+    let mut list = git(repository);
+    list.args(["ls-tree", "-r", "-t", "--format=", "--end-of-options", tree]);
+    // A line, empty, for each.
+    match first(list, TREE_MAX).await? {
+        (_, true) => Err(GitError::TooMany(TREE_MAX)),
+        (_, false) => Ok(()),
+    }
+}
+
 fn text(bytes: Vec<u8>) -> Result<String, GitError> {
     String::from_utf8(bytes).map_err(|_| GitError::Invalid("git answered with text that is not UTF-8"))
 }
 
 /// A full object id: 40 (SHA-1) or 64 (SHA-256) lowercase hexadecimal digits.
-fn is_object_id(text: &str) -> bool {
+pub fn is_object_id(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
@@ -287,17 +322,17 @@ impl Repositories {
         Ok(References { default, branches, tags })
     }
 
-    /// The commit a revision names: a branch, then a tag, then a full object id of a commit. `None` if there is
-    /// no such thing – or it is no revision this allows.
+    /// The commit a revision names: a full object id of a commit, or else a branch, then a tag. What looks like an id is
+    /// never taken for a branch or tag of that name: who follows a link to a commit must see that commit. `None` if there
+    /// is no such thing – or it is no revision this allows.
     pub async fn resolve(&self, repo: &Repo, revision: &str) -> Result<Option<String>, GitError> {
         let path = self.find(repo)?;
         let mut candidates = Vec::new();
-        if is_ref_name(revision) {
-            candidates.push(format!("refs/heads/{revision}^{{commit}}"));
-            candidates.push(format!("refs/tags/{revision}^{{commit}}"));
-        }
         if is_object_id(revision) {
             candidates.push(format!("{revision}^{{commit}}"));
+        } else if is_ref_name(revision) {
+            candidates.push(format!("refs/heads/{revision}^{{commit}}"));
+            candidates.push(format!("refs/tags/{revision}^{{commit}}"));
         }
         for candidate in candidates {
             let mut parse = git(&path);
@@ -369,7 +404,7 @@ impl Repositories {
     }
 
     /// A file at `commit` as it comes, to be downloaded, and its size. `None` if there is no file at that path.
-    pub async fn raw(&self, repo: &Repo, commit: &str, path: &str) -> Result<Option<(u64, ChildStdout)>, GitError> {
+    pub async fn raw(&self, repo: &Repo, commit: &str, path: &str) -> Result<Option<(u64, Output)>, GitError> {
         let repository = self.find(repo)?;
         let commit = object(commit)?;
         let path = tree_path(path)?;
@@ -378,41 +413,35 @@ impl Repositories {
             return Ok(None);
         }
         let mut read = git(&repository);
-        let mut child = read
+        let child = read
             .args(["cat-file", "blob", &id])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()?;
-        let stdout = child.stdout.take().expect("a pipe");
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-        });
-        Ok(Some((size, stdout)))
+        Ok(Some((size, Output::of(child, None))))
     }
 
     /// The files at `commit` as a `.tar.gz`, as it comes, each below the folder `folder` – a plain name. Git leaves out
     /// what the commit's `.gitattributes` mark `export-ignore`.
-    pub async fn archive(&self, repo: &Repo, commit: &str, folder: &str) -> Result<ChildStdout, GitError> {
+    pub async fn archive(&self, repo: &Repo, commit: &str, folder: &str) -> Result<Output, GitError> {
         let repository = self.find(repo)?;
         let commit = object(commit)?;
         if !is_ref_name(folder) || folder.contains('/') {
             return Err(GitError::Invalid("not the name of a folder"));
         }
+        let place = self.archives.clone().try_acquire_owned().map_err(|_| GitError::Busy)?;
+        bounded(&repository, commit).await?;
         let mut archive = git(&repository);
-        let mut child = archive
+        let child = archive
             .args(["archive", "--format=tar.gz", &format!("--prefix={folder}/"), commit])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()?;
-        let stdout = child.stdout.take().expect("a pipe");
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-        });
-        Ok(stdout)
+        Ok(Output::of(child, Some(place)))
     }
 
     /// The history from `commit`, newest first: `limit` commits (at most [`PAGE_MAX`]) after skipping `skip`; only
@@ -484,29 +513,22 @@ impl Repositories {
             Some(from) => object(from)?.to_owned(),
             None => empty_tree(&repository).await?,
         };
+        bounded(&repository, &from).await?;
+        bounded(&repository, to).await?;
         // The list of files with their exact paths, then the patch, in the same order.
         let mut raw = git(&repository);
         raw.args(["diff-tree", "-r", "-z", "-M", "--no-commit-id", "--raw", "--end-of-options", &from, to]);
-        let raw = text(run(raw).await?)?;
-        let mut files = parse_raw(&raw)?;
+        let (raw, cut) = first(raw, LIST_MAX).await?;
+        let mut files = parse_raw(&text(raw)?, cut)?;
         let mut patch = git(&repository);
-        let mut child = patch
-            .args(["diff-tree", "-r", "-M", "--no-commit-id", "--patch", "--no-color", "--no-ext-diff"])
-            .args(["--src-prefix=a/", "--dst-prefix=b/", "--end-of-options", &from, to])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()?;
-        let mut bytes = Vec::new();
-        child.stdout.take().expect("a pipe").take(DIFF_MAX as u64 + 1).read_to_end(&mut bytes).await?;
-        let truncated = bytes.len() > DIFF_MAX;
-        if truncated {
-            let _ = child.kill().await;
-            bytes.truncate(DIFF_MAX);
-        } else if !child.wait().await?.success() {
-            return Err(GitError::Git("git diff-tree failed".into()));
-        }
+        patch.args(["diff-tree", "-r", "-M", "--no-commit-id", "--patch", "--no-color", "--no-ext-diff"]).args([
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--end-of-options",
+            &from,
+            to,
+        ]);
+        let (bytes, truncated) = first(patch, DIFF_MAX).await?;
         let patch = String::from_utf8_lossy(&bytes);
         let mut sections = split_patch(&patch);
         if truncated {
@@ -529,7 +551,7 @@ impl Repositories {
         if truncated {
             files.truncate(shown);
         }
-        Ok(Diff { files, truncated })
+        Ok(Diff { files, truncated: truncated || cut })
     }
 }
 
@@ -596,9 +618,11 @@ fn parse_commit(record: &str) -> Result<Commit, GitError> {
 }
 
 /// `diff-tree --raw -z`: `:<modes> <objects> <status>\0<path>\0[<path>\0]` for each file.
-fn parse_raw(raw: &str) -> Result<Vec<FileDiff>, GitError> {
+/// The files `git diff-tree --raw -z` names; without the last one if the list was `cut` off.
+fn parse_raw(raw: &str, cut: bool) -> Result<Vec<FileDiff>, GitError> {
     let mut files = Vec::new();
-    let mut parts = raw.split('\0');
+    let whole = if cut { raw.rsplit_once('\0').map_or("", |(whole, _)| whole) } else { raw };
+    let mut parts = whole.split('\0');
     while let Some(head) = parts.next() {
         if head.is_empty() {
             continue;
@@ -613,10 +637,14 @@ fn parse_raw(raw: &str) -> Result<Vec<FileDiff>, GitError> {
             Some('T') => Change::TypeChanged,
             _ => return Err(GitError::Invalid("git answered with a change it did not describe")),
         };
-        let first = parts.next().ok_or(GitError::Invalid("a change without a path"))?.to_owned();
+        let Some(first) = parts.next().map(str::to_owned) else {
+            return if cut { Ok(files) } else { Err(GitError::Invalid("a change without a path")) };
+        };
         let (old_path, new_path) = match change {
             Change::Renamed | Change::Copied => {
-                let second = parts.next().ok_or(GitError::Invalid("a rename without its new path"))?;
+                let Some(second) = parts.next() else {
+                    return if cut { Ok(files) } else { Err(GitError::Invalid("a rename without its new path")) };
+                };
                 (Some(first), Some(second.to_owned()))
             }
             Change::Added => (None, Some(first)),
@@ -737,6 +765,12 @@ mod tests {
             assert!(tree_path(bad).is_err(), "{bad}");
         }
         assert_eq!(hunk_starts("-1,3 +2 @@ fn x"), (1, 2));
+        // A list cut off anywhere is that of the files before.
+        let list = ":100644 100644 a b M\0one\0:100644 100644 a b R100\0two\0three\0:100644 100644 a b M\0four\0";
+        assert_eq!(parse_raw(list, false).unwrap().len(), 3);
+        for end in 0..list.len() {
+            assert!(parse_raw(&list[..end], true).unwrap().len() < 3, "{end}");
+        }
     }
 
     #[tokio::test]
@@ -810,6 +844,46 @@ mod tests {
         raw.read_to_end(&mut bytes).await.unwrap();
         assert_eq!((size, &bytes[..]), (4, &b"bye\n"[..]));
         assert!(repositories.raw(&repo, &first, "src").await.unwrap().is_none());
+
+        // A branch or tag named like a commit does not stand in for it.
+        sh(&work, &["push", "--quiet", remote.to_str().unwrap(), &format!("{second}:refs/heads/{first}")]);
+        sh(&work, &["push", "--quiet", remote.to_str().unwrap(), &format!("{second}:refs/tags/{first}")]);
+        assert_eq!(repositories.resolve(&repo, &first).await.unwrap(), Some(first.clone()));
+        let made_up = "1".repeat(64);
+        sh(&work, &["push", "--quiet", remote.to_str().unwrap(), &format!("{second}:refs/heads/{made_up}")]);
+        assert_eq!(repositories.resolve(&repo, &made_up).await.unwrap(), None);
+
+        // Ten folders of ten folders of … : a million files in seven objects.
+        let mut tree = sh(&work, &["rev-parse", "HEAD:README.md"]);
+        for level in 0..6 {
+            let kind = if level == 0 { "100644 blob" } else { "040000 tree" };
+            let entries: String = (0..10).map(|n| format!("{kind} {tree}\t{n}\n")).collect();
+            std::fs::write(folder.join("tree"), entries).unwrap();
+            tree = sh(&work, &["-c", &format!("alias.t=!git mktree < '{}'", folder.join("tree").display()), "t"]);
+        }
+        let bomb = sh(&work, &["commit-tree", "-m", "Many", "-p", &second, &tree]);
+        sh(&work, &["push", "--quiet", remote.to_str().unwrap(), &format!("{bomb}:refs/heads/bomb")]);
+        assert!(matches!(repositories.archive(&repo, &bomb, "x").await, Err(GitError::TooMany(_))));
+        assert!(matches!(repositories.diff(&repo, Some(&second), &bomb).await, Err(GitError::TooMany(_))));
+
+        // Only so many archives at once, as long as no one reads them.
+        let mut noise = 1u32;
+        let large: Vec<u8> = std::iter::repeat_with(|| {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (noise >> 24) as u8
+        })
+        .take(1 << 20)
+        .collect();
+        std::fs::write(work.join("large.bin"), large).unwrap();
+        sh(&work, &["add", "."]);
+        sh(&work, &["commit", "--quiet", "-m", "Large"]);
+        let large = sh(&work, &["rev-parse", "HEAD"]);
+        sh(&work, &["push", "--quiet", remote.to_str().unwrap(), "HEAD:refs/heads/large"]);
+        let mut open = Vec::new();
+        for _ in 0..crate::ARCHIVES {
+            open.push(repositories.archive(&repo, &large, "x").await.unwrap());
+        }
+        assert!(matches!(repositories.archive(&repo, &large, "x").await, Err(GitError::Busy)));
 
         let history = repositories.commits(&repo, &second, "", 0, 10).await.unwrap();
         assert_eq!(history.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), [second.as_str(), first.as_str()]);

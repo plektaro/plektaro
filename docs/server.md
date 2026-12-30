@@ -516,7 +516,8 @@ plektaro import octo/notes --into ada/notes --data /srv/plektaro --person octoca
 ```
 
 The server may run meanwhile. The owner – a person or an organisation – must exist, and the repository must not. An
-import that fails leaves nothing behind. Reviews take one request per pull request; GitHub answers 60 requests an hour
+import that fails or is stopped leaves nothing behind; what one leaves that was killed is never shown, and goes with the
+next one. Reviews take one request per pull request; GitHub answers 60 requests an hour
 without a token and more with one. A private repository needs a token that may read its contents, issues and pull
 requests: in `GITHUB_TOKEN` or with `--token-file`, never on the command line. A repository is private here if it is
 there; `--private` and `--public` decide otherwise. `--api https://<host>/api/v3` reads a GitHub Enterprise server.
@@ -536,7 +537,9 @@ there; `--private` and `--public` decide otherwise. `--api https://<host>/api/v3
 - **Releases** come with their files, each checked against its SHA-256 where GitHub names one. A draft without a tag stays
   there, and so does a file whose name has other characters than a [release](releases.md) here takes.
 - **Files in Git LFS**, of all commits, go to the server's store: name it with `--blobs` or `PLEKTARO_BLOBS` if it is S3.
-- **Open pull requests from forks** get their branch here, `github-pull-<number>`. The commits of closed and merged
+  Those that GitHub does not give are left out, also if another repository here has them. `--max-blob-size` leaves out
+  larger ones, and larger files of releases.
+- **Open pull requests from forks** get their branch here, `github-pull-<number>` (`-2` after it if there is one). The commits of closed and merged
   ones are kept as `refs/pull/<number>/head`.
 - **Not imported:** wikis, milestones, assignees, labels of pull requests, projects, and who merged a pull request. The
   import says what else it left out. Pictures and files in texts still lie on GitHub.

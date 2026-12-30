@@ -14,6 +14,10 @@ pub const CI_FILE: &str = ".plektaro/ci.toml";
 pub const SHARED_FILE: &str = ".plektaro/shared.toml";
 /// The most jobs of one file, each variant one.
 const JOBS_MAX: usize = 100;
+/// The largest file with jobs, in bytes: each job of a run is kept with all that it says.
+const FILE_MAX: usize = 128 << 10;
+/// How many times a file's jobs may name: each is looked after by itself.
+const SCHEDULES_MAX: usize = 10;
 /// The most jobs of other repositories one file uses.
 const SHARED_MAX: usize = 20;
 /// The most results of one job.
@@ -246,20 +250,32 @@ struct Offer {
 pub type SharedFiles = BTreeMap<(String, String), Result<String, String>>;
 
 /// `spec` with what the shared job it uses says.
-fn resolved(title: &str, mut spec: JobSpec, files: &SharedFiles) -> Result<JobSpec, String> {
+fn resolved(
+    title: &str,
+    mut spec: JobSpec,
+    files: &SharedFiles,
+    offers: &mut BTreeMap<(String, String), Result<Offered, String>>,
+) -> Result<JobSpec, String> {
     let Some(shared) = &spec.shared else { return Ok(spec) };
     let Shared { repository, commit, job } = shared;
     let of = format!("job {title}: {job} of {repository} at {}", commit.get(..10).unwrap_or(commit));
     if !spec.run.is_empty() || spec.image.is_some() || spec.each.values().any(|variant| variant.image.is_some()) {
         return Err(format!("job {title}: what it uses says what it runs and in which image"));
     }
-    let text = match files.get(&(repository.clone(), commit.clone())) {
-        Some(Ok(text)) => text,
-        Some(Err(why)) => return Err(format!("{of}: {why}")),
-        None => return Err(format!("{of}: not read")),
-    };
-    let mut offered: Offered = toml::from_str(text).map_err(|e| format!("{of}: {SHARED_FILE}: {e}"))?;
-    let offer = offered.job.remove(job).ok_or_else(|| format!("{of}: {SHARED_FILE} has no such job"))?;
+    let at = (repository.clone(), commit.clone());
+    // Read once, however many jobs use it.
+    let offered = offers.entry(at.clone()).or_insert_with(|| match files.get(&at) {
+        Some(Ok(text)) if text.len() > FILE_MAX => Err(format!("{SHARED_FILE} is larger than {} KiB", FILE_MAX >> 10)),
+        // Without the line itself: not everyone who sees this may read that repository.
+        Some(Ok(text)) => toml::from_str(text).map_err(|e| {
+            let line = e.span().map_or(1, |span| text[..span.start.min(text.len())].matches('\n').count() + 1);
+            format!("{SHARED_FILE} is wrong at line {line}")
+        }),
+        Some(Err(why)) => Err(why.clone()),
+        None => Err("not read".into()),
+    });
+    let offered = offered.as_ref().map_err(|why| format!("{of}: {why}"))?;
+    let offer = offered.job.get(job).cloned().ok_or_else(|| format!("{of}: {SHARED_FILE} has no such job"))?;
     spec.run = offer.run;
     spec.image = offer.image;
     spec.memory = spec.memory.or(offer.memory);
@@ -380,9 +396,22 @@ fn check(title: &str, spec: &JobSpec, all: &BTreeMap<String, JobSpec>) -> Result
 }
 
 fn read(text: &str) -> Result<BTreeMap<String, JobSpec>, String> {
+    if text.len() > FILE_MAX {
+        return Err(format!("{CI_FILE} is larger than {} KiB", FILE_MAX >> 10));
+    }
     let File { job: jobs } = toml::from_str(text).map_err(|e| format!("{CI_FILE}: {e}"))?;
     if let Some(title) = jobs.keys().find(|title| !plain(title)) {
         return Err(format!("{CI_FILE}: a job is named with 1–64 letters, digits, '-' and '_', not {title:?}"));
+    }
+    // Before anything is made of them: a small file can name many variants of a large job.
+    if jobs.values().map(|spec| spec.each.len().max(1)).sum::<usize>() > JOBS_MAX {
+        return Err(format!("{CI_FILE}: at most {JOBS_MAX} jobs"));
+    }
+    if let Some((title, _)) = jobs.iter().find(|(_, spec)| spec.needs.len() > JOBS_MAX) {
+        return Err(format!("{CI_FILE}: job {title}: needs at most {JOBS_MAX} jobs"));
+    }
+    if jobs.values().filter_map(|spec| spec.schedule.as_ref()).collect::<BTreeSet<_>>().len() > SCHEDULES_MAX {
+        return Err(format!("{CI_FILE}: at most {SCHEDULES_MAX} schedules"));
     }
     Ok(jobs)
 }
@@ -415,12 +444,13 @@ pub fn jobs(text: &str, event: Event<'_>, shared: &SharedFiles) -> Result<Vec<(S
     let said = |why| format!("{CI_FILE}: {why}");
     let mut jobs = BTreeMap::new();
     let mut used = BTreeSet::new();
+    let mut offers = BTreeMap::new();
     for (title, spec) in read(text)? {
         used.extend(spec.shared.iter().map(|shared| (shared.repository.clone(), shared.commit.clone())));
         if used.len() > SHARED_MAX {
             return Err(said(format!("at most {SHARED_MAX} commits of other repositories")));
         }
-        let spec = resolved(&title, spec, shared).map_err(said)?;
+        let spec = resolved(&title, spec, shared, &mut offers).map_err(said)?;
         jobs.insert(title, spec);
     }
     let all = expanded(jobs).map_err(said)?;
@@ -606,13 +636,38 @@ mod tests {
             (uses_it(""), Ok(""), "has no such job"),
             (uses_it(""), Err("no such repository"), "no such repository"),
             // It cannot ask for more than to be run.
-            (uses_it(""), Ok("[job.dco]\nrun = 'x'\nsecrets = ['KEY']"), "unknown field"),
-            (uses_it(""), Ok("[job.dco]\nrun = 'x'\nenvironment = 'production'"), "unknown field"),
-            (uses_it(""), Ok("[job.dco]\nrun = 'x'\nuse = {}"), "unknown field"),
+            (uses_it(""), Ok("[job.dco]\nrun = 'x'\nsecrets = ['KEY']"), "wrong at line 3"),
+            (uses_it(""), Ok("[job.dco]\nrun = 'x'\nenvironment = 'production'"), "wrong at line 3"),
+            (uses_it(""), Ok("[job.dco]\nrun = 'x'\nuse = {}"), "wrong at line 3"),
+            // What it says is another repository's, which may be private.
+            (uses_it(""), Ok("a = 1\npassword = hunter22"), "wrong at line 2"),
         ] {
             let error = with(&file, offered).unwrap_err();
-            assert!(error.contains(why), "{error}");
+            assert!(error.contains(why) && !error.contains("hunter22"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_file_asks_for_no_more_than_a_server_bears() {
+        let of = |text: &str| jobs(text, Event::Push("refs/heads/main"), &SharedFiles::new());
+        let variants = |jobs: usize, each: usize| {
+            let mut text = String::new();
+            for job in 0..jobs {
+                text += &format!("[job.j{job}]\nrun = 'x'\n");
+                (0..each).for_each(|variant| text += &format!("[job.j{job}.each.v{variant}]\n"));
+            }
+            text
+        };
+        assert_eq!(of(&variants(10, 10)).unwrap().len(), 100);
+        assert!(of(&variants(10, 11)).unwrap_err().contains("100"));
+        let clocks = |count: usize| -> String {
+            (0..count)
+                .map(|n| format!("[job.c{n}]\nrun = 'x'\non = ['schedule']\nschedule = '{n} 4 * * *'\n"))
+                .collect()
+        };
+        assert_eq!(schedules(&clocks(SCHEDULES_MAX)).len(), SCHEDULES_MAX);
+        assert!(of(&clocks(SCHEDULES_MAX + 1)).unwrap_err().contains("schedule"));
+        assert!(of(&"#".repeat(FILE_MAX + 1)).is_err());
     }
 
     #[test]

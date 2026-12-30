@@ -161,6 +161,9 @@ kernoid_runtime::commands! {
             /// Where the server keeps large files, as for serve.
             #[arg(long, env = "PLEKTARO_BLOBS")]
             blobs: Option<String>,
+            /// The largest file in Git LFS or of a release that comes along, in bytes; without it, any.
+            #[arg(long)]
+            max_blob_size: Option<u64>,
             /// The API of a GitHub Enterprise server: https://<host>/api/v3.
             #[arg(long, default = plektaro_service::GITHUB_API)]
             api: String,
@@ -716,7 +719,7 @@ fn main() -> Result<()> {
             let workspace = workspace.with_jobs(database_url.as_deref())?.with_backup_watch(backups);
             let accounts = runtime.block_on(database.accounts(&data))?;
             // Repositories from before the server kept them in its database are public ones.
-            let adopted = runtime.block_on(accounts.adopt(&workspace.git()?.repos()?))?;
+            let adopted = runtime.block_on(accounts.adopt(&workspace.git()?))?;
             if adopted > 0 {
                 eprintln!("plektaro: {adopted} repositories on disk are now in the database, as public ones");
             }
@@ -817,7 +820,20 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Command::Import { source, into, data, database, people, private, public, token_file, keep_ids, blobs, api } => {
+        Command::Import {
+            source,
+            into,
+            data,
+            database,
+            people,
+            private,
+            public,
+            token_file,
+            keep_ids,
+            blobs,
+            max_blob_size,
+            api,
+        } => {
             let token = match token_file {
                 Some(file) => Some(std::fs::read_to_string(&file).with_context(|| file.display().to_string())?),
                 None => std::env::var("GITHUB_TOKEN").ok(),
@@ -842,11 +858,15 @@ fn main() -> Result<()> {
             }
             let private = (private || public).then_some(private);
             let git = Workspace::open_beside(&data, std::env::current_exe()?)?.git()?;
-            let lfs = plektaro_service::Blobs::open(&data, blobs.as_deref())?;
-            let release_files = plektaro_service::Blobs::open_releases(&data, blobs.as_deref())?;
+            let lfs = plektaro_service::Blobs::open(&data, blobs.as_deref())?.with_max_size(max_blob_size);
+            let release_files =
+                plektaro_service::Blobs::open_releases(&data, blobs.as_deref())?.with_max_size(max_blob_size);
             let people = mapped;
             let what = Import { api, source, token, into, private, people, keep_ids, lfs, release_files };
-            let done = runtime.block_on(import(&git, accounts.database(), &what, &|line| eprintln!("{line}")))?;
+            let tell = |line| eprintln!("{line}");
+            // Stopped, it takes along what it brought.
+            let done = runtime
+                .block_on(async { import(&git, accounts.database(), &what, &tell, plektaro_api::stopped()).await })?;
             println!(
                 "{owner}/{name}: {} issues, {} pull requests, {} comments and reviews – {}",
                 done.issues,

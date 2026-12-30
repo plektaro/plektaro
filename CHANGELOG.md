@@ -42,6 +42,20 @@ What changes from release to release, newest first. The format follows
   plektaro does not open it afterwards, so make a backup before the update.
 - A runner as a service on NixOS: `services.plektaro-runner` ([A runner](docs/jobs.md#a-runner)).
 
+### Security
+
+- **Someone who could push to a repository, but not to its protected branch, could decide what a commit of that branch is** – with
+  a ref below `refs/replace/`, or a branch named like a commit's id. A deployment then ran their job, with the secrets of the
+  environment, though another was approved. This was so in 0.1.0: update. Such refs are refused now, and Git is told to take no
+  notice of any that are there.
+- **Deployments keep to their own runners**: once an owner has a token for approved deployments only, no other runner gets a
+  deployment ([A runner](docs/jobs.md#a-runner)). Any job can read the token of the runner it runs on.
+- Git LFS with S3: whoever knew the SHA-256 and the size of a file in a private repository could have it recorded as one of their
+  own. It must be sent now.
+- One person can no longer hold up a server for the others with a very large file of jobs, directories that name each other many
+  times, downloads that no one reads, or thousands of waiting jobs. There are [limits](docs/jobs.md#known-limits) now.
+- The error of a shared job no longer quotes the file of another repository, which may be private.
+
 ### Fixed
 
 - NixOS: `restic-plektaro` works on a new machine before its first backup, so that a restore can come first.

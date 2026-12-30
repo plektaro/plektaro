@@ -16,11 +16,15 @@ pub mod convert;
 pub mod import;
 pub mod log;
 pub mod merge;
+mod output;
+
+pub use output::Output;
 
 use std::{
     io,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
 };
 
 use kernoid_codec::deflate::{InflateError, gzip};
@@ -28,6 +32,7 @@ use plektaro_core::{Repo, name};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{ChildStdout, Command},
+    sync::Semaphore,
 };
 
 /// The oldest `git` that plektaro works with (major, minor): 2.55, the newest release on 2026-12-19. plektaro is not
@@ -56,6 +61,12 @@ pub enum GitError {
     /// The repository refused a change – a work's rules, a conflict, a branch that moved; why.
     #[error("refused: {0}")]
     Refused(String),
+    /// Too many ask for the same at once.
+    #[error("the server is busy; try again in a moment")]
+    Busy,
+    /// More files than the server looks through for someone.
+    #[error("more than {0} files and folders: clone the repository instead")]
+    TooMany(usize),
     /// The `git` program failed.
     #[error("git failed: {0}")]
     Git(String),
@@ -96,6 +107,9 @@ impl Service {
     }
 }
 
+/// How many archives are made at once: each reads all the folders of its commit into memory first.
+const ARCHIVES: usize = 8;
+
 /// The repositories under one folder.
 #[derive(Debug, Clone)]
 pub struct Repositories {
@@ -108,6 +122,8 @@ pub struct Repositories {
     server_key: Option<PathBuf>,
     /// What else the hooks are told.
     hook_env: Vec<(&'static str, String)>,
+    /// Places for the archives being made.
+    archives: Arc<Semaphore>,
 }
 
 impl Repositories {
@@ -123,7 +139,13 @@ impl Repositories {
         }
         let root = root.into();
         std::fs::create_dir_all(&root)?;
-        Ok(Repositories { root, hook: None, server_key: None, hook_env: Vec::new() })
+        Ok(Repositories {
+            root,
+            hook: None,
+            server_key: None,
+            hook_env: Vec::new(),
+            archives: Arc::new(Semaphore::new(ARCHIVES)),
+        })
     }
 
     /// Lets `program` check every push – `<program> hook pre-receive`, run by git in the repository with the pushed
@@ -356,8 +378,17 @@ fn git() -> Command {
     Command::from(std_git())
 }
 
-fn std_git() -> std::process::Command {
+/// The `git` program, as everything here must start it: without the refs that replace one object by another
+/// (`refs/replace/`). A commit is what its id says – to someone who may push some branch, such a ref would else be a way
+/// to change what the server reads at a protected one, or in the log of a work.
+pub fn program() -> std::process::Command {
     let mut command = std::process::Command::new("git");
+    command.env("GIT_NO_REPLACE_OBJECTS", "1");
+    command
+}
+
+fn std_git() -> std::process::Command {
+    let mut command = program();
     command
         .args(DURABLE)
         .env("GIT_CONFIG_NOSYSTEM", "1")

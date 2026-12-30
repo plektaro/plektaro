@@ -18,12 +18,14 @@ use crate::{
 };
 
 /// What is fetched: branches, tags, the heads of pull requests as GitHub keeps them – so that the commits of merged and
-/// closed ones stay –, and the work's log, if there is one.
-const REFS: [&str; 4] = [
+/// closed ones stay –, and the work's log with what was squashed, if there is one.
+const REFS: [&str; 5] = [
     "+refs/heads/*:refs/heads/*",
     "+refs/tags/*:refs/tags/*",
     "+refs/pull/*/head:refs/pull/*/head",
-    "+refs/plektaro/*:refs/plektaro/*",
+    // As a pattern, since most have none.
+    "+refs/plektaro/log*:refs/plektaro/log*",
+    "+refs/plektaro/merged/*:refs/plektaro/merged/*",
 ];
 
 /// Flaws of old commits that git once wrote and that harm nothing; anything else git finds wrong stops the import.
@@ -33,12 +35,16 @@ const OLD_FLAWS: [&str; 4] = ["zeroPaddedFilemode", "missingSpaceBeforeDate", "b
 #[derive(Debug)]
 pub struct Fetched {
     pub(crate) folder: PathBuf,
+    /// Held as long as this import runs, so that another can tell what was left behind.
+    lock: PathBuf,
+    _held: std::fs::File,
 }
 
 impl Drop for Fetched {
     fn drop(&mut self) {
         // Gone already if it was put into its place.
         let _ = std::fs::remove_dir_all(&self.folder);
+        let _ = std::fs::remove_file(&self.lock);
     }
 }
 
@@ -71,9 +77,20 @@ impl Fetched {
         Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
     }
 
-    /// Makes the branch `name` at `commit`.
-    pub async fn branch(&self, name: &str, commit: &str) -> Result<(), GitError> {
-        self.run(&["update-ref", &format!("refs/heads/{name}"), commit]).await
+    /// Makes a branch at `commit`, called `name` – or, if there is one, `name-2` and so on; what it is called.
+    pub async fn branch(&self, name: &str, commit: &str) -> Result<String, GitError> {
+        let output = self.git().args(["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/"]).output().await?;
+        let taken: HashSet<_> = String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect();
+        let names = std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{name}-{n}")));
+        let name = names.into_iter().find(|name| !taken.contains(name)).expect("one of them is free");
+        self.run(&["update-ref", &format!("refs/heads/{name}"), commit, &"0".repeat(commit.len())]).await?;
+        Ok(name)
+    }
+
+    /// Whether the log of a work came along.
+    pub async fn has_log(&self) -> Result<bool, GitError> {
+        let found = self.git().args(["rev-parse", "--verify", "--quiet", crate::log::LOG_REF]).output().await?;
+        Ok(found.status.success())
     }
 
     /// The files kept in Git LFS that a pointer anywhere in the history stands for, each once.
@@ -170,12 +187,23 @@ async fn run(command: &mut tokio::process::Command) -> Result<(), GitError> {
 }
 
 impl Repositories {
-    /// An empty repository beside the others, on the same file system, so that putting it into its place is one rename.
-    pub(crate) async fn beside(&self, what: &str, format: &str) -> Result<Fetched, GitError> {
-        let folder = self.root.join(".plektaro").join(format!("import-{}-{what}", std::process::id()));
-        std::fs::create_dir_all(self.root.join(".plektaro"))?;
+    /// An empty folder beside the repositories, on the same file system, so that putting it into its place is one rename.
+    pub(crate) fn room(&self, what: &str) -> std::io::Result<Fetched> {
+        let beside = self.root.join(".plektaro");
+        std::fs::create_dir_all(&beside)?;
+        remove_left(&beside)?;
+        let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_nanos());
+        let name = format!("import-{}-{time}-{what}", std::process::id());
+        let (folder, lock) = (beside.join(&name), beside.join(format!("{name}.lock")));
+        let held = std::fs::File::create_new(&lock)?;
+        held.lock()?;
         std::fs::create_dir(&folder)?;
-        let new = Fetched { folder };
+        Ok(Fetched { folder, lock, _held: held })
+    }
+
+    /// An empty repository in such a folder.
+    pub(crate) async fn beside(&self, what: &str, format: &str) -> Result<Fetched, GitError> {
+        let new = self.room(what)?;
         run(git()
             .args(["init", "--bare", "--quiet", "--initial-branch=main"])
             .arg(format!("--object-format={format}"))
@@ -228,9 +256,11 @@ impl Repositories {
         Ok(fetched)
     }
 
-    /// Puts a fetched repository into its place, unless there is one.
+    /// Puts a fetched repository into its place, unless there is one. It is marked as one whose import is not over, until
+    /// [`Self::settle`]: whoever finds it so knows that nothing says who may see it.
     pub fn place(&self, repo: &Repo, fetched: Fetched) -> Result<(), GitError> {
         let path = self.path(repo);
+        std::fs::write(fetched.folder.join(UNSETTLED), "")?;
         std::fs::create_dir_all(path.parent().expect("an owner's folder"))?;
         self.install_hook(&fetched.folder)?;
         // Making the folder is the lock, as in `create`; a rename replaces an empty one only.
@@ -244,6 +274,49 @@ impl Repositories {
         }
         Ok(())
     }
+}
+
+/// The file in a repository whose import is not over.
+const UNSETTLED: &str = "plektaro-unsettled";
+
+impl Repositories {
+    /// The import of `repo` is over: the server knows it.
+    pub fn settle(&self, repo: &Repo) -> Result<(), GitError> {
+        match std::fs::remove_file(self.path(repo).join(UNSETTLED)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the import of `repo` ended after it was put into its place, and before the server knew it.
+    pub fn unsettled(&self, repo: &Repo) -> bool {
+        self.path(repo).join(UNSETTLED).exists()
+    }
+
+    /// Removes what such an import left.
+    pub fn remove_unsettled(&self, repo: &Repo) -> Result<(), GitError> {
+        match self.unsettled(repo) {
+            true => Ok(std::fs::remove_dir_all(self.path(repo))?),
+            false => Ok(()),
+        }
+    }
+}
+
+/// Removes what imports left that were killed: nobody holds their locks.
+fn remove_left(beside: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(beside)? {
+        let lock = entry?.path();
+        let import = lock.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("import-"));
+        if !import || lock.extension().is_none_or(|e| e != "lock") {
+            continue;
+        }
+        let Ok(held) = std::fs::File::open(&lock) else { continue };
+        if held.try_lock().is_ok() {
+            let _ = std::fs::remove_dir_all(lock.with_extension(""));
+            let _ = std::fs::remove_file(&lock);
+        }
+    }
+    Ok(())
 }
 
 fn replace(from: &Path, to: &Path) -> std::io::Result<()> {

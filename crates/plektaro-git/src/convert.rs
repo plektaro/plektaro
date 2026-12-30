@@ -37,6 +37,8 @@ pub struct Converted {
     pub ids: Vec<(String, String)>,
     /// The commits of submodules whose new ids are not known.
     pub submodules: Vec<String>,
+    /// The commits, by their new ids, that carry a tag which still names old ones.
+    pub old_tags: Vec<String>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -283,7 +285,8 @@ impl Ids<'_> {
 
     /// The new id for one written in hexadecimal, in hexadecimal.
     fn of_text(&self, old: &[u8]) -> Result<String, GitError> {
-        let old = id(old).ok_or_else(|| broken(format!("not an id: {:?}", String::from_utf8_lossy(old))))?;
+        let read = id(&old.to_ascii_lowercase());
+        let old = read.ok_or_else(|| broken(format!("not an id: {:?}", String::from_utf8_lossy(old))))?;
         Ok(hex(self.of(&old)?))
     }
 
@@ -305,12 +308,18 @@ struct Entry<'a> {
 }
 
 impl Entry<'_> {
+    /// What the mode says it is, as git reads it: old programs wrote zeros before it, or permissions into it.
+    fn kind(&self) -> u32 {
+        let digits = self.text.iter().take_while(|b| **b != b' ');
+        digits.fold(0u32, |mode, b| mode << 3 | u32::from(b & 7)) & 0o170_000
+    }
+
     fn is_tree(&self) -> bool {
-        self.text.starts_with(b"40000 ") || self.text.starts_with(b"040000 ")
+        self.kind() == 0o040_000
     }
 
     fn is_submodule(&self) -> bool {
-        self.text.starts_with(b"160000 ")
+        self.kind() == 0o160_000
     }
 }
 
@@ -347,13 +356,19 @@ fn fold(out: &mut Vec<u8>, key: &str, value: &[u8]) {
     }
 }
 
-fn commit(old: &[u8], ids: &Ids<'_>) -> Result<Vec<u8>, GitError> {
+/// The commit with new ids, and whether all of it has them: a tag it carries with it, of a merge, may name what is not
+/// there – no one but a reader of signatures looks at it, so it stays as it was.
+fn commit(old: &[u8], ids: &Ids<'_>) -> Result<(Vec<u8>, bool), GitError> {
     let (header, message) = old.split_at(header_end(old));
     let mut new = Vec::with_capacity(old.len() + 128);
     let mut lines = lines(header).peekable();
+    // Git reads the tree and the parents before the author only.
+    let (mut begins, mut whole) = (true, true);
     while let Some(line) = lines.next() {
         let line_of = |key: &str| line.strip_prefix(key.as_bytes()).and_then(|rest| rest.strip_suffix(b"\n"));
-        if let Some((key, old)) = ["tree ", "parent "].iter().find_map(|key| Some((key, line_of(key)?))) {
+        let named = ["tree ", "parent "].iter().find_map(|key| Some((key, line_of(key)?)));
+        begins &= named.is_some();
+        if let Some((key, old)) = named.filter(|_| begins) {
             new.extend(format!("{key}{}\n", ids.of_text(old)?).into_bytes());
         } else if let Some(first) = line.strip_prefix(b"mergetag ") {
             // The tag that was merged, whole.
@@ -361,13 +376,15 @@ fn commit(old: &[u8], ids: &Ids<'_>) -> Result<Vec<u8>, GitError> {
             while let Some(more) = lines.next_if(|line| line.starts_with(b" ")) {
                 merged.extend(&more[1..]);
             }
-            fold(&mut new, "mergetag", &tag(&merged, ids)?);
+            let converted = tag(&merged, ids);
+            whole &= converted.is_ok();
+            fold(&mut new, "mergetag", &converted.unwrap_or(merged));
         } else {
             new.extend(line);
         }
     }
     new.extend(message);
-    Ok(new)
+    Ok((new, whole))
 }
 
 /// How the signature at the end of a tag begins.
@@ -477,7 +494,11 @@ fn objects(from: &Path, to: &Path, elsewhere: &HashMap<Old, New>) -> Result<(Con
     let mut source = Source::open(from)?;
     let asked = source.ask_all(commits.clone());
     for old in &commits {
-        let new = pack.add(Kind::Commit, &commit(&source.whole(old, Kind::Commit)?, &ids)?)?;
+        let (content, whole) = commit(&source.whole(old, Kind::Commit)?, &ids)?;
+        let new = pack.add(Kind::Commit, &content)?;
+        if !whole {
+            converted.old_tags.push(hex(&new));
+        }
         ids.done.insert(*old, new);
         converted.ids.push((hex(old), hex(&new)));
     }
@@ -541,6 +562,14 @@ impl Repositories {
         let head = fetched.git().args(["symbolic-ref", "HEAD"]).output().await?;
         let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
         let new = self.beside("sha256", "sha256").await?;
+        // The records of a work's log name commits by their old ids, and are signed: they say nothing about these.
+        let log = fetched.git().args(["for-each-ref", "--format=delete %(refname)", "refs/plektaro/"]).output().await?;
+        let mut forget = fetched.git();
+        let mut forget = forget.args(["update-ref", "--stdin"]).stdin(Stdio::piped()).spawn()?;
+        tokio::io::AsyncWriteExt::write_all(&mut forget.stdin.take().expect("a pipe"), &log.stdout).await?;
+        if !forget.wait().await?.success() {
+            return Err(broken("git keeps the log of a work"));
+        }
         let (from, to) = (fetched.folder.clone(), new.folder.clone());
         let converted = tokio::task::spawn_blocking(move || {
             let (converted, ids) = objects(&from, &to, &submodules)?;
@@ -570,9 +599,9 @@ mod tests {
 
     /// A copy of the repository at `from`, as if it had been fetched.
     fn copy(repositories: &Repositories, from: &Path) -> Fetched {
-        let folder = repositories.root.join("fetched");
-        git(from, &["clone", "-q", "--mirror", from.to_str().unwrap(), folder.to_str().unwrap()]);
-        Fetched { folder }
+        let new = repositories.room("fetched").unwrap();
+        git(from, &["clone", "-q", "--mirror", from.to_str().unwrap(), new.folder.to_str().unwrap()]);
+        new
     }
 
     /// Git knows the way back: a SHA-256 repository that is told to can name what comes into it by its SHA-1 ids too.
@@ -715,6 +744,34 @@ mod tests {
         assert_eq!(named, format!("{}\n{lost}{}", hex(&known[0].1), "0".repeat(24)));
         drop(new);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What git itself never writes, but takes: anyone may have it in a pull request, and it must not stop an import.
+    #[test]
+    fn odd_objects_are_no_obstacle() {
+        let (tree, parent) = ([1; 20], [2; 20]);
+        let done = HashMap::from([(tree, [3; 32]), (parent, [4; 32])]);
+        let ids = Ids { done, elsewhere: &HashMap::new(), unknown: Default::default() };
+        let (old_tree, new_tree) = ("01".repeat(20), "03".repeat(32));
+        let lost = "ab".repeat(20);
+        let rest = format!(
+            "author A <a@example.org> 1 +0000\ncommitter A <a@example.org> 1 +0000\ntree {lost}\nparent {lost}\n\
+             mergetag object {lost}\n type commit\n tag gone\n\nWhy\n"
+        );
+        let old = format!("tree {old_tree}\nparent {}\n{rest}", "02".repeat(20));
+        let (new, whole) = commit(old.as_bytes(), &ids).unwrap();
+        assert_eq!(String::from_utf8(new).unwrap(), format!("tree {new_tree}\nparent {}\n{rest}", "04".repeat(32)));
+        assert!(!whole);
+        assert_eq!(ids.of_text("aB".repeat(20).as_bytes()).unwrap_err().to_string().matches(&lost).count(), 1);
+
+        let mut content = Vec::new();
+        for mode in ["40000", "040000", "40755", "160000", "160755", "100644", "120000"] {
+            content.extend(format!("{mode} x\0").into_bytes());
+            content.extend(tree);
+        }
+        let kinds: Vec<_> = entries(&content).unwrap().iter().map(|e| (e.is_tree(), e.is_submodule())).collect();
+        let (tree, submodule, file) = ((true, false), (false, true), (false, false));
+        assert_eq!(kinds, [tree, tree, tree, submodule, submodule, file, file]);
     }
 
     /// Real repositories: `PLEKTARO_TEST_SHA1_REPOS` names their folders, with `:` between them; otherwise skipped.

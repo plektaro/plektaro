@@ -290,6 +290,93 @@ printf '%s\\n%s\\n' "$DEPLOY_KEY" "$GIT_CONFIG_VALUE_0" >> '{}'
     )
 }
 
+/// Every job can read the token of its runner: once there is a token for deployments alone, no other runner gets them.
+#[test]
+fn deployments_stay_apart_once_a_runner_is_for_them_alone() {
+    let world = World::new("apart");
+    let [ada, _] = &world.people;
+    let (all, alone) = (world.runner_token(false), world.runner_token(true));
+    let out = world.path("out");
+    world.push(&file(&out));
+    world.expect(204, "PUT", &world.repo("/secrets/production/DEPLOY_KEY"), Some(ada), json!({"value": SECRET}));
+    let _all = world.runner(&all);
+    world.until(1, "test", "done");
+    let request = loop {
+        if let Some(request) = world.until(1, "deploy", "waiting")["request"].as_str() {
+            break request.to_owned();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(world.approve(&world.people[1], &request).0, 201);
+    world.until(1, "deploy", "ready");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!out.exists(), "another runner got it");
+    world.until(1, "deploy", "ready");
+    let _alone = world.runner(&alone);
+    world.until(1, "deploy", "done");
+    assert!(std::fs::read_to_string(&out).unwrap().contains(SECRET));
+}
+
+/// Someone who may push, but not to main, does not get to say what a commit of main is – or where the log ends.
+#[test]
+fn what_a_commit_is_cannot_be_replaced() {
+    let world = World::new("replaced");
+    let [ada, lin] = &world.people;
+    let writer = world.repo(&format!("/collaborators/{}", lin.handle));
+    assert!(world.ask("PUT", &writer, Some(ada), json!({"permission": "write"})).0 < 300);
+    let job = |run: &str| {
+        format!(
+            "[job.deploy]\non = ['manual']\nrefs = ['refs/heads/main']\nenvironment = 'production'\n\
+             secrets = ['DEPLOY_KEY']\nrun = '{run}'"
+        )
+    };
+    world.push(&job("echo honest"));
+    world.expect(204, "PUT", &world.repo("/secrets/production/DEPLOY_KEY"), Some(ada), json!({"value": SECRET}));
+    let main = ok(git(&world.path("work"), &["rev-parse", "HEAD"])).trim().to_owned();
+    let bare = world.path("data").join(&ada.handle).join("notes.git");
+
+    let lins = world.path("lin");
+    let url = format!("http://x:{}@{}/{}/notes.git", lin.token, world.address, ada.handle);
+    ok(git(&world.root, &["clone", "-q", &url, lins.to_str().unwrap()]));
+    let stolen = world.path("stolen");
+    std::fs::write(lins.join(".plektaro/ci.toml"), job(&format!("echo \"$DEPLOY_KEY\" > {}", stolen.display())))
+        .unwrap();
+    ok(git(&lins, &["commit", "-qam", "Another job"]));
+    ok(git(&lins, &["push", "-q", "origin", "HEAD:refs/heads/other"]));
+    for name in [format!("refs/replace/{main}"), format!("refs/heads/{main}"), format!("refs/tags/{main}")] {
+        let pushed = git(&lins, &["push", "origin", &format!("HEAD:{name}")]);
+        assert!(!pushed.status.success() && text(&pushed).contains(&name), "{}", text(&pushed));
+    }
+
+    // One that is there all the same – from an older server – changes nothing.
+    let replace = |old: &str, new: &str| ok(git(&bare, &["update-ref", &format!("refs/replace/{old}"), new]));
+    replace(&main, "refs/heads/other");
+    world.expect(201, "POST", &world.repo("/runs"), Some(ada), json!({"job": "deploy"}));
+    let asked = |run: i64| loop {
+        if let Some(request) = world.until(run, "deploy", "waiting")["request"].as_str() {
+            break request.to_owned();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let request = asked(1);
+    let (status, answer) = world.approve(lin, &request);
+    assert_eq!(status, 201, "{answer}");
+    world.until(1, "deploy", "ready");
+    let taken_back = json!({"kind": "approval_withdrawn", "approval": answer["approvals"][0]["id"]});
+    assert_eq!(world.sign(lin, &format!("{request}/withdrawals"), taken_back).0, 201);
+    assert_eq!(world.deployment(&request).0, "waiting");
+    // The log before that is not the log.
+    let log = ok(git(&bare, &["rev-parse", "refs/plektaro/log"])).trim().to_owned();
+    replace(&log, "refs/plektaro/log~1");
+    assert_eq!(world.deployment(&request).0, "waiting");
+
+    let _runner = world.runner(&world.runner_token(true));
+    world.until(1, "deploy", "waiting");
+    assert_eq!(world.approve(lin, &request).0, 201);
+    world.until(1, "deploy", "done");
+    assert!(world.log(1, "deploy").contains("honest") && !stolen.exists());
+}
+
 #[test]
 fn a_job_gets_its_secrets_once_its_deployment_is_approved() {
     let world = World::new("deploy");

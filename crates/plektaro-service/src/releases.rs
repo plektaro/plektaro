@@ -310,7 +310,7 @@ impl Releases {
         body: S,
     ) -> Result<ReleaseFile, AppError>
     where
-        S: Stream<Item = Result<Bytes, E>> + Unpin,
+        S: Stream<Item = Result<Bytes, E>> + Send + Unpin + 'static,
         E: std::fmt::Display,
     {
         if !is_file_name(name) {
@@ -328,7 +328,12 @@ impl Releases {
             return Err(ReleaseError::Invalid("a release has at most 1000 files").into());
         }
         // The bytes first: a file that is listed is there. What a lost connection leaves goes with the release.
-        self.store(&release)?.put_verified(sha256, size, body).await.map_err(ReleaseError::from)?;
+        let stored = self.store(&release)?.put_verified(sha256, size, body).await;
+        // Removed meanwhile, and its files with it: what came after them goes, too.
+        if self.cleared_if_gone(&release).await? {
+            return Err(ReleaseError::NotFound(tag.to_owned()).into());
+        }
+        stored.map_err(ReleaseError::from)?;
         let kept = async {
             Ok::<_, sqlx::Error>(with_pool!(&self.database, pool => {
                 let mut tx = pool.begin().await?;
@@ -347,9 +352,25 @@ impl Releases {
             }))
         };
         if kept.await.map_err(ReleaseError::from)? == 0 {
-            return Err(published().into());
+            return Err(match self.cleared_if_gone(&release).await? {
+                true => ReleaseError::NotFound(tag.to_owned()),
+                false => published(),
+            }
+            .into());
         }
         Ok(ReleaseFile { name: name.to_owned(), sha256: sha256.to_owned(), size: size as i64 })
+    }
+
+    /// Whether `release` was removed since it was read; then nothing below its id stays.
+    async fn cleared_if_gone(&self, release: &Release) -> Result<bool, AppError> {
+        let there: i64 = with_pool!(&self.database, pool => {
+            sqlx::query_scalar("SELECT COUNT(*) FROM plektaro_releases WHERE id = $1")
+                .bind(&release.id).fetch_one(pool).await.map_err(ReleaseError::from)?
+        });
+        if there == 0 {
+            self.store(release)?.clear().await.map_err(ReleaseError::from)?;
+        }
+        Ok(there == 0)
     }
 
     /// A file of a release and its content, as it comes; of a draft only with `drafts`.
@@ -479,6 +500,18 @@ mod tests {
         assert_eq!(releases.get(&repo, "v1", false).await.unwrap().tag_commit, Some(draft.commit));
         git(&work, &["push", "-q", bare.to_str().unwrap(), ":refs/tags/v1"]);
         assert_eq!(releases.list(&repo, false, 0).await.unwrap()[0].tag_commit, None);
+
+        // A file on its way as its draft is removed leaves nothing.
+        let brief = releases.create(&repo, None, &new("web/v1")).await.unwrap();
+        let (there, of) = (releases.clone(), repo.clone());
+        let slow = futures_util::stream::once(async move {
+            there.remove(&of, "web/v1", false).await.unwrap();
+            Ok::<_, std::io::Error>(Bytes::from_static(b"a tool"))
+        });
+        let late = releases.put(&repo, "web/v1", "tool", (&sum("a tool"), 6), Box::pin(slow)).await;
+        assert!(matches!(failed(late.unwrap_err()), ReleaseError::NotFound(_)));
+        let left = data.join(".plektaro/blobs/releases").join(&brief.id);
+        assert!(!left.exists(), "its file stays");
 
         // A release goes with its files, and another's stay.
         releases.create(&repo, None, &new("web/v1")).await.unwrap();

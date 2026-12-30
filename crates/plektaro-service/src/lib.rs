@@ -11,7 +11,7 @@ pub use adopt::{
 };
 pub use backup::{Backup, BackupError, backup, restore};
 pub use backup_watch::{BackupWatch, backup_copied};
-pub use blobs::{BlobError, Blobs, MAX_DIRECT_UPLOAD, ObjectStream, UploadLink, valid_oid};
+pub use blobs::{BlobError, Blobs, MAX_DIRECT_UPLOAD, ObjectStream, UploadLink, valid_oid, while_sent};
 pub use ci::RESULTS;
 pub use ci::Shared;
 pub use database::{Database, DatabaseError, database_file, database_url, database_url_file};
@@ -37,7 +37,7 @@ pub use plektaro_core::{
     verify::{Answer, Deployment, GivenApproval, KnownKey, Outcome, Proposal, Verifier},
 };
 use plektaro_git::Repositories;
-pub use plektaro_git::{GitError, Service, browse, import::Pointer, merge};
+pub use plektaro_git::{GitError, Output, Service, browse, import::Pointer, merge};
 pub use pulls::{Comment, Place, Pull, PullError, PullState, Pulls, Review, Side, Signature, TEXT_MAX, Verdict};
 pub use releases::{
     NewRelease, RELEASES_PAGE, Release, ReleaseChange, ReleaseError, ReleaseFile, Releases, is_file_name,
@@ -286,7 +286,9 @@ impl Git {
 
     /// Every repository, ordered by owner and name.
     pub fn repos(&self) -> Result<Vec<Repo>, AppError> {
-        Ok(self.repositories.list().map_err(GitError::from)?)
+        let mut repos = self.repositories.list().map_err(GitError::from)?;
+        repos.retain(|repo| !self.repositories.unsettled(repo));
+        Ok(repos)
     }
 
     /// The references and capabilities of a service, for a client's first request.
@@ -332,12 +334,12 @@ impl Git {
     }
 
     /// A file of a commit as it comes, and its size.
-    pub async fn raw(&self, repo: &Repo, commit: &str, path: &str) -> Result<Option<(u64, ChildStdout)>, AppError> {
+    pub async fn raw(&self, repo: &Repo, commit: &str, path: &str) -> Result<Option<(u64, Output)>, AppError> {
         Ok(self.repositories.raw(repo, commit, path).await?)
     }
 
     /// The files at a commit as a `.tar.gz`, as it comes, all below the folder `folder`.
-    pub async fn archive(&self, repo: &Repo, commit: &str, folder: &str) -> Result<ChildStdout, AppError> {
+    pub async fn archive(&self, repo: &Repo, commit: &str, folder: &str) -> Result<Output, AppError> {
         Ok(self.repositories.archive(repo, commit, folder).await?)
     }
 

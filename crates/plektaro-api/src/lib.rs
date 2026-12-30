@@ -214,6 +214,8 @@ impl From<AppError> for ApiError {
             AppError::Git(GitError::Exists(..)) => StatusCode::CONFLICT,
             AppError::Git(GitError::Invalid(_)) => StatusCode::BAD_REQUEST,
             AppError::Git(GitError::Refused(_)) => StatusCode::CONFLICT,
+            AppError::Git(GitError::Busy) => StatusCode::SERVICE_UNAVAILABLE,
+            AppError::Git(GitError::TooMany(_)) => StatusCode::PAYLOAD_TOO_LARGE,
             AppError::Pull(PullError::NotFound(_)) => StatusCode::NOT_FOUND,
             AppError::Pull(PullError::Exists(_) | PullError::State(..) | PullError::Linked(_)) => StatusCode::CONFLICT,
             AppError::Pull(PullError::Invalid(_)) => StatusCode::UNPROCESSABLE_ENTITY,

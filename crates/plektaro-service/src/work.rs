@@ -620,7 +620,7 @@ pub(crate) fn sign_taken(
 /// What was merged.
 pub fn merge_remote_log(repo: &Path, remote: &str) -> Result<String, AppError> {
     let fetched = "refs/plektaro/remote-log";
-    let output = std::process::Command::new("git")
+    let output = plektaro_git::program()
         .arg("-C")
         .arg(repo)
         .args(["fetch", "--quiet", "--no-tags", remote, &format!("+{LOG_REF}:{fetched}")])
@@ -684,6 +684,17 @@ impl RefChange {
     }
 }
 
+/// Why a ref may not be there, whatever the work's rules say: it would show something else than what a commit's id names.
+fn misleads(change: &RefChange) -> Option<String> {
+    RefChange::value(&change.new)?;
+    let name = &change.reference;
+    if name.starts_with("refs/replace/") {
+        return Some(format!("{name}: no ref here replaces one object by another"));
+    }
+    let short = name.strip_prefix("refs/heads/").or_else(|| name.strip_prefix("refs/tags/"))?;
+    plektaro_git::browse::is_object_id(short).then(|| format!("{name}: a branch or tag is not named like a commit"))
+}
+
 /// Checks a push against the work's rules before any ref moves, as a server's pre-receive hook (RFC 0001, 11):
 /// `refs/plektaro/log` only moves forward and only gains files; a protected ref moves only as an allowed
 /// `ref_update` of the log – the one the push brings or one there was – says, as a fast-forward unless `force`, and
@@ -693,6 +704,10 @@ impl RefChange {
 /// does after the push ([`post_receive`]).
 pub fn pre_receive(repo: &Path, changes: &[RefChange], server: Option<&mut ServerPush>) -> Result<(), Vec<String>> {
     let fail = |error: AppError| vec![error.to_string()];
+    let misleading: Vec<_> = changes.iter().filter_map(misleads).collect();
+    if !misleading.is_empty() {
+        return Err(misleading);
+    }
     let current = log_head(repo).map_err(|e| fail(e.into()))?;
     let mut refused = Vec::new();
     let log_commit = match changes.iter().find(|c| c.reference == LOG_REF) {
@@ -872,10 +887,10 @@ fn brings_only(repo: &Path, from: Option<&str>, to: Option<&str>, head: &str) ->
     }
     let (Some(from), Some(to)) = (from, to) else { return Ok(false) };
     let [from, to, head] = [from, to, head].map(|id| id.strip_prefix("git:").unwrap_or(id));
-    // The same answer everywhere: whoever asks may have set how git merges, or have refs that replace commits.
+    // The same answer everywhere: whoever asks may have set how git merges.
     let git = |args: &[&str]| {
-        std::process::Command::new("git")
-            .args(["--no-replace-objects", &format!("--attr-source={EMPTY_TREE}")])
+        plektaro_git::program()
+            .arg(format!("--attr-source={EMPTY_TREE}"))
             .args(merge::SETTINGS)
             .arg("-C")
             .arg(repo)
@@ -916,7 +931,7 @@ fn brings_only(repo: &Path, from: Option<&str>, to: Option<&str>, head: &str) ->
 }
 
 fn has_merges(repo: &Path, old: &str, new: &str) -> Result<bool, GitError> {
-    let output = std::process::Command::new("git")
+    let output = plektaro_git::program()
         .arg("-C")
         .arg(repo)
         .args(["rev-list", "--min-parents=2", "--max-count=1", new, &format!("^{old}"), "--"])
