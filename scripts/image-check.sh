@@ -43,8 +43,11 @@ printf 'services:\n  plektaro:\n    ports: !override ["127.0.0.1:%s:18100"]\n' "
 
 step "$image starts"
 start
-curl -fsS "$base/" | grep -qi '<!doctype html' || fail "no web app"
-plektaro licenses | grep -qx svelte || fail "the licences of the web app are not in the program"
+# To a file first: grep -q ends at the first match, and with pipefail what still writes to it would count as failed.
+curl -fsS "$base/" >"$work/index.html"
+grep -qi '<!doctype html' "$work/index.html" || fail "no web app"
+plektaro licenses >"$work/licenses.txt"
+grep -qx svelte "$work/licenses.txt" || fail "the licences of the web app are not in the program"
 compose exec -T plektaro sh -c 'test -s /usr/share/doc/plektaro/licenses.txt -a -s /usr/share/doc/plektaro/web-app-licenses.txt' \
     || fail "the image does not have the licences"
 
