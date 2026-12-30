@@ -103,7 +103,15 @@
           login = test ./nix/test-login.nix [ kernoid.nixosModules.kernoid ];
           together = test (import ./nix/test-together.nix {
             aktujo = build linux ./nix/test-aktujo.nix { src = aktujo; };
-            released = released.packages.${linux}.plektaro;
+            # The hash v0.1.0 names for the web app's packages is that of ARM64.
+            released = released.packages.${linux}.plektaro.overrideAttrs (
+              old:
+              lib.optionalAttrs (linux == "x86_64-linux") {
+                pnpmDeps = old.pnpmDeps.overrideAttrs {
+                  outputHash = "sha256-iI/GjnhD85Rwn82Wm76/8yAqELkkO7ecIhJxlSPC6v0=";
+                };
+              }
+            );
           }) [ kernoid.nixosModules.kernoid ];
         }
       );
