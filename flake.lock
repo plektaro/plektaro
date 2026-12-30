@@ -3,18 +3,14 @@
     "aktujo": {
       "flake": false,
       "locked": {
-        "lastModified": 1798487834,
-        "narHash": "sha256-XNIQcyVKcCYj/8HruEqAHPjOcVo5iqfmeNp5akTB0gM=",
-        "owner": "aktujo",
-        "repo": "aktujo",
-        "rev": "27b710bd59d7b1bca9c5a5f63bfa1720e0e9043a",
-        "type": "github"
+        "lastModified": 1798659754,
+        "narHash": "sha256-dJUYIdWPdMAVzxaIZjcEqQG5Si8fYt1MNVnK8462LlA=",
+        "type": "tarball",
+        "url": "https://github.com/aktujo/aktujo/archive/refs/tags/v0.11.0.tar.gz"
       },
       "original": {
-        "owner": "aktujo",
-        "ref": "v0.10.0",
-        "repo": "aktujo",
-        "type": "github"
+        "type": "tarball",
+        "url": "https://github.com/aktujo/aktujo/archive/refs/tags/v0.11.0.tar.gz"
       }
     },
     "kernoid": {
