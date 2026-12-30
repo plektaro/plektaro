@@ -86,7 +86,8 @@
         "kernoid": "kernoid",
         "nixpkgs": "nixpkgs",
         "released": "released",
-        "rust-overlay": "rust-overlay"
+        "rust-overlay": "rust-overlay",
+        "uflosc": "uflosc"
       }
     },
     "rust-overlay": {
@@ -108,6 +109,26 @@
         "repo": "rust-overlay",
         "rev": "0e754f122e4ba67a11066ca5e6c469e421a083cc",
         "type": "github"
+      }
+    },
+    "uflosc": {
+      "inputs": {
+        "kernoid": [
+          "kernoid"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798423289,
+        "narHash": "sha256-SFXbfcupNRVsSDttoLFla70jmMF80mbezq26uTgzIY8=",
+        "type": "tarball",
+        "url": "https://github.com/uflosc/uflosc/archive/refs/tags/v0.1.0.tar.gz"
+      },
+      "original": {
+        "type": "tarball",
+        "url": "https://github.com/uflosc/uflosc/archive/refs/tags/v0.1.0.tar.gz"
       }
     }
   },

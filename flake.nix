@@ -23,6 +23,12 @@
       url = "github:aktujo/aktujo/v0.10.0";
       flake = false;
     };
+    # For a virtual machine on its hypervisor (`lib.machine`), and the test of that.
+    uflosc = {
+      url = "https://github.com/uflosc/uflosc/archive/refs/tags/v0.1.0.tar.gz";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.kernoid.follows = "kernoid";
+    };
     released = {
       url = "https://github.com/plektaro/plektaro/archive/refs/tags/v0.1.0.tar.gz";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -39,6 +45,7 @@
       kernoid,
       aktujo,
       released,
+      uflosc,
     }:
     let
       inherit (nixpkgs) lib;
@@ -66,6 +73,17 @@
           }
           // arguments
         );
+      # The program of the last release. The hash v0.1.0 names for the web app's packages is that of ARM64.
+      release =
+        system:
+        released.packages.${system}.plektaro.overrideAttrs (
+          old:
+          lib.optionalAttrs (system == "x86_64-linux") {
+            pnpmDeps = old.pnpmDeps.overrideAttrs {
+              outputHash = "sha256-iI/GjnhD85Rwn82Wm76/8yAqELkkO7ecIhJxlSPC6v0=";
+            };
+          }
+        );
     in
     {
       packages = each (system: rec {
@@ -83,6 +101,22 @@
           services = lib.genAttrs [ "plektaro" "plektaro-runner" ] (_: {
             package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.plektaro;
           });
+        };
+
+      # A server as a virtual machine on a hypervisor of uflosc: `machine "x86_64-linux" [ modules ]`, a system for
+      # nixosConfigurations. In its config.system.build are uflosc-image, what the hypervisor makes the machine from, and
+      # toplevel, for its updates.
+      lib.machine =
+        platform: modules:
+        lib.nixosSystem {
+          modules = [
+            { nixpkgs.hostPlatform = platform; }
+            "${uflosc}/nix/image.nix"
+            "${uflosc}/nix/guest.nix"
+            self.nixosModules.default
+            ./nix/machine.nix
+          ]
+          ++ modules;
         };
 
       # On a Mac the machines run there too; a Linux builder has to build them.
@@ -103,15 +137,14 @@
           login = test ./nix/test-login.nix [ kernoid.nixosModules.kernoid ];
           together = test (import ./nix/test-together.nix {
             aktujo = build linux ./nix/test-aktujo.nix { src = aktujo; };
-            # The hash v0.1.0 names for the web app's packages is that of ARM64.
-            released = released.packages.${linux}.plektaro.overrideAttrs (
-              old:
-              lib.optionalAttrs (linux == "x86_64-linux") {
-                pnpmDeps = old.pnpmDeps.overrideAttrs {
-                  outputHash = "sha256-iI/GjnhD85Rwn82Wm76/8yAqELkkO7ecIhJxlSPC6v0=";
-                };
-              }
-            );
+            released = release linux;
+          }) [ kernoid.nixosModules.kernoid ];
+        }
+        // lib.optionalAttrs (system == linux) {
+          uflosc = test (import ./nix/test-uflosc.nix {
+            inherit uflosc;
+            machine = self.lib.machine linux;
+            released = release linux;
           }) [ kernoid.nixosModules.kernoid ];
         }
       );

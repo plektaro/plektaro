@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Part of the test scripts of test-login.nix and test-together.nix: `login` is the machine with kernoid.
+# Part of the test scripts of test-login.nix, test-together.nix and test-uflosc.nix: `login` is the machine with kernoid.
 import re
 
 SECRET = "0123456789abcdef" * 4
@@ -29,7 +29,7 @@ def account(tenant, handle):
     return found
 
 
-def register(tenant, name, machine, host, variables, more=""):
+def register(tenant, name, machine, host, variables, more="", folder="/run/app"):
     """Registers the program at `<host>.example.org`; its id and secret are left there, for root alone."""
     project = id_in(kernoid(f"project add {tenant} --name {name}"))
     url = f"https://{host}.example.org"
@@ -37,6 +37,6 @@ def register(tenant, name, machine, host, variables, more=""):
         f"app add {project} --name {name} --secret-stdin --redirect-uri {url}/auth/callback{more}", SECRET
     ))
     kernoid(f"app set-options {app} --backchannel-logout-uri {url}/auth/backchannel-logout")
-    machine.succeed("install -d -m 0700 /run/app")
-    machine.succeed(f"echo {SECRET} > /run/app/secret")
-    machine.succeed(f"printf '%s\\n' {variables.format(id=app, secret=SECRET)} > /run/app/env")
+    machine.succeed(f"install -d -m 0700 {folder}")
+    machine.succeed(f"echo {SECRET} > {folder}/secret")
+    machine.succeed(f"printf '%s\\n' {variables.format(id=app, secret=SECRET)} > {folder}/env")

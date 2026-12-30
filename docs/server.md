@@ -114,7 +114,7 @@ The server's folder is `/var/lib/plektaro`; the options are in `nix/module.nix`.
 opens no Git repositories with SHA-256, as this one is. From a clone, build a plain copy:
 `mkdir ../plain && git archive HEAD | tar -x -C ../plain && nix build path:../plain`.
 
-Three tests run in virtual machines, on Linux with KVM or on a Mac with a Linux builder: `nix build
+Four tests run in virtual machines, on Linux with KVM or on a Mac with a Linux builder: `nix build
 path:../plain#checks.<system>.<name>`.
 
 - `nixos` – a server and a client: HTTPS and SSH, Git LFS's links, the backup, a restore, a reboot.
@@ -123,9 +123,73 @@ path:../plain#checks.<system>.<name>`.
 - `together` – kernoid, [aktujo](https://aktujo.dev), plektaro and a runner on four machines, two people at a fifth: one login
   for both programs, changes that go from a branch over a job and a signed review to `main` and, once approved, into a
   deployment with its secret; a tag that becomes a release once approved; the update from 0.1.0 and the way back; each server lost and restored.
+- `uflosc` – plektaro as a machine [on uflosc](#on-uflosc): a login with kernoid, a push over the web address, the update from
+  0.1.0, an import, a restart of the hypervisor, and a machine from a new image that takes over with the encrypted backup. On
+  Linux only: it needs KVM inside KVM.
 
 **OPEN:** running them in CI; S3; x86-64; public addresses – in the last two tests the machines have private ones, so the
 servers are allowed to reach those there.
+
+## On uflosc
+
+[uflosc](https://uflosc.org) runs virtual machines on hardware of one's own. The flake makes a whole one with plektaro: NixOS,
+the server, its nightly backup, and SSH for the keys the plan of the cloud names. In a flake of your own:
+
+```nix
+{
+  inputs.plektaro.url = "https://github.com/plektaro/plektaro/archive/refs/heads/main.tar.gz";
+  outputs = { plektaro, ... }: {
+    nixosConfigurations.code = plektaro.lib.machine "x86_64-linux" [
+      {
+        services.plektaro = {
+          publicUrl = "https://code.example.org";
+          oidc.issuer = "https://id.example.org";
+          oidc.clientId = "…";
+          oidc.clientSecretFile = "/var/lib/secrets/plektaro-oidc";
+        };
+      }
+    ];
+  };
+}
+```
+
+1. **The image** is `nixosConfigurations.code.config.system.build.uflosc-image`. Name it in the hypervisor's configuration,
+   `uflosc.hypervisor.images."plektaro.nixos.server" = …`, and update the hypervisor.
+2. **The machine**: plan one in a network, with the image as its recipe, your SSH key, a disk with room for the repositories and
+   their backups, and the web address `code.example.org` at port 18100. TLS is uflosc's. A new network of uflosc leads to the
+   internet only: if kernoid or the other machine for the backups has a private address, set what the network reaches outside to
+   everything (`"outside": "all"`).
+3. **The login**: put the application's secret into the file on the machine, then `systemctl restart plektaro`. Until then the
+   server does not start. The image never holds a secret: whoever can read the hypervisor's files could read it.
+4. **Backups** go to the machine's own disk at first. Have them [copied to another machine](#a-copy-on-another-machine): uflosc
+   has no backups of machines yet.
+
+**Updates happen in the machine.** A new image is for new machines only; one that is there keeps its disk. From the computer with
+the flake, over the hypervisor if the machine cannot be reached directly:
+
+```sh
+ssh -J root@<hypervisor> root@<machine> systemctl start plektaro-backup
+NIX_SSHOPTS="-J root@<hypervisor>" nixos-rebuild switch --flake .#code --target-host root@<machine>
+```
+
+`nixos-rebuild switch --rollback` with the same options is the way back for the system. The data stays as the newer version
+left it, and an older one may refuse it: then restore the backup from before the update.
+
+**A machine from a new image** – after a loss, or to start over – takes the data from the backup:
+
+1. Turn the old machine off, take the web address from it, and plan the new one with it.
+2. Bring the files with the secrets there, then `systemctl stop plektaro`.
+3. Get the backup: `cd /tmp && sudo -u git restic-plektaro restore latest --target /var/tmp/back`.
+4. Without a login by OIDC the new server has already started and made a folder, and nothing is restored over one: move it
+   away with `mv /var/lib/plektaro /var/lib/plektaro.empty` and make a new one with
+   `install -d -o git -g git -m 700 /var/lib/plektaro`.
+5. `sudo -u git plektaro restore /var/tmp/back/var/backup/plektaro/plektaro-<time> --data /var/lib/plektaro`, then
+   [what comes after a restore](#backup-and-restore), and `systemctl start plektaro`.
+
+**OPEN:** Git over SSH from outside – uflosc brings only web addresses to a machine, so people push and clone over HTTPS with a
+token. The test runs on x86-64 in virtual machines; the image for ARM64 (`"aarch64-linux"`) was started by hand in QEMU, not by
+uflosc, with a push, an import, a restart and a restore. Not tried: hardware of one's own, public addresses with certificates
+of Let's Encrypt, `nixos-rebuild` itself (the test does its steps), kernoid as such a machine.
 
 ## Two ways to run it
 

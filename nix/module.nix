@@ -248,6 +248,13 @@ in
     users.groups = optionalAttrs (cfg.group == "git") { git = { }; };
 
     systemd.tmpfiles.settings.plektaro = {
+      # restic-plektaro keeps its cache here; its service makes the folder too, but on a new machine a restore comes first.
+      "/var/cache/restic-backups-plektaro" = mkIf (elsewhere.repository != null) {
+        d = {
+          inherit (cfg) user group;
+          mode = "0700";
+        };
+      };
       ${cfg.dataDir}.d = {
         inherit (cfg) user group;
         mode = "0700";

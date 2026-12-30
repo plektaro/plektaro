@@ -27,7 +27,7 @@ let
   };
 in
 {
-  inherit proxy;
+  inherit certificates proxy;
 
   # Every machine trusts the authority and finds the others under their public names.
   everywhere =

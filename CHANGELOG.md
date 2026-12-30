@@ -20,6 +20,7 @@ What changes from release to release, newest first. The format follows
   ([Shared jobs](docs/jobs.md#shared-jobs)).
 - **Jobs at a time and by hand**: `on = ["schedule"]` and `on = ["manual"]`, the button under **Jobs** and
   `plk run start <job>` ([At a time](docs/jobs.md#at-a-time)). Jobs of a push find the commit before it in `PLEKTARO_BEFORE`.
+- **A virtual machine for uflosc**: `lib.machine` of the flake makes the image and its updates ([On uflosc](docs/server.md#on-uflosc)).
 - **Backups on another machine**: the module for NixOS has restic encrypt each backup and bring it there
   (`services.plektaro.backup.elsewhere`), and `setup/` has a unit for it
   ([A copy on another machine](docs/server.md#a-copy-on-another-machine)).
@@ -39,6 +40,7 @@ What changes from release to release, newest first. The format follows
 
 ### Fixed
 
+- NixOS: `restic-plektaro` works on a new machine before its first backup, so that a restore can come first.
 - **A repository stood still for good after about a thousand pushes**: with some two thousand records in its log, reading the
   log never ended, and every push with it.
 - **Pushes at the same moment were missing in the log**: the server accepted them, but of twelve at once it recorded only
