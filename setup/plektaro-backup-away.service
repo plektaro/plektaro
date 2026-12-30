@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# /etc/systemd/system/plektaro-backup-away.service – brings the backups to another machine with restic, encrypted here
+# first; started by plektaro-backup.service when a backup is made (docs/server.md).
+[Unit]
+Description=Backups of plektaro to another machine
+Documentation=https://plektaro.dev
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=git
+Group=git
+# RESTIC_REPOSITORY and RESTIC_PASSWORD_FILE, and what logs in there.
+EnvironmentFile=/etc/plektaro/restic.env
+CacheDirectory=plektaro-restic
+Environment=RESTIC_CACHE_DIR=/var/cache/plektaro-restic
+ExecStart=/usr/bin/restic backup /var/backups/plektaro
+ExecStart=/usr/bin/restic check
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=

@@ -80,7 +80,7 @@ docker compose exec plektaro plektaro backup --to /backups --keep 14
 
 The server listens on `127.0.0.1:18100` and speaks plain HTTP: a proxy with TLS belongs in front of it (step 4 above). It
 runs as uid 65532, keeps everything in the volume `/data` and its backups in `/backups`; the rest of the container is
-read-only. Copy the backups to another machine ([Backup and restore](#backup-and-restore)). `main` is the newest state
+read-only. Have the backups copied to [another machine](#a-copy-on-another-machine). `main` is the newest state
 that passed every check, `sha-<commit>` one of them, `X.Y.Z` a release.
 
 **OPEN:** Git over SSH – the container has no sshd, so people push and clone over HTTPS with a token.
@@ -184,8 +184,8 @@ backup is a whole one and needs as much space again.
 
 - **A backup holds the server's keys.** Whoever has it can sign as the server and read the secrets of its
   environments. Only the user who made it can read it; encrypt it before it leaves the machine.
-- **Copy it to another machine** – on the same disk it is lost with the server. Any program that encrypts will do, such
-  as [restic](https://restic.net).
+- **Copy it to another machine** – on the same disk it is lost with the server
+  ([below](#a-copy-on-another-machine)).
 - **Not in it:** the configuration in `/etc` (with the provider's secret and the keys for S3), large files in S3 (name
   the store with `--blobs` or `PLEKTARO_BLOBS`, as for `serve`), commits no reference names any more, and repositories
   the database does not know yet – it names those.
@@ -202,7 +202,44 @@ command. **Try it now and then:** restore into another folder and look at it wit
 `plektaro serve --data <folder> --port 18101`. Do not let people push to such a copy, and delete it afterwards: it has
 the server's key.
 
-After a loss, what happened since the backup is missing. Before people reach the server again – with the proxy and sshd
+### A copy on another machine
+
+[restic](https://restic.net) encrypts the backups on the server and brings them to another machine, which sees neither
+names nor contents; what did not change is not sent again. On NixOS each backup is followed by its copy with:
+
+```nix
+services.plektaro.backup = {
+  enable = true;
+  elsewhere.repository = "rest:https://backup.example.org/plektaro";
+  elsewhere.passwordFile = "/etc/plektaro/restic-password";   # for the server's user, not from the Nix store
+  elsewhere.environmentFile = "/etc/plektaro/restic.env";     # RESTIC_REST_USERNAME, RESTIC_REST_PASSWORD
+};
+```
+
+Elsewhere, install restic, write `RESTIC_REPOSITORY`, `RESTIC_PASSWORD_FILE` and the login into `/etc/plektaro/restic.env`,
+make the store once with `restic init`, and take `setup/plektaro-backup-away.service` and the line `OnSuccess` in
+`plektaro-backup.service`.
+
+- **Keep the password in a third place.** Without it nobody can read the copies, and on the server it is lost with it.
+- **Let the server only add.** Who breaks into it could else delete the copies as well. restic's own server does that with
+  `rest-server --append-only` (NixOS: `services.restic.server.appendOnly`); old copies are then deleted on that machine
+  with `restic forget --prune`. Where the server may delete, `elsewhere.forget` says what stays.
+- **Look whether it still works**: `systemctl --failed` names a backup or a copy that did not. **OPEN:** nobody is told.
+- Tried on NixOS, in virtual machines. **OPEN:** the unit in `setup/` has not run yet.
+
+The way back, on a new machine with the same password – as the server's user, on NixOS with `restic-plektaro` instead of
+`restic`:
+
+```sh
+restic restore latest --target /var/tmp/back
+plektaro restore /var/tmp/back/var/backups/plektaro/plektaro-<time> --data /srv/plektaro
+```
+
+Then delete `/var/tmp/back`: it has the server's keys.
+
+### After a loss
+
+What happened since the backup is missing. Before people reach the server again – with the proxy and sshd
 still closed to them –:
 
 1. **Stop what may run twice.** A job that waited or ran at the time of the backup does so again, a deployment too,

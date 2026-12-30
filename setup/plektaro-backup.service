@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # /etc/systemd/system/plektaro-backup.service – one backup, while the server runs; started by plektaro-backup.timer.
-# The backups hold the server's keys. Copy them to another machine, encrypted (docs/server.md).
+# The backups hold the server's keys. plektaro-backup-away.service copies them to another machine, encrypted: take the
+# '#' away before OnSuccess when it is set up (docs/server.md).
 [Unit]
 Description=Backup of plektaro
 Documentation=https://plektaro.dev
+#OnSuccess=plektaro-backup-away.service
 
 [Service]
 Type=oneshot

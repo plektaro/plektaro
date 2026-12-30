@@ -10,6 +10,7 @@
 
 let
   cfg = config.services.plektaro;
+  inherit (cfg.backup) elsewhere;
   inherit (lib)
     getExe
     mkEnableOption
@@ -162,7 +163,7 @@ in
       to = mkOption {
         type = types.path;
         default = "/var/backup/plektaro";
-        description = "The folder of the backups. They hold the server's keys: copy them elsewhere, encrypted.";
+        description = "The folder of the backups. They hold the server's keys: copy them elsewhere, encrypted (`elsewhere`).";
       };
       keep = mkOption {
         type = types.ints.positive;
@@ -174,11 +175,51 @@ in
         default = "03:15";
         description = "When, as systemd.time(7) writes it.";
       };
+      elsewhere = {
+        repository = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "rest:https://backup.example.org/plektaro";
+          description = ''
+            Where restic brings each backup when it is made, encrypted here first: another machine. Made there if it is
+            missing. For more settings, services.restic.backups.plektaro.
+          '';
+        };
+        passwordFile = mkOption {
+          type = types.nullOr types.path;
+          default = null;
+          description = ''
+            The file with the password it is encrypted with, readable for the server's user and not in the Nix store.
+            Keep it in a third place, too: without it nothing can be read.
+          '';
+        };
+        environmentFile = mkOption {
+          type = types.nullOr types.path;
+          default = null;
+          description = "A file with what restic needs to log in there, such as RESTIC_REST_USERNAME and RESTIC_REST_PASSWORD.";
+        };
+        forget = mkOption {
+          type = types.listOf types.str;
+          default = [ ];
+          example = [
+            "--keep-daily 14"
+            "--keep-monthly 12"
+          ];
+          description = ''
+            What stays there, as `restic forget` takes it; empty, everything. Better the other machine does this and lets
+            this one only add: who breaks in here cannot delete the backups then.
+          '';
+        };
+      };
     };
   };
 
   config = mkIf cfg.enable {
     assertions = [
+      {
+        assertion = elsewhere.repository != null -> cfg.backup.enable && elsewhere.passwordFile != null;
+        message = "services.plektaro.backup.elsewhere needs services.plektaro.backup.enable and a passwordFile";
+      }
       {
         assertion = cfg.oidc.issuer != null -> cfg.publicUrl != null;
         message = "services.plektaro.oidc.issuer needs services.plektaro.publicUrl";
@@ -265,6 +306,7 @@ in
       inherit path;
       environment = optionalAttrs (cfg.blobs != null) { PLEKTARO_BLOBS = cfg.blobs; };
       startAt = cfg.backup.startAt;
+      onSuccess = lib.optional (elsewhere.repository != null) "restic-backups-plektaro.service";
       serviceConfig = hardening // {
         Type = "oneshot";
         ExecStart = lib.escapeShellArgs [
@@ -286,6 +328,16 @@ in
         Nice = 10;
         IOSchedulingClass = "idle";
       };
+    };
+    services.restic.backups.plektaro = mkIf (elsewhere.repository != null) {
+      inherit (cfg) user;
+      inherit (elsewhere) repository passwordFile environmentFile;
+      paths = [ cfg.backup.to ];
+      initialize = true;
+      pruneOpts = elsewhere.forget;
+      runCheck = true;
+      # After each backup, not at a time of its own.
+      timerConfig = null;
     };
     systemd.timers.plektaro-backup = mkIf cfg.backup.enable { timerConfig.Persistent = true; };
 

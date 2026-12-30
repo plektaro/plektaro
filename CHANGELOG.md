@@ -20,6 +20,9 @@ What changes from release to release, newest first. The format follows
   ([Shared jobs](docs/jobs.md#shared-jobs)).
 - **Jobs at a time and by hand**: `on = ["schedule"]` and `on = ["manual"]`, the button under **Jobs** and
   `plk run start <job>` ([At a time](docs/jobs.md#at-a-time)). Jobs of a push find the commit before it in `PLEKTARO_BEFORE`.
+- **Backups on another machine**: the module for NixOS has restic encrypt each backup and bring it there
+  (`services.plektaro.backup.elsewhere`), and `setup/` has a unit for it
+  ([A copy on another machine](docs/server.md#a-copy-on-another-machine)).
 - **Import converts to SHA-256**: a repository from GitHub gets new ids and can have rules; the old ids still find their
   commits. `--keep-ids` leaves it as it is. Releases with their files and files in Git LFS come along now
   ([Importing from GitHub](docs/server.md#importing-from-github)).

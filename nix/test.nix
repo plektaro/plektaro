@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # A server from the module and someone who uses it, each in a virtual machine: Git over HTTPS (through Caddy) and SSH,
-# the backup, a server lost and restored, a reboot. `nix flake check`, or on a plain copy of the source as
+# the backup and its encrypted copy on a third machine, a server lost and restored, a reboot. `nix flake check`, or on a plain copy of the source as
 # docs/server.md says.
 { lib, ... }:
 
@@ -13,7 +13,16 @@
       services.plektaro = {
         enable = true;
         publicUrl = "https://server";
-        backup.enable = true;
+        backup = {
+          enable = true;
+          elsewhere.repository = "rest:http://elsewhere:8000/plektaro";
+          elsewhere.passwordFile = "/etc/plektaro-backup-password";
+        };
+      };
+      environment.etc.plektaro-backup-password = {
+        text = "only for this test";
+        user = "git";
+        mode = "0400";
       };
       services.openssh.enable = true;
       services.caddy = {
@@ -24,6 +33,17 @@
       };
       networking.firewall.allowedTCPPorts = [ 443 ];
     };
+
+  # It takes backups, and lets nobody change or delete them. No login and no TLS, as only a test may have it.
+  nodes.elsewhere = {
+    services.restic.server = {
+      enable = true;
+      appendOnly = true;
+      listenAddress = "8000";
+      extraFlags = [ "--no-auth" ];
+    };
+    networking.firewall.allowedTCPPorts = [ 8000 ];
+  };
 
   nodes.client =
     { pkgs, ... }:
@@ -109,16 +129,36 @@
         backup = server.succeed("ls -d /var/backup/plektaro/plektaro-*").strip()
         server.succeed(f"test $(stat -c %U:%a {backup}) = git:700")
 
-    with subtest("a server lost and restored"):
+    restic = "sudo -u git restic-plektaro"
+    copied = "systemctl show -P ActiveState restic-backups-plektaro | grep -x inactive"
+
+    with subtest("its copy on the other machine, encrypted"):
+        server.wait_until_succeeds(f"{restic} snapshots latest | grep /var/backup/plektaro", timeout=120)
+        server.wait_until_succeeds(copied, timeout=120)
+        assert server.succeed("systemctl show -P Result restic-backups-plektaro").strip() == "success"
+        server.succeed("grep -raq 'git bundle' /var/backup/plektaro")
+        elsewhere.succeed("test -n \"$(find /var/lib/restic/plektaro/data -type f)\"")
+        elsewhere.fail("grep -raqE 'SQLite format 3|git bundle|backup.json' /var/lib/restic/plektaro")
+        # Who breaks into the server cannot delete it.
+        snapshots = json.loads(server.succeed(f"{restic} snapshots --json"))
+        refused = server.fail(f"{restic} forget {snapshots[0]['id']} 2>&1")
+        assert "403" in refused, refused
+        assert len(json.loads(server.succeed(f"{restic} snapshots --json"))) == len(snapshots)
+
+    with subtest("a server lost with its backups, and restored from the other machine"):
         main = client.succeed("cd work && git rev-parse main").strip()
-        server.succeed("systemctl stop plektaro && rm -r /var/lib/plektaro")
+        server.succeed("systemctl stop plektaro && rm -r /var/lib/plektaro /var/backup/plektaro")
         server.succeed("systemd-tmpfiles --create")
-        server.succeed(f"sudo -u git plektaro restore {backup} --data /var/lib/plektaro")
+        server.succeed(f"{restic} restore latest --target /tmp/back")
+        server.succeed(f"sudo -u git plektaro restore /tmp/back{backup} --data /var/lib/plektaro")
         server.succeed("systemctl start plektaro")
         server.wait_for_open_port(18100)
         assert main in client.succeed("git ls-remote git@server:ada/notes.git main")
         assert api("/api/v1/repos/ada/notes/refs")[0] == 404
         client.succeed("cd work && git commit -q --allow-empty -m Three && git push -q git@server:ada/notes.git main")
+        server.succeed("systemctl start plektaro-backup.service")
+        server.wait_until_succeeds(f"test $({restic} snapshots --json | grep -o short_id | wc -l) = 2", timeout=120)
+        server.wait_until_succeeds(copied, timeout=120)
 
     with subtest("after a reboot"):
         server.shutdown()
