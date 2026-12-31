@@ -2,7 +2,8 @@
 # RFC 0002 – Jobs and secrets
 
 - **Status:** draft, 2026-12-22; jobs of pull requests and superseded runs added 2026-12-26,
-  results, variants, shared jobs, schedules and starting by hand 2026-12-30
+  results, variants, shared jobs, schedules and starting by hand 2026-12-30; runners for deployments, limits, times
+  left out and who asks written down 2026-12-31, as built
 - **Builds on:** RFC 0001 (sections 7.6 and 9); kernoid's KPR 0018, sections 3 (the queue) and 4 (the runners'
   protocol)
 
@@ -71,7 +72,11 @@ use = { repository = "falkoss/blocks", commit = "<64 digits>", job = "cargo-test
 **Schedules.** `on = ["schedule"]` with `schedule = "41 4 * * 1"`: minute, hour, day, month, weekday, in UTC. File and commit
 are those of the default branch when the time comes; `refs` do not matter. Jobs with the same schedule run in one run. A time
 that passed while no server ran is made up for, once, however many there were. Of several instances of a server one starts the
-run. A deployment waits for its approval as ever; `by` is the person whose push brought the default branch where it stands.
+run. A deployment waits for its approval as ever; who asks for it is in section 3.
+
+A time is left out while a run of the same schedule is not over – also one that waits for its approval, 30 days at most. It is not
+made up for: the next time is the next the schedule names. The same goes for a time at which the file cannot be read or
+is wrong; the server's own log says so. A run started by hand keeps none from its time.
 
 **By hand.** `on = ["manual"]`: whoever may push starts such a job at a branch or tag its `refs` name, with the file of that
 commit. There are no inputs: what a job does is in the commit, where an approval covers it.
@@ -98,13 +103,22 @@ repository, and only that, with a token that ends with the job.
 
 1. The push is checked and recorded as before (RFC 0001, 7.3 and 11). Then its runs start.
 2. For a job with an environment the server signs a `deployment_request` with its own key – `by` is the person who
-   pushed, `run` the run, `results` the files it is handed (section 7). If the rules do not know the environment or do
+   asks (below), `run` the run, `results` the files it is handed (section 7). If the rules do not know the environment or do
    not take the commit, or the work has not added the server's key, the job fails.
 3. Once the request is approved, the job is `ready`.
 4. When a runner takes it, **the verifier is asked again, at that moment**, for that request, environment, commit and results.
    If an approval was withdrawn or has expired, the job goes back to `waiting`; no secret has left the server. This is
    the queue's hand-over (KPR 0018, 4.4), and what the runner gets there is stored nowhere.
 5. The server signs `deployed` with the result. A job that never ran `failed`.
+
+**Who asks.** Whoever is behind a deployment must be named, as their own approval does not count unless the rules say so
+(RFC 0001, 9). That is who pushed; who started the job by hand; who started a run again, whoever began it the first time. No one
+is there when a schedule starts a run. Then it is the person of the last `ref_update` of the default branch in the work's log, if
+that brought it to the commit that runs. A push may be a moment ahead of its record, so the server looks again for up to
+five minutes. If the log names no one even then – a baseline (RFC 0003) confirmed where the branch stands, say –, a job that
+deploys fails and says so; the others run. A person can start it by hand, if its `on` allows that, and asks for it then.
+
+A request that is not approved within 30 days fails its job.
 
 A job without an environment whose runner stops is given to another, three times at most. One that deploys is not: how far
 it got is unknown, so a person starts it again, as a new run that needs a new approval. A job that ended well while someone
@@ -116,7 +130,13 @@ each commit there stays. No `check` is signed for the jobs that were stopped so:
 branch, where its result counts. A run someone started again by hand is stopped only when the branch moves next.
 
 In the queue a job is bound to its repository's owner (KPR 0018, `accounts`), so that only runners with one of the owner's
-tokens get it; a token limited to deployments is another account, which only jobs with an environment are bound to.
+tokens get it; a token limited to deployments is another account, which only jobs with an environment are bound to. As long as an owner has no
+such token, any runner of the owner may take a deployment. Once there is one, jobs with an environment are bound to that account
+alone: every job on another runner can read that runner's token, and would get deployments and their secrets with it.
+
+This is decided as the job enters the queue, and not again. So a deployment that was approved and waited for a runner when the
+first such token was made may still go to another runner, once; and one that waits for these runners goes on waiting when their
+last token is removed, until it is stopped and run again. **OPEN:** asking again at the hand-over, as for the approval.
 
 **Checks.** When a job is over whose name a rule of the work asks for (`protect.checks`, RFC 0001, 8.2), the server signs a
 `check` for the commit: `done`, or `failed` if it failed, was cancelled or skipped – of a pull request with the ref it is to
@@ -191,7 +211,27 @@ what it sends (section 5). And secrets are not looked for in results, so a job m
 
 A job in a container has no `PLEKTARO_RESULTS` yet, and a deployment in one names no results; its own it can send.
 
-## 8. Open
+## 8. Limits
+
+They keep one repository from taking a server for itself. What is over a limit is refused with the reason, but for the last one.
+
+| What | At most |
+|---|---|
+| `.plektaro/ci.toml` and `.plektaro/shared.toml` | 128 KiB each |
+| jobs of a file, each variant one; jobs that one `needs` | 100 |
+| different schedules of a file | 10 |
+| commits of other repositories whose shared jobs a file uses | 20 |
+| names of jobs, variants and caches | 64 letters, digits, `-` and `_` |
+| `timeout_minutes` | 1440, a day; 60 if it says nothing |
+| results of a job | 50, each of 256 MiB |
+| a secret | 48 KiB |
+| handing out a job without an environment, if its runners stop | 3 times |
+| waiting for an approval | 30 days |
+| pull requests that get a run when their branch moves | the 20 with the lowest numbers; the others get none, and nothing says so (**OPEN**) |
+
+How many runs may wait, and how much logs and results take together, has no limit yet.
+
+## 9. Open
 
 - Jobs of untrusted code: isolation (KPR 0018 has it open as well).
 - Caches in containers, and shared between machines.
