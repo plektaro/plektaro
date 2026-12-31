@@ -457,7 +457,7 @@ switched on. Providers that neither announce nor send it need nothing. Where peo
 a kernoid from 0.12 on asks them to confirm each login, as it cannot tell which program on the device asks.
 
 The login is at `/auth/login`. The first time, a person chooses their handle (`POST /api/v1/user`), which becomes the
-owner of their repositories. `api`, `assets`, `auth`, `favicon.svg` and `licenses.txt` are addresses of the server
+owner of their repositories. `api`, `assets`, `auth`, `favicon.svg`, `licenses.txt` and `scim` are addresses of the server
 itself and no handles.
 
 A session lasts 8 hours and outlives a restart: it is kept in the server's database. Only the SHA-256 of a session's id
@@ -486,16 +486,52 @@ plektaro account --data /srv/plektaro unblock ada
 From the next request on a blocked account gets in with nothing: no login, session, token or SSH key of it works, and
 runners with its tokens get no new jobs. Its repositories stay, and others reach them as before. `list` marks it.
 
-**Blocking someone at the provider is not enough.** That ends their sessions here, if it reaches plektaro
-([back-channel logout](#accounts-and-logging-in)), but not their tokens and SSH keys: block the account here as well.
-What blocking does not touch:
+**Blocking someone at the provider is not enough** unless it [tells plektaro](#when-the-provider-keeps-someone-out). By itself it
+ends their sessions here, if it reaches plektaro ([back-channel logout](#accounts-and-logging-in)), but not their tokens and SSH
+keys: block the account here as well. What blocking does not touch:
 
 - tokens they made for the runners of an organisation, and secrets they know: take those back there;
 - their signing keys in the works: a member of the work revokes them with a `key_revoked`
   ([RFC 0001](https://github.com/plektaro/plektaro/blob/main/rfcs/0001-events-and-rules.md), 7). Until then a record they
   signed counts, whoever pushes it.
 
-**OPEN:** blocking by itself when the provider blocks someone; tokens that expire or may do only some things.
+**OPEN:** tokens that expire or may do only some things.
+
+### When the provider keeps someone out
+
+A provider that sends its people to other programs with SCIM 2.0 – kernoid from 0.13 on, under "Connected services" – can tell
+plektaro who is active. Who is not is then blocked as above, tokens and SSH keys too, within seconds. Give the server a
+token for it, in a file only it reads:
+
+```sh
+openssl rand -hex 32 > /etc/plektaro/scim-token
+plektaro serve … --scim-token-file /etc/plektaro/scim-token      # or PLEKTARO_SCIM_TOKEN_FILE; NixOS: services.plektaro.scim.tokenFile
+```
+
+At a kernoid, which asks for the token when you add the service:
+
+```sh
+kernoid scim-target add <tenant> plektaro https://code.example.org/scim/v2 --everyone --map displayName=display_name
+kernoid scim-target preview <service> --start      # looks at what it would do
+kernoid scim-target preview <service>              # what it found
+kernoid scim-target activate <service>
+```
+
+With another provider, send users only, with a bearer token, and as `externalId` the `sub` of their logins here. Without the
+right `externalId` nobody is kept out; the user names play no part in it.
+
+- Send everyone who may log in here. Of someone the provider never sent, plektaro knows nothing: they are not kept out.
+- Someone the provider takes away or deletes is kept out like someone it deactivates. Sent again, they are let in again, with the
+  tokens and keys they had. If a token may have been stolen, remove it.
+- Nobody gets an account this way: that is made at the first login, with a handle the person chooses. The login of someone who
+  is not active makes none.
+- The operator's block and the provider's are two: each is taken back where it was made. `account list` shows both as
+  `blocked`.
+- plektaro keeps the `externalId`, the user name, the display name and whether they are active; of someone deleted only the `externalId`, and
+  that they are kept out. Whatever else is sent is not kept, so map no more than above.
+- Whoever has the token can keep everyone out who logs in with the provider. Treat it like a password.
+
+**OPEN:** groups of the provider as teams; deleting an account when the provider deletes the person.
 
 ## Access tokens
 

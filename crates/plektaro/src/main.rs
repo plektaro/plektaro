@@ -98,6 +98,10 @@ kernoid_runtime::commands! {
             /// only so. The proxy then has to refuse names that lead to private addresses.
             #[arg(long)]
             oidc_trust_proxy: bool,
+            /// A file with the token the provider's directory sends (SCIM, at <public-url>/scim/v2): who is not active there
+            /// is then kept out here, with their tokens and SSH keys. At least 32 characters: openssl rand -hex 32.
+            #[arg(long, env = "PLEKTARO_SCIM_TOKEN_FILE", requires = "oidc_issuer")]
+            scim_token_file: Option<PathBuf>,
             #[arg(flatten)]
             database: DatabaseArg,
             /// Where large files (Git LFS) are kept: s3://bucket/prefix, with AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY,
@@ -425,7 +429,7 @@ kernoid_runtime::commands! {
         /// Keeps an account out: no login, token or SSH key of it works, and its runners get no jobs. What belongs to it
         /// stays. Tokens it made for the runners of organisations stay valid.
         Block { handle: String },
-        /// Lets a blocked account in again.
+        /// Lets a blocked account in again – unless the provider's directory says that they are not active.
         Unblock { handle: String },
         /// Makes an access token for an account and prints it – the one time it is shown.
         Token {
@@ -732,6 +736,7 @@ fn main() -> Result<()> {
             oidc_client_secret_file,
             oidc_allow_private,
             oidc_trust_proxy,
+            scim_token_file,
             database,
             blobs,
             max_blob_size,
@@ -781,6 +786,13 @@ fn main() -> Result<()> {
             if let (Some(jobs), Some(url)) = (&jobs, &public_url) {
                 jobs.set_url(url);
             }
+            let directory = match (&scim_token_file, &oidc_issuer) {
+                (Some(file), Some(issuer)) => {
+                    let token = std::fs::read_to_string(file).with_context(|| file.display().to_string())?;
+                    Some(plektaro_api::Directory::new(&accounts, issuer, token.trim()).map_err(Error::msg)?)
+                }
+                _ => None,
+            };
             let mode = match (open, oidc_issuer) {
                 (true, Some(_)) => bail!("an open server has no login"),
                 (true, None) => Mode::Open,
@@ -815,7 +827,9 @@ fn main() -> Result<()> {
             }
             let ready = |address: std::net::SocketAddr| println!("plektaro at http://{address} – Ctrl-C ends");
             let (lfs, pulls, releases) = (Some(lfs), Some(pulls), Some(releases));
-            runtime.block_on(plektaro_api::serve(workspace, mode, lfs, pulls, jobs, releases, host, port, ready))?;
+            runtime.block_on(plektaro_api::serve(
+                workspace, mode, lfs, pulls, jobs, releases, directory, host, port, ready,
+            ))?;
         }
         Command::Account { what: Account { data, database, what } } => {
             let runtime = tokio::runtime::Runtime::new()?;
@@ -850,7 +864,12 @@ fn main() -> Result<()> {
                 }
                 AccountCommand::Unblock { handle } => {
                     runtime.block_on(accounts.set_blocked(&handle, false))?;
-                    println!("{handle} is let in again");
+                    match runtime.block_on(accounts.get(&handle))?.blocked {
+                        None => println!("{handle} is let in again"),
+                        Some(_) => println!(
+                            "{handle} is not blocked here any more, but not active at the provider: still kept out"
+                        ),
+                    }
                 }
                 AccountCommand::Token { handle, title } => {
                     println!("{}", runtime.block_on(accounts.add_token(&handle, &title))?.1)

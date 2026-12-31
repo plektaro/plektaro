@@ -1315,7 +1315,7 @@ impl Jobs {
         }
         let found: Option<(String, String, bool)> = with_pool!(&self.database, pool => {
             sqlx::query_as("SELECT id, owner, deployments FROM plektaro_runner_tokens WHERE hash = $1
-                 AND owner NOT IN (SELECT handle FROM plektaro_accounts WHERE blocked IS NOT NULL)")
+                 AND owner NOT IN (SELECT handle FROM plektaro_blocked)")
                 .bind(hash(token)).fetch_optional(pool).await.map_err(failed)?
         });
         Ok(found.map(|(id, owner, deployments)| (id, account(&owner, deployments))))

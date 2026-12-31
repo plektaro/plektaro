@@ -36,7 +36,8 @@ let
     // optionalAttrs (cfg.oidc.clientSecretFile != null) {
       # Read by systemd as root, so that the file need not be the server's.
       PLEKTARO_OIDC_CLIENT_SECRET_FILE = "%d/oidc-secret";
-    };
+    }
+    // optionalAttrs (cfg.scim.tokenFile != null) { PLEKTARO_SCIM_TOKEN_FILE = "%d/scim-token"; };
 
   hardening = {
     User = cfg.user;
@@ -132,6 +133,16 @@ in
         example = "/run/secrets/plektaro-oidc";
         description = "A file with the application's secret, outside the Nix store; without it, a public client.";
       };
+    };
+
+    scim.tokenFile = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      example = "/run/secrets/plektaro-scim";
+      description = ''
+        A file with the token the provider's directory sends (SCIM, at `<publicUrl>/scim/v2`), outside the Nix store: who is
+        not active there is then kept out here. At least 32 characters.
+      '';
     };
 
     blobs = mkOption {
@@ -243,6 +254,10 @@ in
         message = "services.plektaro.oidc.issuer needs services.plektaro.publicUrl";
       }
       {
+        assertion = cfg.scim.tokenFile != null -> cfg.oidc.issuer != null;
+        message = "services.plektaro.scim.tokenFile needs services.plektaro.oidc.issuer";
+      }
+      {
         assertion = cfg.ssh.enable -> config.services.openssh.enable;
         message = "services.plektaro.ssh.enable needs services.openssh.enable";
       }
@@ -307,9 +322,9 @@ in
           ++ cfg.extraFlags
         );
         EnvironmentFile = lib.optional (cfg.environmentFile != null) cfg.environmentFile;
-        LoadCredential = lib.optional (
-          cfg.oidc.clientSecretFile != null
-        ) "oidc-secret:${cfg.oidc.clientSecretFile}";
+        LoadCredential =
+          lib.optional (cfg.oidc.clientSecretFile != null) "oidc-secret:${cfg.oidc.clientSecretFile}"
+          ++ lib.optional (cfg.scim.tokenFile != null) "scim-token:${cfg.scim.tokenFile}";
         ReadWritePaths = [ cfg.dataDir ];
         RestrictAddressFamilies = [
           "AF_INET"

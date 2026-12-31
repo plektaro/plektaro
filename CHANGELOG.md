@@ -11,6 +11,11 @@ What changes from release to release, newest first. The format follows
 - **Deployments are approved in the terminal, too:** `plk deploy list`, `view`, `approve` and `withdraw`. As in the web app, whoever approves
   needs no write on the repository. Before, the terminal had only `plk sign` and a push of the log.
 
+- **The provider says who is active (SCIM 2.0):** with `serve --scim-token-file`, a kernoid from 0.13 on tells plektaro whom it deactivates, and
+  their tokens and SSH keys here stop working within seconds, as their logins do ([Running a
+  server](docs/server.md#when-the-provider-keeps-someone-out)). Until now the operator had to block them here as well. The database gets a table
+  and a view, by itself. `scim` is no handle any more; an account that has it keeps it.
+
 ### Changed
 
 - **RFC 0002** says what the server already does: which runners a deployment is bound to and when that is decided, the limits of a job

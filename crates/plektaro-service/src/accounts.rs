@@ -32,7 +32,7 @@ const KEY_TYPES: [&str; 7] = [
 ];
 
 /// What stands at the top of a server's addresses beside the owners: no account and no organisation can have it.
-const RESERVED: [&str; 5] = ["api", "assets", "auth", "favicon.svg", "licenses.txt"];
+const RESERVED: [&str; 6] = ["api", "assets", "auth", "favicon.svg", "licenses.txt", "scim"];
 
 /// The handle of a new account or organisation.
 pub(crate) fn new_handle(text: &str) -> Result<String, AccountError> {
@@ -55,9 +55,12 @@ pub enum AccountError {
     /// There is no such account.
     #[error("no account {0}")]
     NoAccount(String),
-    /// The operator blocked the account.
+    /// The operator blocked the account, or the provider's directory says that they are no longer active.
     #[error("the account {0} is blocked")]
     Blocked(String),
+    /// The provider's directory says that whoever logs in is not active.
+    #[error("your login is not active")]
+    Inactive,
     /// This login has an account already.
     #[error("this login has the account {0} already")]
     HasAccount(String),
@@ -126,7 +129,8 @@ pub struct Account {
     pub keys: Vec<SshKey>,
     #[serde(default)]
     pub tokens: Vec<Token>,
-    /// Since when the operator keeps it out, in milliseconds since 1970.
+    /// Since when it is kept out – by the operator, or by the provider's directory ([`crate::People`]) –, in milliseconds
+    /// since 1970.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<u64>,
 }
@@ -313,7 +317,7 @@ impl Accounts {
     /// The account with this handle, if there is one.
     async fn find(&self, handle: &str) -> Result<Option<Account>, AccountError> {
         let found = with_pool!(&self.database, pool => {
-            let row = sqlx::query("SELECT handle, name, issuer, subject, blocked FROM plektaro_accounts WHERE handle = $1 AND kind = 'person'").bind(handle).fetch_optional(pool).await?;
+            let row = sqlx::query("SELECT handle, name, issuer, subject, (SELECT since FROM plektaro_blocked b WHERE b.handle = plektaro_accounts.handle) AS blocked FROM plektaro_accounts WHERE handle = $1 AND kind = 'person'").bind(handle).fetch_optional(pool).await?;
             row.as_ref().map(account_of).transpose()?
         });
         match found {
@@ -325,7 +329,7 @@ impl Accounts {
     /// Every account, ordered by handle.
     pub async fn list(&self) -> Result<Vec<Account>, AccountError> {
         let accounts = with_pool!(&self.database, pool => {
-            let rows = sqlx::query("SELECT handle, name, issuer, subject, blocked FROM plektaro_accounts WHERE kind = 'person' ORDER BY handle").fetch_all(pool).await?;
+            let rows = sqlx::query("SELECT handle, name, issuer, subject, (SELECT since FROM plektaro_blocked b WHERE b.handle = plektaro_accounts.handle) AS blocked FROM plektaro_accounts WHERE kind = 'person' ORDER BY handle").fetch_all(pool).await?;
             rows.iter().map(account_of).collect::<Result<Vec<_>, _>>()?
         });
         let mut complete = Vec::with_capacity(accounts.len());
@@ -350,7 +354,7 @@ impl Accounts {
     }
 
     /// Keeps someone out, or lets them in again: a blocked account logs in with nothing – no session, token or SSH key –
-    /// and its runners get no jobs. What belongs to it stays as it is.
+    /// and its runners get no jobs. What belongs to it stays as it is. Whom the provider's directory keeps out stays out.
     pub async fn set_blocked(&self, handle: &str, blocked: bool) -> Result<(), AccountError> {
         self.get(handle).await?;
         with_pool!(&self.database, pool => {
@@ -383,6 +387,14 @@ impl Accounts {
     ) -> Result<Account, AccountError> {
         let handle = new_handle(handle)?;
         let (issuer, subject) = login.clone().map(|l| (l.issuer, l.subject)).unzip();
+        // One that is closed at this very moment is blocked with it: that is asked at every use.
+        let closed: Option<i64> = with_pool!(&self.database, pool => {
+            sqlx::query_scalar("SELECT deactivated FROM plektaro_people WHERE issuer = $1 AND subject = $2")
+                .bind(&issuer).bind(&subject).fetch_optional(pool).await?.flatten()
+        });
+        if closed.is_some() {
+            return Err(AccountError::Inactive);
+        }
         let inserted = with_pool!(&self.database, pool => {
             sqlx::query("INSERT INTO plektaro_accounts (handle, name, issuer, subject, created) VALUES ($1, $2, $3, $4, $5)")
                 .bind(&handle).bind(name).bind(&issuer).bind(&subject).bind(now())

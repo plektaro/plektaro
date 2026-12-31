@@ -28,6 +28,7 @@ pub use jobs::{
     Started,
 };
 pub use lfs::{Lfs, LfsError};
+pub use people::{People, Person, PersonError, Wanted};
 use plektaro_core::NameError;
 #[cfg(test)]
 use plektaro_core::log::WorkLog;
@@ -68,6 +69,7 @@ mod in_use;
 mod issues;
 mod jobs;
 mod lfs;
+mod people;
 mod pulls;
 mod pushes;
 mod releases;

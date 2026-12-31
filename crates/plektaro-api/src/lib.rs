@@ -49,6 +49,7 @@ pub use issues::{IssueDetailView, IssueStateView, IssueView};
 pub use jobs::JobRunView;
 pub use pulls::{CheckStateView, CompareView, PullDetailView, PullView, StateView, VerdictView};
 pub use releases::{ReleaseFileView, ReleaseView};
+pub use scim::Directory;
 
 /// The description of the API in OpenAPI.
 #[derive(Debug, OpenApi)]
@@ -263,7 +264,9 @@ impl From<AppError> for ApiError {
                 | AccountError::LastOwner(_)
                 | AccountError::RepoExists(..),
             ) => StatusCode::CONFLICT,
-            AppError::Account(AccountError::Forbidden(_) | AccountError::Blocked(_)) => StatusCode::FORBIDDEN,
+            AppError::Account(AccountError::Forbidden(_) | AccountError::Blocked(_) | AccountError::Inactive) => {
+                StatusCode::FORBIDDEN
+            }
             AppError::Account(
                 AccountError::NoAccount(_)
                 | AccountError::NotFound(..)
@@ -1112,7 +1115,7 @@ pub fn router_full(
 
 /// Serves a workspace at `host` and `port` until interrupted (Ctrl-C, or SIGTERM as an orchestrator sends it) – then
 /// takes no new connections and finishes the requests it has; `ready` is told the address. An open server only
-/// listens on the device itself. Looks after the `jobs` meanwhile.
+/// listens on the device itself. Looks after the `jobs` meanwhile, and takes from the provider's `directory` who is active.
 #[allow(clippy::too_many_arguments, reason = "each is one part of the server")]
 pub async fn serve(
     workspace: Workspace,
@@ -1121,6 +1124,7 @@ pub async fn serve(
     pulls: Option<Pulls>,
     jobs: Option<Jobs>,
     releases: Option<Releases>,
+    directory: Option<Directory>,
     host: IpAddr,
     port: u16,
     ready: impl FnOnce(SocketAddr),
@@ -1146,7 +1150,11 @@ pub async fn serve(
             }
         }
     };
-    axum::serve(listener, router_full(workspace, mode, lfs, pulls, jobs, releases)).with_graceful_shutdown(stop).await
+    let mut router = router_full(workspace, mode, lfs, pulls, jobs, releases);
+    if let Some(directory) = directory {
+        router = router.merge(directory.routes());
+    }
+    axum::serve(listener, router).with_graceful_shutdown(stop).await
 }
 
 /// When the program is asked to stop: Ctrl-C, or SIGTERM where there are signals.
@@ -1181,6 +1189,7 @@ mod jobs;
 mod lfs;
 mod pulls;
 mod releases;
+mod scim;
 pub mod sessions;
 #[cfg(test)]
 mod tests;

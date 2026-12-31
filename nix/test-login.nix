@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Logging in with a kernoid: one machine with kernoid, one with plektaro, both from their modules and behind TLS, and
 # one with a browser. A person logs in, takes a handle, pushes, logs out – which ends the session at both – and is
-# logged out when kernoid ends the session (back-channel logout). `checks.<system>.login`, as nix/test.nix.
+# logged out when kernoid ends the session (back-channel logout). At last kernoid tells plektaro who is active (SCIM): whom
+# it takes away, their token opens nothing any more. `checks.<system>.login`, as nix/test.nix.
 { lib, ... }:
 
 let
@@ -17,7 +18,10 @@ in
 
   nodes.login = shared.login;
 
-  nodes.code = shared.code;
+  nodes.code = {
+    imports = [ shared.code ];
+    services.plektaro.scim.tokenFile = "/run/app/secret";
+  };
 
   nodes.browser =
     { pkgs, ... }:
@@ -100,6 +104,43 @@ in
         kernoid(f"account password {ada}", "another horse battery staple")
         browser.wait_until_succeeds(
             f"test $(curl -sS -o /dev/null -w '%{{http_code}}' -b '{person['now']}' https://code.example.org/api/v1/user) = 401",
+        )
+
+
+    def token(status):
+        """Waits until ada's token is answered so."""
+        browser.wait_until_succeeds(
+            "test $(curl -sS -o /dev/null -w '%{http_code}'"
+            f" -H 'Authorization: Bearer {person['token']}' https://code.example.org/api/v1/user) = {status}",
+            timeout=120,
+        )
+
+
+    with subtest("kernoid says who is active, and tokens go by it"):
+        # Set up as docs/server.md says.
+        lin = account(tenant, "lin")
+        target = id_in(kernoid(
+            f"scim-target add {tenant} Code https://code.example.org/scim/v2 --map displayName=display_name", SECRET
+        ))
+        for who in (ada, lin):
+            kernoid(f"scim-target assign {target} --account {who}")
+        kernoid(f"scim-target preview {target} --start")
+        login.wait_until_succeeds(f"kernoid-admin scim-target activate {target}", timeout=120)
+        login.wait_until_succeeds(
+            f"test $(kernoid-admin scim-target objects {target} --state synced | wc -l) = 2", timeout=120
+        )
+        token(200)
+        kernoid(f"scim-target unassign {target} --account {ada}")
+        token(403)
+        browser.fail(f"git ls-remote https://ada:{person['token']}@code.example.org/ada/notes.git")
+        kernoid(f"scim-target assign {target} --account {ada}")
+        token(200)
+        # Someone who never logged in here, deactivated at kernoid: their login is closed before it has an account.
+        kernoid(f"account deactivate {lin}")
+        code.wait_until_succeeds(
+            "test $(curl -sS -H 'Authorization: Bearer '$(cat /run/app/secret)"
+            " http://127.0.0.1:18100/scim/v2/Users | grep -o '\"active\":false' | wc -l) = 1",
+            timeout=120,
         )
   '';
 }

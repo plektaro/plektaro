@@ -173,7 +173,7 @@ impl Jobs {
                      (SELECT owner, name, cron, next, by_handle,
                          ROW_NUMBER() OVER (PARTITION BY owner ORDER BY next, name, cron) AS place
                       FROM plektaro_schedules WHERE next <= $1
-                         AND owner NOT IN (SELECT handle FROM plektaro_accounts WHERE blocked IS NOT NULL)) AS placed
+                         AND owner NOT IN (SELECT handle FROM plektaro_blocked)) AS placed
                  ORDER BY place, next LIMIT 100",
             )
             .bind(at).fetch_all(pool).await.map_err(failed)?
