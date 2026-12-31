@@ -23,6 +23,7 @@ What changes from release to release, newest first. The format follows
 
 ### Changed
 
+- On kernoid 0.13.3: nothing to do.
 - A clone whose reader is gone no longer keeps git at work on the server, and no clone or push over HTTP goes on after a minute in which
   nothing of its request came, or longer than six hours.
 - **RFC 0002** says what the server already does: which runners a deployment is bound to and when that is decided, the limits of a job

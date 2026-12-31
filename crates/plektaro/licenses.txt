@@ -2943,9 +2943,9 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 --------------------------------------------------------------------------------
-kernoid-auth (source: https://crates.io/crates/kernoid-auth/0.13.2)
-kernoid-platform (source: https://crates.io/crates/kernoid-platform/0.13.2)
-kernoid-runner (source: https://crates.io/crates/kernoid-runner/0.13.2)
+kernoid-auth (source: https://crates.io/crates/kernoid-auth/0.13.3)
+kernoid-platform (source: https://crates.io/crates/kernoid-platform/0.13.3)
+kernoid-runner (source: https://crates.io/crates/kernoid-runner/0.13.3)
 
                     GNU AFFERO GENERAL PUBLIC LICENSE
                        Version 3, 19 November 2007
