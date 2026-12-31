@@ -10,7 +10,7 @@ use std::path::Path;
 use plektaro_core::Repo;
 use plektaro_git::{Repositories, Service};
 
-use crate::{AppError, Permission, accounts::Accounts};
+use crate::{AppError, Permission, Storage, StorageLimits, accounts::Accounts};
 
 /// A client's request over SSH: a service and a repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +61,12 @@ pub async fn ssh_command(
     };
     accounts.require(Some(&account.handle), &request.repo, needed).await?;
     let mut repositories = Repositories::open(data)?.with_hook_env(crate::hook_env(data, database)?);
+    if request.service == Service::ReceivePack {
+        // As for a push over HTTP; the server told its limits when it started.
+        let limits = StorageLimits::told(data).map_err(plektaro_git::GitError::from)?;
+        let storage = Storage::new(limits, data, accounts.database().clone());
+        repositories = repositories.with_push_max(storage.push(&request.repo.owner).await?);
+    }
     let key = crate::server_key_file(data);
     if key.exists() {
         repositories = repositories.with_server_key(key);

@@ -23,16 +23,19 @@ pub use output::Output;
 use std::{
     io,
     path::{Path, PathBuf},
+    pin::Pin,
     process::Stdio,
     sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
 };
 
 use kernoid_codec::deflate::{InflateError, gzip};
 use plektaro_core::{Repo, name};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf},
     process::{ChildStdout, Command},
-    sync::Semaphore,
+    sync::{Semaphore, oneshot},
 };
 
 /// The oldest `git` that plektaro works with (major, minor): 2.55, the newest release on 2026-12-19. plektaro is not
@@ -110,6 +113,22 @@ impl Service {
 /// How many archives are made at once: each reads all the folders of its commit into memory first.
 const ARCHIVES: usize = 8;
 
+/// How long a clone, fetch or push over HTTP may take; then it is ended.
+pub const TRANSFER: Duration = Duration::from_secs(6 * 3600);
+
+/// What a service answers over HTTP, as it comes. Dropped, it ends a clone.
+#[derive(Debug)]
+pub struct Answer {
+    stdout: ChildStdout,
+    _read: oneshot::Sender<()>,
+}
+
+impl AsyncRead for Answer {
+    fn poll_read(mut self: Pin<&mut Self>, context: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stdout).poll_read(context, buf)
+    }
+}
+
 /// The repositories under one folder.
 #[derive(Debug, Clone)]
 pub struct Repositories {
@@ -124,6 +143,8 @@ pub struct Repositories {
     hook_env: Vec<(&'static str, String)>,
     /// Places for the archives being made.
     archives: Arc<Semaphore>,
+    /// The largest push that is taken, in bytes.
+    push_max: Option<u64>,
 }
 
 impl Repositories {
@@ -145,6 +166,7 @@ impl Repositories {
             server_key: None,
             hook_env: Vec::new(),
             archives: Arc::new(Semaphore::new(ARCHIVES)),
+            push_max: None,
         })
     }
 
@@ -176,6 +198,12 @@ impl Repositories {
     /// Gives the hooks further variables.
     pub fn with_hook_env(mut self, env: Vec<(&'static str, String)>) -> Self {
         self.hook_env = env;
+        self
+    }
+
+    /// Takes no push of more than `max` bytes, as they are sent; git refuses it and says why. Without one, any.
+    pub fn with_push_max(mut self, max: Option<u64>) -> Self {
+        self.push_max = max;
         self
     }
 
@@ -279,7 +307,7 @@ impl Repositories {
     pub async fn advertise(&self, repo: &Repo, service: Service, protocol: Option<&str>) -> Result<Vec<u8>, GitError> {
         let path = self.find(repo)?;
         let version2 = protocol.is_some_and(|p| p.split(':').any(|pair| pair == "version=2"));
-        let output = service_command(service, &path, protocol, None)?.arg("--advertise-refs").output().await?;
+        let output = service_command(service, &path, protocol, None, None)?.arg("--advertise-refs").output().await?;
         if !output.status.success() {
             return Err(GitError::Git(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
         }
@@ -305,7 +333,7 @@ impl Repositories {
         pusher: Option<&str>,
         mut request: impl AsyncRead + Send + Unpin + 'static,
         gzip: bool,
-    ) -> Result<ChildStdout, GitError> {
+    ) -> Result<Answer, GitError> {
         let path = self.find(repo)?;
         // The operator may have brought the repository in while the server runs (`plektaro import`), without hooks.
         if service == Service::ReceivePack {
@@ -326,7 +354,7 @@ impl Repositories {
                 Box::new(io::Cursor::new(plain))
             }
         };
-        let mut child = service_command(service, &path, protocol, Some(&self.hook_env(pusher)?))?
+        let mut child = service_command(service, &path, protocol, Some(&self.hook_env(pusher)?), self.push_max)?
             .arg("--stateless-rpc")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -335,15 +363,25 @@ impl Repositories {
             .spawn()?;
         let mut stdin = child.stdin.take().expect("a pipe");
         let stdout = child.stdout.take().expect("a pipe");
-        // The request goes in while the answer comes out; git ends when its input ends.
+        // The request goes in while the answer comes out; git ends when its input ends. A clone also ends with whoever
+        // reads it: counting its objects can take long, and git writes nothing meanwhile. A push goes to its end.
+        let (read, mut gone) = oneshot::channel();
         tokio::spawn(async move {
             let mut request = request;
-            let _ = tokio::io::copy(&mut request, &mut stdin).await;
-            let _ = stdin.shutdown().await;
-            drop(stdin);
-            let _ = child.wait().await;
+            let work = async {
+                let _ = tokio::io::copy(&mut request, &mut stdin).await;
+                let _ = stdin.shutdown().await;
+                drop(stdin);
+                let _ = child.wait().await;
+            };
+            tokio::select! {
+                () = work => {}
+                _ = &mut gone, if service == Service::UploadPack => {}
+                () = tokio::time::sleep(TRANSFER) => {}
+            }
+            // `git` ends with `child`, which is dropped here (`kill_on_drop`).
         });
-        Ok(stdout)
+        Ok(Answer { stdout, _read: read })
     }
 
     /// A service for a client that speaks to it directly – over SSH, where `sshd` connects the client to the command's
@@ -355,7 +393,7 @@ impl Repositories {
         protocol: Option<&str>,
         pusher: Option<&str>,
     ) -> Result<std::process::Command, GitError> {
-        std_service_command(service, &self.find(repo)?, protocol, Some(&self.hook_env(pusher)?))
+        std_service_command(service, &self.find(repo)?, protocol, Some(&self.hook_env(pusher)?), self.push_max)
     }
 
     /// What the hooks of a push are told: the server's key and who pushes (an account's handle, checked) – or
@@ -433,14 +471,16 @@ fn push_id() -> String {
     format!("{nanos:016x}-{:x}-{count:x}", std::process::id())
 }
 
-/// A service on a repository; pushes are checked (`receive.fsckObjects`). `hooks`: what the hooks are told.
+/// A service on a repository; pushes are checked (`receive.fsckObjects`) and no larger than `push_max`. `hooks`: what the
+/// hooks are told.
 fn service_command(
     service: Service,
     path: &Path,
     protocol: Option<&str>,
     hooks: Option<&HookEnv>,
+    push_max: Option<u64>,
 ) -> Result<Command, GitError> {
-    Ok(Command::from(std_service_command(service, path, protocol, hooks)?))
+    Ok(Command::from(std_service_command(service, path, protocol, hooks, push_max)?))
 }
 
 fn std_service_command(
@@ -448,6 +488,7 @@ fn std_service_command(
     path: &Path,
     protocol: Option<&str>,
     hooks: Option<&HookEnv>,
+    push_max: Option<u64>,
 ) -> Result<std::process::Command, GitError> {
     let mut command = std_git();
     for name in HOOK_VARIABLES {
@@ -456,7 +497,12 @@ fn std_service_command(
     if let Some(hooks) = hooks {
         hooks.tell(&mut command);
     }
-    command.args(["-c", "receive.fsckObjects=true", service.command()]).arg(path);
+    command.args(["-c", "receive.fsckObjects=true"]);
+    if let Some(max) = push_max {
+        // To git, 0 is no limit.
+        command.arg("-c").arg(format!("receive.maxInputSize={}", max.max(1)));
+    }
+    command.arg(service.command()).arg(path);
     if let Some(protocol) = protocol {
         // Passed on to git as GIT_PROTOCOL, so only what the protocol knows: `key=value` pairs separated by colons.
         let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '=' | ':' | '-' | '_' | '.');

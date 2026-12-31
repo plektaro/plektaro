@@ -257,6 +257,7 @@ pub(crate) async fn put_file(
     let (repo, _) = may(&shared, &method, &headers, &owner, &name, Permission::Write).await?;
     let size = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
     let size = size.ok_or_else(|| ApiError(StatusCode::LENGTH_REQUIRED, "send the file's length".into()))?;
+    shared.git()?.room_for(&owner, size).await?;
     let content = body.into_data_stream().map_err(|error| error.to_string());
     Ok(Json(kept(&shared)?.put(&repo, &tag, &file, (&sha256, size), content).await?.into()))
 }

@@ -158,7 +158,7 @@ the server, its nightly backup, and SSH for the keys the plan of the cloud names
 2. **The machine**: plan one in a network, with the image as its recipe, your SSH key, a disk with room for the repositories and
    their backups, and the web address `code.example.org` at port 18100. TLS is uflosc's. A new network of uflosc leads to the
    internet only: if kernoid or the other machine for the backups has a private address, set what the network reaches outside to
-   everything (`"outside": "all"`).
+   everything (`"outside": "all"`). Set `services.plektaro.trustedProxies` to the address its gateway comes from ([Limits](#limits)).
 3. **The login**: put the application's secret into the file on the machine, then `systemctl restart plektaro`. Until then the
    server does not start. The image never holds a secret: whoever can read the hypervisor's files could read it.
 4. **Backups** go to the machine's own disk at first. Have them [copied to another machine](#a-copy-on-another-machine): uflosc
@@ -234,6 +234,40 @@ by a `pre-receive` hook that `serve` writes into every repository; `--no-rules` 
   to the same branch makes up for in the log, and otherwise `serve` within a few minutes, its jobs too.
 - **A restart of the service** lets the pushes that are under way finish. The unit in `setup/` and the module for NixOS stop
   only the server itself (`KillMode=mixed`), not the git it runs; a unit of your own should do the same.
+
+## Limits
+
+So that nobody takes the whole server – by mistake, such as a script that never stops, or on purpose:
+
+| Option of `serve` | Without it | What it limits |
+|---|---|---|
+| `--max-requests` | 50 | requests of one address in a second, after 1000 at once; then the answer is 429 |
+| `--max-git` | 32 | requests over HTTP that have git at work at the same time, one address a quarter of them; the others wait up to 30 seconds, then the answer is 503 |
+| `--max-push` | 2048 MiB | one push, over HTTP and SSH |
+| `--max-owner` | 51200 MiB | what is kept for one person or organisation: repositories as they are on disk, and the files of Git LFS, releases and jobs |
+
+0 is no limit. Each is also a variable (`PLEKTARO_MAX_REQUESTS` and so on), and on NixOS `services.plektaro.limits`. A single
+large file has `--max-blob-size`, without a limit of its own unless you set one.
+
+**Behind a proxy, say which one.** The server counts addresses, and believes `X-Forwarded-For` only of the proxies in
+`--trusted-proxies` (`PLEKTARO_TRUSTED_PROXIES`, `services.plektaro.trustedProxies`): without it those on the same machine. If yours
+is elsewhere, as with uflosc or a load balancer, name its network – else all people share the limits of one address. The server says
+so once in its log, with the address. Name nothing people could come from themselves: whoever is trusted can claim any address.
+
+- **An owner with nothing left** can still read everything. Pushes, large files, files of releases and new repositories are
+  refused, with the reason. Removing a release gives its room back; otherwise raise the limit and restart. **If an owner already has
+  more than 50 GiB, raise it before an update from 0.2.**
+- Several pushes at the same time may go over an owner's limit, each by no more than what was left when it began. Merges on the
+  server and what the operator does (`import`, `convert`) are not held to it.
+- Many people behind one address, such as an office, share its limits: raise them if they see 429 or 503.
+- An IPv6 network of 64 bits counts as one address. Each instance of a server counts for itself.
+- A clone ends when whoever asked for it is gone. A clone or push over HTTP ends when nothing of its request came for a minute,
+  and in any case after six hours.
+
+**OPEN:** a limit of its own for one owner; somebody who takes the answer of a clone very slowly, and so holds one place for up to six
+hours; the number of connections, and of Git's processes over SSH – there sshd's
+`MaxStartups` and `PerSourceMaxStartups` limit only who has not logged in yet; how many runs of jobs wait and how much of their
+logs is kept.
 
 ## Backup and restore
 

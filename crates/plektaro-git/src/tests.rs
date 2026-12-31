@@ -58,3 +58,26 @@ fn git_versions_are_read() {
     assert_eq!(version("hg 6.0"), None);
     assert!((2, 54) < GIT_MIN && (2, 55) >= GIT_MIN && (3, 0) >= GIT_MIN);
 }
+
+#[tokio::test]
+async fn a_clone_ends_with_its_reader_and_a_push_does_not() {
+    let repositories = Repositories::open(scratch()).unwrap();
+    let repo = Repo::new("ada", "notes").unwrap();
+    repositories.create(&repo).await.unwrap();
+    // A client that has sent nothing yet; its half of the pipe ends when the service lets go of the other.
+    let started = async |service| {
+        let (client, request) = tokio::io::duplex(64);
+        (client, repositories.serve(&repo, service, None, None, request, false).await.unwrap())
+    };
+    let ends = async |mut client: tokio::io::DuplexStream| {
+        let mut rest = Vec::new();
+        let end = tokio::io::AsyncReadExt::read_to_end(&mut client, &mut rest);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async { end.await.is_ok() }).await.is_ok()
+    };
+    let (client, answer) = started(Service::UploadPack).await;
+    drop(answer);
+    assert!(ends(client).await);
+    let (client, answer) = started(Service::ReceivePack).await;
+    drop(answer);
+    assert!(!ends(client).await);
+}

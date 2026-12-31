@@ -119,6 +119,19 @@ async fn allowed(
     Ok((repo, lfs))
 }
 
+/// Refuses `size` more bytes if the repository's owner may not have them.
+#[allow(clippy::result_large_err, reason = "the refusal is the response, sent once")]
+async fn room_for(shared: &Shared, repo: &Repo, size: u64) -> Result<(), Response> {
+    let checked = match shared.git() {
+        Ok(git) => git.room_for(&repo.owner, size).await,
+        Err(error) => Err(error),
+    };
+    match checked {
+        Ok(()) => Ok(()),
+        Err(error) => Err(as_lfs(crate::git_error(error)).await),
+    }
+}
+
 /// Where the client reached this server: its host, and the scheme a proxy in front of it names.
 pub(crate) fn base(headers: &HeaderMap) -> Option<String> {
     let host = headers.get(header::HOST)?.to_str().ok()?;
@@ -168,6 +181,14 @@ pub(crate) async fn batch(
         credentials.insert("Authorization".to_owned(), value.to_owned());
     }
     let mut objects = Vec::with_capacity(request.objects.len());
+    // What is left for the owner when all before were sent.
+    let mut room = match shared.git() {
+        Ok(git) if access != Permission::Read => match git.room(&repo.owner).await {
+            Ok(room) => room,
+            Err(error) => return as_lfs(crate::git_error(error)).await,
+        },
+        _ => None,
+    };
     for Pointer { oid, size } in request.objects {
         let mut answer =
             ObjectAnswer { oid: oid.clone(), size, authenticated: true, actions: BTreeMap::new(), error: None };
@@ -214,6 +235,14 @@ pub(crate) async fn batch(
                     answer.error = fail(413, format!("this server takes objects of up to {max} bytes"));
                     objects.push(answer);
                     continue;
+                }
+                if let Some(left) = &mut room {
+                    if size > *left {
+                        answer.error = fail(507, format!("{} has no room left on this server", repo.owner));
+                        objects.push(answer);
+                        continue;
+                    }
+                    *left -= size;
                 }
                 let through_server =
                     Action { href: object_url(&oid), header: credentials.clone(), expires_in: LINKS_HOLD.as_secs() };
@@ -268,6 +297,9 @@ pub(crate) async fn upload(
     let Some(size) = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok()) else {
         return refusal(StatusCode::LENGTH_REQUIRED, "send the object's length");
     };
+    if let Err(full) = room_for(&shared, &repo, size).await {
+        return full;
+    }
     let stream = body.into_data_stream().map_err(|error| error.to_string());
     match lfs.put(&repo, &oid, size, stream).await {
         Ok(()) => StatusCode::OK.into_response(),
@@ -307,6 +339,9 @@ pub(crate) async fn verify(
     };
     if pointer.oid != oid {
         return refusal(StatusCode::UNPROCESSABLE_ENTITY, "the object differs from the one in the path");
+    }
+    if let Err(full) = room_for(&shared, &repo, pointer.size).await {
+        return full;
     }
     match lfs.verify(&repo, &oid, pointer.size).await {
         Ok(()) => StatusCode::OK.into_response(),

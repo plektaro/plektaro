@@ -18,6 +18,11 @@ serve
   --blobs env=PLEKTARO_BLOBS
   --max-blob-size
   --no-blob-links switch
+  --max-push env=PLEKTARO_MAX_PUSH default=2048
+  --max-owner env=PLEKTARO_MAX_OWNER default=51200
+  --max-requests env=PLEKTARO_MAX_REQUESTS default=50
+  --max-git env=PLEKTARO_MAX_GIT default=32
+  --trusted-proxies env=PLEKTARO_TRUSTED_PROXIES default=127.0.0.0/8,::1/128
   --keep-results env=PLEKTARO_KEEP_RESULTS default=30
   --backup-within env=PLEKTARO_BACKUP_WITHIN
   --backup-copies switch env=PLEKTARO_BACKUP_COPIES

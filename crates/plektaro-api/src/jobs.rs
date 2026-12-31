@@ -742,6 +742,10 @@ pub(crate) async fn put_result(
         Some(_) => {}
         None => return Err(ApiError(StatusCode::CONFLICT, "no runner of this token has the job".into())),
     }
+    // The account of a token for deployments has more to its name than the owner's.
+    let owner = account.split('#').next().unwrap_or_default();
+    let size = from.headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse().ok()).unwrap_or(0);
+    shared.git()?.room_for(owner, size).await?;
     let _place = RESULTS.acquire().await.expect("never closed");
     pass_on(&shared, from, Body::from_stream(while_sent(body.into_data_stream()))).await
 }

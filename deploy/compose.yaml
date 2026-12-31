@@ -18,6 +18,8 @@ services:
       # PLEKTARO_OIDC_CLIENT_SECRET_FILE; uid 65532 has to be able to read it.
       # PLEKTARO_OIDC_ISSUER: https://id.example.org
       # PLEKTARO_OIDC_CLIENT_ID: plektaro
+      # A proxy on this machine reaches the container from an address of Docker's networks. Nobody else reaches the port below.
+      PLEKTARO_TRUSTED_PROXIES: 127.0.0.0/8,::1/128,172.16.0.0/12,192.168.0.0/16
       # Instead of SQLite:
       # PLEKTARO_DATABASE_URL: postgres://plektaro:…@db/plektaro
     ports:

@@ -37,7 +37,14 @@ let
       # Read by systemd as root, so that the file need not be the server's.
       PLEKTARO_OIDC_CLIENT_SECRET_FILE = "%d/oidc-secret";
     }
-    // optionalAttrs (cfg.scim.tokenFile != null) { PLEKTARO_SCIM_TOKEN_FILE = "%d/scim-token"; };
+    // optionalAttrs (cfg.scim.tokenFile != null) { PLEKTARO_SCIM_TOKEN_FILE = "%d/scim-token"; }
+    // {
+      PLEKTARO_MAX_PUSH = toString cfg.limits.push;
+      PLEKTARO_MAX_OWNER = toString cfg.limits.owner;
+      PLEKTARO_MAX_REQUESTS = toString cfg.limits.requests;
+      PLEKTARO_MAX_GIT = toString cfg.limits.git;
+      PLEKTARO_TRUSTED_PROXIES = lib.concatStringsSep "," cfg.trustedProxies;
+    };
 
   hardening = {
     User = cfg.user;
@@ -150,6 +157,39 @@ in
       default = null;
       example = "s3://plektaro";
       description = "Where large files (Git LFS) are kept; without it, the server's folder.";
+    };
+
+    # What each is for: docs/server.md, "Limits". 0 is no limit.
+    limits = {
+      push = mkOption {
+        type = types.ints.u32;
+        default = 2048;
+        description = "The largest push, in MiB.";
+      };
+      owner = mkOption {
+        type = types.ints.u32;
+        default = 51200;
+        description = "How much is kept for one person or organisation, in MiB.";
+      };
+      requests = mkOption {
+        type = types.ints.u32;
+        default = 50;
+        description = "Requests of one address in a second, after 1000 at once.";
+      };
+      git = mkOption {
+        type = types.ints.u32;
+        default = 32;
+        description = "Requests over HTTP that have git at work at once, one address a quarter of them.";
+      };
+    };
+
+    trustedProxies = mkOption {
+      type = types.listOf types.str;
+      default = [
+        "127.0.0.0/8"
+        "::1/128"
+      ];
+      description = "The networks of the proxies that say in X-Forwarded-For who asks.";
     };
 
     environmentFile = mkOption {

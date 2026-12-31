@@ -16,8 +16,15 @@ What changes from release to release, newest first. The format follows
   server](docs/server.md#when-the-provider-keeps-someone-out)). Until now the operator had to block them here as well. The database gets a table
   and a view, by itself. `scim` is no handle any more; an account that has it keeps it.
 
+- **Limits against abuse:** requests of one address (`--max-requests`, 50 a second), requests that have git at work at once (`--max-git`, 32),
+  the size of a push (`--max-push`, 2 GiB) and what one person or organisation may have (`--max-owner`, 50 GiB). 0 is no limit
+  ([Limits](docs/server.md#limits)). **Before the update:** if an owner has more than 50 GiB, raise `--max-owner`, or their pushes are
+  refused; if your proxy is on another machine, name it in `--trusted-proxies`, or all people share the limits of one address.
+
 ### Changed
 
+- A clone whose reader is gone no longer keeps git at work on the server, and no clone or push over HTTP goes on after a minute in which
+  nothing of its request came, or longer than six hours.
 - **RFC 0002** says what the server already does: which runners a deployment is bound to and when that is decided, the limits of a job
   file, which times of a schedule are left out, and who counts as having asked for a deployment. Nothing works differently.
 

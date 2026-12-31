@@ -24,8 +24,8 @@ use kernoid_runtime::{
 use plektaro_api::{LoginSettings, Mode};
 use plektaro_service::{
     Accounts, Answer, DeployOutcome, DeployRequest, Device, Import, Jobs, LocalWork, Outcome, Payload, RefChange,
-    RuleSet, Run, ServerPush, Workspace, authorized_key, default_key_file, import, keep_merged, load_device,
-    merge_remote_log, new_device, note_push, post_receive, pre_receive, push_done, report_deployment,
+    RuleSet, Run, ServerPush, Storage, StorageLimits, Workspace, authorized_key, default_key_file, import, keep_merged,
+    load_device, merge_remote_log, new_device, note_push, post_receive, pre_receive, push_done, report_deployment,
     request_deployment, server_key_file, ssh_command, start_jobs, wait_for_approval,
 };
 
@@ -116,6 +116,24 @@ kernoid_runtime::commands! {
             /// and send them from and to S3 directly, with links the server signs.
             #[arg(long)]
             no_blob_links: bool,
+            /// The largest push over HTTP or SSH, in MiB as it is sent; 0 is no limit.
+            #[arg(long, env = "PLEKTARO_MAX_PUSH", default = "2048", value_name = "MIB")]
+            max_push: u32,
+            /// How much the server keeps for one owner, a person or an organisation, in MiB: repositories, and the files of
+            /// Git LFS, releases and jobs; 0 is no limit.
+            #[arg(long, env = "PLEKTARO_MAX_OWNER", default = "51200", value_name = "MIB")]
+            max_owner: u32,
+            /// How many requests one address may send in a second, after 1000 at once; 0 is no limit.
+            #[arg(long, env = "PLEKTARO_MAX_REQUESTS", default = "50")]
+            max_requests: u32,
+            /// How many requests over HTTP have git at work at the same time – one address a quarter of them –; the others
+            /// wait up to half a minute. 0 is no limit.
+            #[arg(long, env = "PLEKTARO_MAX_GIT", default = "32")]
+            max_git: u32,
+            /// The proxies in front of the server, as networks with commas between them: only what these say in
+            /// X-Forwarded-For is believed.
+            #[arg(long, env = "PLEKTARO_TRUSTED_PROXIES", default = "127.0.0.0/8,::1/128", value_name = "NETWORKS")]
+            trusted_proxies: String,
             /// How many days the server keeps what jobs built (RFC 0002, 7), in the same place as large files.
             #[arg(long, env = "PLEKTARO_KEEP_RESULTS", default = "30", value_name = "DAYS")]
             keep_results: NonZeroU32,
@@ -741,6 +759,11 @@ fn main() -> Result<()> {
             blobs,
             max_blob_size,
             no_blob_links,
+            max_push,
+            max_owner,
+            max_requests,
+            max_git,
+            trusted_proxies,
             keep_results,
             backup_within,
             backup_copies,
@@ -765,6 +788,16 @@ fn main() -> Result<()> {
             if adopted > 0 {
                 eprintln!("plektaro: {adopted} repositories on disk are now in the database, as public ones");
             }
+            let storage = StorageLimits { push: u64::from(max_push) << 20, owner: u64::from(max_owner) << 20 };
+            storage.tell(&data)?;
+            let workspace = workspace.with_storage(Storage::new(storage, &data, accounts.database().clone()));
+            let limits = plektaro_api::Limits {
+                requests_per_second: max_requests,
+                burst: 1000,
+                git: max_git as usize,
+                proxies: plektaro_api::networks(&trusted_proxies)
+                    .map_err(|error| format_err!("--trusted-proxies: {error}"))?,
+            };
             let results = plektaro_service::Blobs::open_results(&data, blobs.as_deref())?;
             let release_files =
                 plektaro_service::Blobs::open_releases(&data, blobs.as_deref())?.with_max_size(max_blob_size);
@@ -828,7 +861,17 @@ fn main() -> Result<()> {
             let ready = |address: std::net::SocketAddr| println!("plektaro at http://{address} – Ctrl-C ends");
             let (lfs, pulls, releases) = (Some(lfs), Some(pulls), Some(releases));
             runtime.block_on(plektaro_api::serve(
-                workspace, mode, lfs, pulls, jobs, releases, directory, host, port, ready,
+                workspace,
+                mode,
+                lfs,
+                pulls,
+                jobs,
+                releases,
+                directory,
+                Some(limits),
+                host,
+                port,
+                ready,
             ))?;
         }
         Command::Account { what: Account { data, database, what } } => {

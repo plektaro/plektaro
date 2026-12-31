@@ -31,6 +31,7 @@ kernoid-auth.workspace = true
 kernoid-embed = { workspace = true, features = ["axum"] }
 kernoid-codec = { workspace = true, features = ["base64"] }
 kernoid-platform.workspace = true
+kernoid-runtime = { workspace = true, features = ["net", "serve"] }
 futures-util.workspace = true
 jiff.workspace = true
 

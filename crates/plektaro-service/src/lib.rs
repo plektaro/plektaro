@@ -40,13 +40,14 @@ pub use plektaro_core::{
     verify::{Answer, Deployment, GivenApproval, KnownKey, Outcome, Proposal, Verifier},
 };
 use plektaro_git::Repositories;
-pub use plektaro_git::{GitError, Output, Service, browse, import::Pointer, merge};
+pub use plektaro_git::{GitError, Output, Service, TRANSFER, browse, import::Pointer, merge};
 pub use pulls::{Comment, Place, Pull, PullError, PullState, Pulls, Review, Side, Signature, TEXT_MAX, Verdict};
 pub use releases::{
     NewRelease, RELEASES_PAGE, Release, ReleaseChange, ReleaseError, ReleaseFile, Releases, is_file_name,
 };
 pub use remote::{Access, Remote, day, printable, segment};
 pub use ssh::{SshRequest, authorized_key, ssh_command};
+pub use storage::{Storage, StorageLimits};
 pub use work::{
     LocalWork, RefChange, ServerPush, Taken, default_key_file, keep_merged, load_device, merge_remote_log, new_device,
     note_push, post_receive, pre_receive, push_done, server_key_file,
@@ -75,12 +76,16 @@ mod pushes;
 mod releases;
 mod remote;
 mod ssh;
+mod storage;
 mod work;
-use tokio::{io::AsyncRead, process::ChildStdout};
+use tokio::io::AsyncRead;
 
 /// Why a command did not happen.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
+    /// An owner has as much as the server keeps for one.
+    #[error("{0} has no room left: this server keeps {1} MiB for each owner")]
+    Full(String, u64),
     /// A name that is not valid.
     #[error(transparent)]
     Name(#[from] NameError),
@@ -139,7 +144,7 @@ impl Workspace {
     pub fn open(folder: impl Into<PathBuf>) -> Result<Self, AppError> {
         let folder = folder.into();
         let repositories = Repositories::open(&folder)?;
-        Ok(Workspace { git: Some(Git { repositories }), folder: Some(folder), backups: None })
+        Ok(Workspace { git: Some(Git { repositories, storage: None }), folder: Some(folder), backups: None })
     }
 
     /// A workspace whose repositories live in `folder` and whose every push is checked by `program`
@@ -157,7 +162,7 @@ impl Workspace {
             return Err(error);
         }
         let repositories = Repositories::open(&folder)?.with_hook(program)?.with_server_key(key);
-        Ok(Workspace { git: Some(Git { repositories }), folder: Some(folder), backups: None })
+        Ok(Workspace { git: Some(Git { repositories, storage: None }), folder: Some(folder), backups: None })
     }
 
     /// A workspace for the operator's commands on a server's `folder`: what they make there is checked by `program` as
@@ -168,15 +173,21 @@ impl Workspace {
         if server_key_file(&folder).exists() {
             repositories = repositories.with_hook_for_new(program);
         }
-        Ok(Workspace { git: Some(Git { repositories }), folder: Some(folder), backups: None })
+        Ok(Workspace { git: Some(Git { repositories, storage: None }), folder: Some(folder), backups: None })
     }
 
     /// Tells the hooks which database the server's is – `url`, if it is PostgreSQL –, so that a push starts jobs.
     pub fn with_jobs(mut self, url: Option<&str>) -> Result<Self, AppError> {
         if let (Some(git), Some(folder)) = (self.git.take(), &self.folder) {
-            self.git = Some(Git { repositories: git.repositories.with_hook_env(hook_env(folder, url)?) });
+            self.git = Some(Git { repositories: git.repositories.with_hook_env(hook_env(folder, url)?), ..git });
         }
         Ok(self)
+    }
+
+    /// Holds owners to what `storage` lets them have. The operator's own commands are not held to it.
+    pub fn with_storage(mut self, storage: Storage) -> Self {
+        self.git = self.git.map(|git| Git { storage: Some(storage), ..git });
+        self
     }
 
     /// The server's key, if it has one: what a work adds as a key of its own (`key_added` with the handle `work`).
@@ -221,7 +232,7 @@ fn hook_env(data: &Path, url: Option<&str>) -> Result<Vec<(&'static str, String)
 /// told its folder. What it did, to tell the pusher.
 pub async fn start_jobs(repo: &Path, changes: &[RefChange], pusher: Option<&str>) -> Result<Vec<String>, AppError> {
     let Some(data) = std::env::var_os("PLEKTARO_DATA").map(PathBuf::from) else { return Ok(Vec::new()) };
-    let git = Git { repositories: Repositories::open(&data)? };
+    let git = Git { repositories: Repositories::open(&data)?, storage: None };
     // `<owner>/<name>.git` in the folder.
     let part = |path: Option<&Path>| path.and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(str::to_owned);
     let (Some(owner), Some(name)) = (part(repo.parent()), part(Some(repo))) else { return Ok(Vec::new()) };
@@ -280,12 +291,31 @@ async fn blocking<T: Send + 'static>(
 #[derive(Debug, Clone)]
 pub struct Git {
     repositories: Repositories,
+    /// What the owners may have; without it, anything.
+    storage: Option<Storage>,
 }
 
 impl Git {
+    /// How many bytes `owner` may still have; none: any number.
+    pub async fn room(&self, owner: &str) -> Result<Option<u64>, AppError> {
+        match &self.storage {
+            Some(storage) => storage.room(owner).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Refuses `size` more bytes for `owner` if that is more than they may have.
+    pub async fn room_for(&self, owner: &str, size: u64) -> Result<(), AppError> {
+        match &self.storage {
+            Some(storage) => storage.check(owner, size).await,
+            None => Ok(()),
+        }
+    }
+
     /// Makes an empty repository.
     pub async fn create_repo(&self, owner: &str, name: &str) -> Result<Repo, AppError> {
         let repo = Repo::new(owner, name)?;
+        self.room_for(owner, 0).await?;
         self.repositories.create(&repo).await?;
         Ok(repo)
     }
@@ -320,8 +350,12 @@ impl Git {
         pusher: Option<&str>,
         request: impl AsyncRead + Send + Unpin + 'static,
         gzip: bool,
-    ) -> Result<ChildStdout, AppError> {
-        Ok(self.repositories.serve(&Repo::new(owner, name)?, service, protocol, pusher, request, gzip).await?)
+    ) -> Result<plektaro_git::Answer, AppError> {
+        let mut repositories = self.repositories.clone();
+        if let (Service::ReceivePack, Some(storage)) = (service, &self.storage) {
+            repositories = repositories.with_push_max(storage.push(owner).await?);
+        }
+        Ok(repositories.serve(&Repo::new(owner, name)?, service, protocol, pusher, request, gzip).await?)
     }
 
     /// The branches and tags of a repository. Who may read it is the caller's to check, here and below.

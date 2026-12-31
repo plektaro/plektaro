@@ -25,7 +25,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
-use http_body_util::BodyExt;
+use futures_util::StreamExt;
 pub use kernoid_auth::sessions::{MemorySessions, Sessions};
 use kernoid_auth::{relying::Principal, relying::RelyingParty};
 pub use kernoid_auth::{relying::Settings as LoginSettings, web::Auth as Login};
@@ -47,6 +47,7 @@ pub use browse::RefsView;
 pub use deployments::{DeploymentState, DeploymentView, DeploymentsView};
 pub use issues::{IssueDetailView, IssueStateView, IssueView};
 pub use jobs::JobRunView;
+pub use limits::{Limits, networks};
 pub use pulls::{CheckStateView, CompareView, PullDetailView, PullView, StateView, VerdictView};
 pub use releases::{ReleaseFileView, ReleaseView};
 pub use scim::Directory;
@@ -247,6 +248,7 @@ impl From<AppError> for ApiError {
                 eprintln!("plektaro: {error}");
                 return ApiError(StatusCode::INTERNAL_SERVER_ERROR, "the server's store of files failed".into());
             }
+            AppError::Full(..) => StatusCode::INSUFFICIENT_STORAGE,
             AppError::NoRepositories => StatusCode::SERVICE_UNAVAILABLE,
             AppError::Account(
                 AccountError::Handle(_)
@@ -859,6 +861,12 @@ async fn info_refs(
     if let Err(refusal) = git_allowed(&shared, &headers, &owner, &name, service).await {
         return refusal;
     }
+    // A push is refused here: of what is said later git shows the status alone.
+    if let (Service::ReceivePack, Ok(git)) = (service, shared.git())
+        && let Err(full) = git.room_for(&owner, 0).await
+    {
+        return git_error(full);
+    }
     let advertised = match shared.git() {
         Ok(git) => git.advertise(&owner, repo_name(&name), service, git_protocol(&headers)).await,
         Err(error) => Err(error),
@@ -915,11 +923,10 @@ async fn git_rpc(
     };
     let (reader, mut writer) = tokio::io::simplex(64 << 10);
     tokio::spawn(async move {
-        let mut body = body;
-        while let Some(Ok(frame)) = body.frame().await {
-            if let Some(data) = frame.data_ref()
-                && writer.write_all(data).await.is_err()
-            {
+        // Whoever sends nothing for a while holds a place for `git` for nothing: that is the end then.
+        let mut body = plektaro_service::while_sent(body.into_data_stream());
+        while let Some(Ok(data)) = body.next().await {
+            if writer.write_all(&data).await.is_err() {
                 return;
             }
         }
@@ -1115,7 +1122,8 @@ pub fn router_full(
 
 /// Serves a workspace at `host` and `port` until interrupted (Ctrl-C, or SIGTERM as an orchestrator sends it) – then
 /// takes no new connections and finishes the requests it has; `ready` is told the address. An open server only
-/// listens on the device itself. Looks after the `jobs` meanwhile, and takes from the provider's `directory` who is active.
+/// listens on the device itself. Looks after the `jobs` meanwhile, takes from the provider's `directory` who is active, and
+/// holds every address to the `limits`.
 #[allow(clippy::too_many_arguments, reason = "each is one part of the server")]
 pub async fn serve(
     workspace: Workspace,
@@ -1125,6 +1133,7 @@ pub async fn serve(
     jobs: Option<Jobs>,
     releases: Option<Releases>,
     directory: Option<Directory>,
+    limits: Option<Limits>,
     host: IpAddr,
     port: u16,
     ready: impl FnOnce(SocketAddr),
@@ -1154,7 +1163,11 @@ pub async fn serve(
     if let Some(directory) = directory {
         router = router.merge(directory.routes());
     }
-    axum::serve(listener, router).with_graceful_shutdown(stop).await
+    if let Some(limits) = limits {
+        router = limits.around(router);
+    }
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    axum::serve(listener, service).with_graceful_shutdown(stop).await
 }
 
 /// When the program is asked to stop: Ctrl-C, or SIGTERM where there are signals.
@@ -1187,6 +1200,7 @@ mod deployments;
 mod issues;
 mod jobs;
 mod lfs;
+mod limits;
 mod pulls;
 mod releases;
 mod scim;
