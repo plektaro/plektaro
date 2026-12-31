@@ -30,10 +30,14 @@
       inputs.kernoid.follows = "kernoid";
     };
     released = {
-      url = "https://github.com/plektaro/plektaro/archive/refs/tags/v0.1.0.tar.gz";
+      url = "https://github.com/plektaro/plektaro/archive/refs/tags/v0.2.1.tar.gz";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.rust-overlay.follows = "rust-overlay";
       inputs.kernoid.follows = "kernoid";
+      inputs.aktujo.follows = "aktujo";
+      inputs.uflosc.follows = "uflosc";
+      # What it was tested to update from is not needed here.
+      inputs.released.follows = "";
     };
   };
 
@@ -76,17 +80,6 @@
             };
           }
           // arguments
-        );
-      # The program of the last release. The hash v0.1.0 names for the web app's packages is that of ARM64.
-      release =
-        system:
-        released.packages.${system}.plektaro.overrideAttrs (
-          old:
-          lib.optionalAttrs (system == "x86_64-linux") {
-            pnpmDeps = old.pnpmDeps.overrideAttrs {
-              outputHash = "sha256-iI/GjnhD85Rwn82Wm76/8yAqELkkO7ecIhJxlSPC6v0=";
-            };
-          }
         );
     in
     {
@@ -176,14 +169,14 @@
           login = test ./nix/test-login.nix [ kernoid.nixosModules.kernoid ];
           together = test (import ./nix/test-together.nix {
             aktujo = build linux ./nix/test-aktujo.nix { src = aktujo; };
-            released = release linux;
+            released = released.packages.${linux}.plektaro;
           }) [ kernoid.nixosModules.kernoid ];
         }
         // lib.optionalAttrs (system == linux) {
           uflosc = test (import ./nix/test-uflosc.nix {
             inherit uflosc;
             machine = self.lib.machine linux;
-            released = release linux;
+            released = released.packages.${linux}.plektaro;
           }) [ kernoid.nixosModules.kernoid ];
         }
       );

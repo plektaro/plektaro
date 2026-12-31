@@ -122,9 +122,9 @@ path:../plain#checks.<system>.<name>`.
   and the end of a session at kernoid that ends plektaro's.
 - `together` – kernoid, [aktujo](https://aktujo.dev), plektaro and a runner on four machines, two people at a fifth: one login
   for both programs, changes that go from a branch over a job and a signed review to `main` and, once approved, into a
-  deployment with its secret; a tag that becomes a release once approved; the update from 0.1.0 and the way back; each server lost and restored.
+  deployment with its secret; a tag that becomes a release once approved; the update from 0.2.1 and the way back; each server lost and restored.
 - `uflosc` – plektaro as a machine [on uflosc](#on-uflosc): a login with kernoid, a push over the web address, the update from
-  0.1.0, an import, a restart of the hypervisor, and a machine from a new image that takes over with the encrypted backup. On
+  0.2.1, an import, a restart of the hypervisor, and a machine from a new image that takes over with the encrypted backup. On
   Linux only: it needs KVM inside KVM.
 
 **OPEN:** running them in CI; S3; x86-64; public addresses – in the last two tests the machines have private ones, so the
