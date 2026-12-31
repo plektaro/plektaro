@@ -42,7 +42,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
-    AppError, Git, Moved,
+    AppError, Git, Moved, StorageLimits,
     accounts::now,
     blobs::BlobError,
     blocking,
@@ -79,6 +79,9 @@ pub enum JobError {
     /// What was given is not valid.
     #[error("{0}")]
     Invalid(String),
+    /// As many runs of an owner are not over as the server allows.
+    #[error("{0} has {1} runs that are not over, as many as the server allows: let some end, or stop them")]
+    Full(String, u64),
     /// The key that seals the secrets.
     #[error("the server's key for secrets: {0}")]
     Key(String),
@@ -423,6 +426,7 @@ macro_rules! change {
     };
 }
 
+mod logs;
 mod pulls;
 mod results;
 mod schedules;
@@ -478,6 +482,7 @@ pub struct Jobs {
     stopping: CancellationToken,
     /// Where the results of jobs are; none if this one is not for that, as in a hook.
     results: Option<Kept>,
+    limits: StorageLimits,
 }
 
 impl std::fmt::Debug for Jobs {
@@ -501,7 +506,30 @@ impl Jobs {
             news: Arc::default(),
             stopping: CancellationToken::new(),
             results: None,
+            limits: StorageLimits::default(),
         })
+    }
+
+    /// With limits for the runs and logs of each owner.
+    pub fn with_limits(self, limits: StorageLimits) -> Self {
+        Jobs { limits, ..self }
+    }
+
+    /// How many runs of an owner may be not over, for the database: without a limit more than there can be.
+    fn most_runs(&self) -> i64 {
+        match self.limits.runs {
+            0 => i64::MAX,
+            most => i64::try_from(most).unwrap_or(i64::MAX),
+        }
+    }
+
+    /// Whether as many runs of `owner` are not over as may be.
+    async fn is_full(&self, owner: &str) -> Result<bool, AppError> {
+        let open: i64 = with_pool!(&self.database, pool => {
+            sqlx::query_scalar("SELECT COUNT(*) FROM plektaro_open_runs WHERE owner = $1")
+                .bind(owner).fetch_one(pool).await.map_err(failed)?
+        });
+        Ok(open >= self.most_runs())
     }
 
     /// Where runners and people reach the server – once; what it was told first stays.
@@ -711,12 +739,12 @@ impl Jobs {
             moved.truncate(20);
         }
         for Moved { reference, commit, before } in moved {
+            // First, so that the runs of the commit before leave room for the new ones.
+            self.supersede(repo, &reference).await?;
             let mut started = Vec::new();
             if let Some(run) = self.start(repo, &reference, &commit, pusher, before.as_deref()).await? {
                 started.push((run, reference.clone()));
             }
-            // Before the pull requests, so that those of the commit before leave them room.
-            self.supersede(repo, &reference).await?;
             let mut left = 0;
             if let Some(head) = branch(&reference) {
                 for (pull, run) in self.start_due_pulls_of(repo, &head).await? {
@@ -825,6 +853,17 @@ impl Jobs {
             }
             Err(why) => (Vec::new(), Some(why)),
         };
+        let (jobs, error) = match jobs.is_empty() || !self.is_full(&repo.owner).await? {
+            true => (jobs, error),
+            false => {
+                let full = JobError::Full(repo.owner.clone(), self.limits.runs);
+                // Of a push, the run says so, and can be started again; the others are still to start, or a person is told.
+                match started {
+                    Started::Push { .. } => (Vec::new(), Some(full.to_string())),
+                    _ => return Err(full.into()),
+                }
+            }
+        };
         let (pull, selected, before) = match started {
             Started::Push { before } => (None, None, before.as_ref()),
             Started::Pull(pull) => (Some(pull), None, None),
@@ -885,8 +924,9 @@ impl Jobs {
                 .bind(started.as_str()).bind(selected).bind(before).execute(&mut *tx).await?;
                 for (position, (id, title, spec, environment, state)) in rows.iter().enumerate() {
                     sqlx::query(
-                        "INSERT INTO plektaro_jobs (id, owner, name, run, position, title, spec, environment, state, created)
-                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                        "INSERT INTO plektaro_jobs (id, owner, name, run, position, title, spec, environment, state, created,
+                             log_size)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0)",
                     )
                     .bind(id).bind(&repo.owner).bind(&repo.name).bind(number).bind(position as i64).bind(title)
                     .bind(spec).bind(environment).bind(*state).bind(at).execute(&mut *tx).await?;
@@ -1011,13 +1051,16 @@ impl Jobs {
 
     /// The lines of a job's log after the line `after`, at most 2000.
     pub async fn log(&self, repo: &Repo, run: i64, title: &str, after: i64) -> Result<Vec<JobLine>, AppError> {
-        let of: Option<Option<String>> = with_pool!(&self.database, pool => {
-            sqlx::query_scalar(
-                "SELECT queue_job FROM plektaro_jobs WHERE owner = $1 AND name = $2 AND run = $3 AND title = $4",
+        let of: Option<(Option<String>, bool, Option<i64>)> = with_pool!(&self.database, pool => {
+            sqlx::query_as(
+                "SELECT queue_job, log_removed, finished FROM plektaro_jobs WHERE owner = $1 AND name = $2 AND run = $3 AND title = $4",
             )
             .bind(&repo.owner).bind(&repo.name).bind(run).bind(title).fetch_optional(pool).await.map_err(failed)?
         });
-        if let Some(id) = of.flatten().and_then(|id| id.parse().ok()) {
+        if let Some((_, true, finished)) = of {
+            return Ok(if after < 1 { vec![logs::removed(finished.unwrap_or_default())] } else { Vec::new() });
+        }
+        if let Some(id) = of.and_then(|(id, ..)| id).and_then(|id| id.parse().ok()) {
             let lines = self.queue.logs(id, after, 2000).await.map_err(queue_failed)?;
             let line = |line: kernoid_platform::jobs::runner::LogView| JobLine {
                 seq: line.seq,
@@ -1586,6 +1629,9 @@ impl Jobs {
                 }
                 if let Err(error) = self.tidy_results().await {
                     eprintln!("plektaro: results: {error}");
+                }
+                if let Err(error) = self.measure_logs().await {
+                    eprintln!("plektaro: logs: {error}");
                 }
                 caught_up = Some(std::time::Instant::now());
             }
@@ -2341,6 +2387,96 @@ mod tests {
         // Opened again at a commit it had a run of, it gets none.
         jobs.pull_opened(&repo, 7, None).await.unwrap();
         assert!(!jobs.pull_waits(&repo, 7).await.unwrap() && of_pulls(&commits[1]).await.len() as i64 == many);
+
+        // No more runs of an owner than may be: a push says why it starts none, a person is told, and what was to start by
+        // itself does so once there is room.
+        change!(&jobs.database, "DELETE FROM plektaro_pulls WHERE owner = $1 AND number > 2", &owner).unwrap();
+        let few = jobs.clone().with_limits(StorageLimits { runs: 2, ..Default::default() });
+        let both = "[job.p]\nrun = 'true'\non = ['push', 'pull', 'manual', 'schedule']\nschedule = '41 4 * * 1'";
+        push(&repo, "refs/heads/main", CI_FILE, both).await;
+        jobs.plan_as_it_stands(&repo, None).await.unwrap();
+        let commit = push(&repo, "refs/heads/many", CI_FILE, both).await;
+        let moved = || vec![Moved { reference: "refs/heads/many".into(), commit: commit.clone(), before: None }];
+        let said = few.start_pushed(&repo, moved(), None).await.unwrap();
+        assert!(said.last().unwrap().starts_with("1 more pull requests"), "{said:?}");
+        assert_eq!(of_pulls(&commit).await, [1]);
+        let refused = few.start_job(&repo, "p", None, None).await.unwrap_err().to_string();
+        assert!(refused.contains("has 2 runs that are not over"), "{refused}");
+        let run = few.start(&repo, "refs/heads/many", &commit, None, None).await.unwrap().unwrap();
+        let run = few.run(&repo, run).await.unwrap();
+        assert!(run.jobs.is_empty() && run.error.unwrap().contains("has 2 runs that are not over"));
+        change!(&jobs.database, "DELETE FROM plektaro_schedules WHERE owner = $1 AND name = 'unlisted'", &owner)
+            .unwrap();
+        assert_eq!(planned().await.len(), 1);
+        let due = planned().await[0].1;
+        // The newest: only so many are listed.
+        let scheduled = async || timed_runs("41 4 * * 1").await.first().map(|run| run.number);
+        let before = scheduled().await;
+        few.start_due_at(due).await.unwrap();
+        few.start_due_pulls().await.unwrap();
+        assert_eq!((planned().await[0].1, scheduled().await), (due, before));
+        assert!(few.pull_waits(&repo, 2).await.unwrap());
+        over().await;
+        few.start_due_at(due).await.unwrap();
+        few.start_due_pulls().await.unwrap();
+        assert!(scheduled().await > before && planned().await[0].1 > due);
+        assert_eq!(of_pulls(&commit).await, [1, 2]);
+        assert!(few.is_full(&owner).await.unwrap() && !jobs.is_full(&owner).await.unwrap());
+        over().await;
+
+        // The logs of an owner take no more than they may: the oldest go, and one that has no room left says so.
+        let noted = async |job: Uuid, text: &str, seq: u64, of: &Jobs| {
+            let mut lines = vec![LogLine { seq, stream: Stream::Stdout, text: text.into() }];
+            of.make_room(job, &owner, &mut lines).await.unwrap();
+            queue.append_logs(job, &lines).await.unwrap();
+            of.measure_log(job).await.unwrap();
+        };
+        let logs = async |run: i64| -> Vec<String> {
+            jobs.log(&repo, run, "p", 0).await.unwrap().into_iter().map(|line| line.line).collect()
+        };
+        // As one from before the server measured them.
+        change!(&jobs.database, "UPDATE plektaro_jobs SET log_size = NULL WHERE owner = $1 AND run = 1", &owner)
+            .unwrap();
+        jobs.measure_logs().await.unwrap();
+        let before = jobs.logs_of(&owner).await.unwrap();
+        assert!(before > 0);
+        let kib = "x".repeat(1024);
+        let small = jobs.clone().with_limits(StorageLimits { logs: before as u64 + 3000, ..Default::default() });
+        let mut runs = Vec::new();
+        for _ in 0..2 {
+            let run = jobs.start_job(&repo, "p", None, None).await.unwrap();
+            let job = loop {
+                let claimed = queue.claim_for_runner(plain, &owner, LEASE).await.unwrap().unwrap();
+                if jobs.of_queue(claimed.id).await.unwrap().is_some_and(|row| row.run == run) {
+                    let Handed::With(_) = jobs.hand_over(&claimed).await else { panic!("not handed over") };
+                    break claimed.id;
+                }
+            };
+            runs.push((run, job));
+        }
+        let [(first, its), (second, others)] = runs[..] else { unreachable!() };
+        noted(its, &kib, 1, &small).await;
+        noted(its, &kib, 2, &small).await;
+        assert_eq!(jobs.logs_of(&owner).await.unwrap(), before + 2 * (1024 + 64));
+        finish(plain, its, End::Done).await;
+        // Those from before went first, then that of the first run.
+        let tight = jobs.clone().with_limits(StorageLimits { logs: 3000, ..Default::default() });
+        noted(others, &kib, 1, &tight).await;
+        assert_eq!(jobs.logs_of(&owner).await.unwrap(), 1024 + 64);
+        assert_eq!(logs(first).await, ["plektaro: this log was removed to make room for later ones"]);
+        assert!(jobs.log(&repo, first, "p", 1).await.unwrap().is_empty());
+        assert_eq!(jobs.run(&repo, first).await.unwrap().jobs[0].state, JobState::Done);
+        noted(others, &kib, 2, &tight).await;
+        // Another's runner changes nothing here.
+        let mut foreign = vec![LogLine { seq: 3, stream: Stream::Stdout, text: kib.clone() }];
+        tight.make_room(others, "another", &mut foreign).await.unwrap();
+        assert_eq!(foreign[0].text, kib);
+        for seq in 3..6 {
+            noted(others, &kib, seq, &tight).await;
+        }
+        let lines = logs(second).await;
+        assert!(lines.len() == 3 && lines[2].contains("the rest of this log is not kept"), "{lines:?}");
+        finish(plain, others, End::Done).await;
 
         // A server on the same database that lacks the repository does not hold up the one that has it.
         std::fs::write(work.join(CI_FILE), "[job.d]\nrun = 'true'\nenvironment = 'production'").unwrap();

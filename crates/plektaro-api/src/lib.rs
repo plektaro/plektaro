@@ -226,6 +226,7 @@ impl From<AppError> for ApiError {
             AppError::Issue(IssueError::Invalid(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             AppError::Jobs(JobError::NotFound(_)) => StatusCode::NOT_FOUND,
             AppError::Jobs(JobError::Invalid(_)) => StatusCode::UNPROCESSABLE_ENTITY,
+            AppError::Jobs(JobError::Full(..)) => StatusCode::CONFLICT,
             AppError::Jobs(JobError::Key(_)) => StatusCode::INTERNAL_SERVER_ERROR,
             AppError::Jobs(JobError::Blob(BlobError::NotFound)) => {
                 return ApiError(StatusCode::NOT_FOUND, "the file is missing from the store".into());

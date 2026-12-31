@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Runs of pull requests. As a branch moves, all that bring it are due; [`AT_ONCE`] of them have a run at the same time,
-//! and the others get theirs as those are over. Until then each says that its jobs are yet to start.
+//! and the others get theirs as those are over. So it is, too, with one whose owner has as many runs as the server allows. Until then each says that its jobs are yet to start.
 
 use plektaro_core::Repo;
 
-use super::{Jobs, PullOf, Started, failed};
+use super::{JobError, Jobs, PullOf, Started, failed};
 use crate::{AppError, accounts::now, database::with_pool};
 
 /// How many pull requests of one branch have a run that is not over, at most.
@@ -98,12 +98,13 @@ impl Jobs {
         };
         let due: Vec<DuePull> = with_pool!(&self.database, pool => {
             sqlx::query_as(
-                // Of each branch, the oldest that still fit beside those that have a run.
+                // Of each branch, the oldest that still fit beside those that have a run, unless the owner has as many as may be.
                 "SELECT owner, name, number, base, head, run_due, run_by FROM
                      (SELECT owner, name, number, base, head, run_due, run_by,
                          ROW_NUMBER() OVER (PARTITION BY owner, name, head ORDER BY number) AS place
                       FROM plektaro_pulls WHERE run_due <= $1 AND state = 'open'
-                         AND ($2 IS NULL OR (owner = $2 AND name = $3 AND head = $4))) AS due
+                         AND ($2 IS NULL OR (owner = $2 AND name = $3 AND head = $4))
+                         AND owner NOT IN (SELECT owner FROM plektaro_open_runs GROUP BY owner HAVING COUNT(*) >= $6)) AS due
                  WHERE place + (SELECT COUNT(*) FROM plektaro_runs r
                      WHERE r.owner = due.owner AND r.name = due.name AND r.reference = 'refs/heads/' || due.head
                      AND r.pull IS NOT NULL AND NOT r.superseded
@@ -111,7 +112,8 @@ impl Jobs {
                          AND j.run = r.number AND j.state NOT IN ('done', 'failed', 'cancelled', 'skipped'))) <= $5
                  ORDER BY place, run_due, number LIMIT 100",
             )
-            .bind(now()).bind(owner).bind(name).bind(head).bind(AT_ONCE).fetch_all(pool).await.map_err(failed)?
+            .bind(now()).bind(owner).bind(name).bind(head).bind(AT_ONCE).bind(self.most_runs())
+            .fetch_all(pool).await.map_err(failed)?
         });
         let mut started = Vec::new();
         for due in due {
@@ -126,6 +128,8 @@ impl Jobs {
                     started.extend(run.map(|run| (due.number, run)));
                     None
                 }
+                // It waits on.
+                Err(AppError::Jobs(JobError::Full(..))) => continue,
                 Err(error) => {
                     eprintln!(
                         "plektaro: the jobs of pull request #{} of {}/{}: {error}",

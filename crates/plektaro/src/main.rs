@@ -123,6 +123,12 @@ kernoid_runtime::commands! {
             /// Git LFS, releases and jobs; 0 is no limit.
             #[arg(long, env = "PLEKTARO_MAX_OWNER", default = "51200", value_name = "MIB")]
             max_owner: u32,
+            /// How many runs of one owner's jobs may wait or go on at the same time; 0 is no limit.
+            #[arg(long, env = "PLEKTARO_MAX_RUNS", default = "500")]
+            max_runs: u32,
+            /// How much is kept of the logs of one owner's jobs, in MiB; then the oldest go. 0 is no limit.
+            #[arg(long, env = "PLEKTARO_MAX_LOGS", default = "2048", value_name = "MIB")]
+            max_logs: u32,
             /// How many requests one address may send in a second, after 1000 at once; 0 is no limit.
             #[arg(long, env = "PLEKTARO_MAX_REQUESTS", default = "50")]
             max_requests: u32,
@@ -761,6 +767,8 @@ fn main() -> Result<()> {
             no_blob_links,
             max_push,
             max_owner,
+            max_runs,
+            max_logs,
             max_requests,
             max_git,
             trusted_proxies,
@@ -788,7 +796,12 @@ fn main() -> Result<()> {
             if adopted > 0 {
                 eprintln!("plektaro: {adopted} repositories on disk are now in the database, as public ones");
             }
-            let storage = StorageLimits { push: u64::from(max_push) << 20, owner: u64::from(max_owner) << 20 };
+            let storage = StorageLimits {
+                push: u64::from(max_push) << 20,
+                owner: u64::from(max_owner) << 20,
+                runs: u64::from(max_runs),
+                logs: u64::from(max_logs) << 20,
+            };
             storage.tell(&data)?;
             let workspace = workspace.with_storage(Storage::new(storage, &data, accounts.database().clone()));
             let limits = plektaro_api::Limits {
@@ -813,6 +826,7 @@ fn main() -> Result<()> {
                 true => None,
                 false => Some(
                     Jobs::open(workspace.git()?, accounts.database().clone(), &data)?
+                        .with_limits(storage)
                         .keep_results(results, Duration::from_secs(u64::from(keep_results.get()) * 24 * 3600)),
                 ),
             };

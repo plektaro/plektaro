@@ -247,7 +247,7 @@ pub async fn start_jobs(repo: &Path, changes: &[RefChange], pusher: Option<&str>
     let url =
         database_url(&data, std::env::var("PLEKTARO_DATABASE_URL").ok()).map_err(|e| AppError::Account(e.into()))?;
     let database = Database::open(&data, url.as_deref()).await.map_err(|e| AppError::Account(e.into()))?;
-    let jobs = Jobs::open(git, database, &data)?;
+    let jobs = Jobs::open(git, database, &data)?.with_limits(StorageLimits::told(&data).map_err(GitError::from)?);
     if plans {
         jobs.plan(&repo, changes, pusher).await?;
     }

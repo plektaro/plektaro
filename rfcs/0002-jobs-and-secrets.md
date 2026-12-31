@@ -217,7 +217,7 @@ A job in a container has no `PLEKTARO_RESULTS` yet, and a deployment in one name
 
 ## 8. Limits
 
-They keep one repository from taking a server for itself. What is over a limit is refused with the reason, but for the last one: there it waits.
+They keep one repository from taking a server for itself. What is over a limit in this table is refused with the reason, but for the last one: there it waits.
 
 | What | At most |
 |---|---|
@@ -233,7 +233,10 @@ They keep one repository from taking a server for itself. What is over a limit i
 | waiting for an approval | 30 days |
 | pull requests of a branch that have a run at the same time | 20, those with the lowest numbers first; the others wait for their turn (section 2) |
 
-How many runs may wait, and how much logs and results take together, has no limit yet.
+The operator says how many runs of one owner may be not over (500), and how much the logs of an owner's jobs take together (2 GiB);
+results count in what an owner may have (docs/server.md, "Limits"). With as many runs as may be, the run of a push has no jobs
+and says why, one by hand is refused, and pull requests and schedules start once there is room. When the logs are full, the
+oldest of jobs that are over go; if there are none, the rest of a log is left out, and the log says so.
 
 ## 9. Open
 

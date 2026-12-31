@@ -21,13 +21,18 @@ use crate::{
 /// How long the size of an owner's repositories is taken as known, but for a push.
 const KNOWN: Duration = Duration::from_secs(60);
 
-/// The limits, in bytes; 0 is none.
+/// The limits, in bytes but for the runs; 0 is none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct StorageLimits {
     /// Of one push, as it is sent.
     pub push: u64,
     /// Of all that one owner has.
     pub owner: u64,
+    /// Of the runs of one owner that are not over.
+    pub runs: u64,
+    /// Of the logs of one owner's jobs, beside all else they have.
+    pub logs: u64,
 }
 
 fn file(data: &Path) -> PathBuf {

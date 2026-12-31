@@ -410,7 +410,7 @@ pub(crate) async fn startable(
 #[utoipa::path(post, path = "/api/v1/repos/{owner}/{name}/runs", request_body = NewRun,
     params(("owner" = String, Path), ("name" = String, Path)),
     responses((status = 201, body = JobRunView), (status = 401, body = Problem), (status = 403, body = Problem),
-        (status = 404, body = Problem), (status = 422, body = Problem)))]
+        (status = 404, body = Problem), (status = 409, body = Problem), (status = 422, body = Problem)))]
 pub(crate) async fn start(
     State(shared): State<Shared>,
     method: Method,
@@ -488,7 +488,7 @@ pub(crate) async fn result(
 #[utoipa::path(post, path = "/api/v1/repos/{owner}/{name}/runs/{number}/again",
     params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
     responses((status = 201, body = JobRunView), (status = 401, body = Problem), (status = 403, body = Problem),
-        (status = 404, body = Problem), (status = 422, body = Problem)))]
+        (status = 404, body = Problem), (status = 409, body = Problem), (status = 422, body = Problem)))]
 pub(crate) async fn again(
     State(shared): State<Shared>,
     method: Method,
@@ -771,12 +771,17 @@ pub(crate) async fn append(
     Json(mut logs): Json<Logs>,
 ) -> Result<Response, ApiError> {
     let jobs = jobs_of(&shared)?;
-    runner(jobs, &from.headers).await?;
+    let (_, account) = runner(jobs, &from.headers).await?;
     let texts = logs.lines.iter_mut().map(|line| std::mem::take(&mut line.text)).collect();
     for (line, text) in logs.lines.iter_mut().zip(jobs.masked(job, texts).await?) {
         line.text = text;
     }
-    pass_on(&shared, from, json_body(&logs)?).await
+    jobs.make_room(job, &account, &mut logs.lines).await?;
+    let answer = pass_on(&shared, from, json_body(&logs)?).await?;
+    if answer.status().is_success() && !logs.lines.is_empty() {
+        jobs.measure_log(job).await?;
+    }
+    Ok(answer)
 }
 
 #[derive(Debug, Deserialize)]

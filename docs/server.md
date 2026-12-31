@@ -245,6 +245,8 @@ So that nobody takes the whole server – by mistake, such as a script that neve
 | `--max-git` | 32 | requests over HTTP that have git at work at the same time, one address a quarter of them; the others wait up to 30 seconds, then the answer is 503 |
 | `--max-push` | 2048 MiB | one push, over HTTP and SSH |
 | `--max-owner` | 51200 MiB | what is kept for one person or organisation: repositories as they are on disk, and the files of Git LFS, releases and jobs |
+| `--max-runs` | 500 | runs of jobs in the repositories of one person or organisation that are not over: they wait for a runner, for an approval or for each other, or go on |
+| `--max-logs` | 2048 MiB | the logs of those jobs, in the database and not counted in `--max-owner` |
 
 0 is no limit. Each is also a variable (`PLEKTARO_MAX_REQUESTS` and so on), and on NixOS `services.plektaro.limits`. A single
 large file has `--max-blob-size`, without a limit of its own unless you set one.
@@ -257,6 +259,13 @@ so once in its log, with the address. Name nothing people could come from themse
 - **An owner with nothing left** can still read everything. Pushes, large files, files of releases and new repositories are
   refused, with the reason. Removing a release gives its room back; otherwise raise the limit and restart. **If an owner already has
   more than 50 GiB, raise it before an update from 0.2.**
+- **With as many runs as may be,** a push still goes through: its run has no jobs and says why, and "Run again" starts them later. A run
+  by hand is refused. Pull requests and schedules wait until there is room, and then start by themselves – a schedule once, however many
+  of its times passed.
+- **When the logs are full,** the oldest logs of jobs that are over are removed for the new lines; how each job ended stays. If only
+  jobs that still run have any, the rest of the log is left out and the job goes on. Both say so in the log. **If an owner's logs may
+  already be more than 2 GiB, raise the limit before an update from 0.2,** or the oldest are gone with the next job. The database's file
+  does not get smaller, but takes the new lines into the room of the old.
 - Several pushes at the same time may go over an owner's limit, each by no more than what was left when it began. Merges on the
   server and what the operator does (`import`, `convert`) are not held to it.
 - Many people behind one address, such as an office, share its limits: raise them if they see 429 or 503.
@@ -266,8 +275,8 @@ so once in its log, with the address. Name nothing people could come from themse
 
 **OPEN:** a limit of its own for one owner; somebody who takes the answer of a clone very slowly, and so holds one place for up to six
 hours; the number of connections, and of Git's processes over SSH – there sshd's
-`MaxStartups` and `PerSourceMaxStartups` limit only who has not logged in yet; how many runs of jobs wait and how much of their
-logs is kept.
+`MaxStartups` and `PerSourceMaxStartups` limit only who has not logged in yet; how long runs that are over are listed – without their
+logs each is small.
 
 ## Backup and restore
 

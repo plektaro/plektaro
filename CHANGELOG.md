@@ -21,6 +21,11 @@ What changes from release to release, newest first. The format follows
   ([Limits](docs/server.md#limits)). **Before the update:** if an owner has more than 50 GiB, raise `--max-owner`, or their pushes are
   refused; if your proxy is on another machine, name it in `--trusted-proxies`, or all people share the limits of one address.
 
+- **Limits for jobs:** how many runs of one person or organisation may wait or go on (`--max-runs`, 500), and how much their logs take
+  together (`--max-logs`, 2 GiB). With as many runs as may be, a push says why its jobs did not start, and pull requests and schedules
+  start once there is room. When the logs are full, the oldest go. **Before the update:** if an owner's logs may be more than 2 GiB and you
+  want to keep them, raise `--max-logs`. The database gets three columns, a view and two indexes, by itself.
+
 ### Changed
 
 - On kernoid 0.13.3: nothing to do.

@@ -5,7 +5,7 @@
 use jiff::{Timestamp, tz::TimeZone};
 use plektaro_core::Repo;
 
-use super::{Jobs, Started, blocking, failed};
+use super::{JobError, Jobs, Started, blocking, failed};
 use crate::{
     AppError,
     accounts::now,
@@ -168,15 +168,16 @@ impl Jobs {
     pub(super) async fn start_due_at(&self, at: i64) -> Result<(), AppError> {
         let due: Vec<Due> = with_pool!(&self.database, pool => {
             sqlx::query_as(
-                // The oldest of each owner first, and none of an owner who is blocked.
+                // The oldest of each owner first, and none of an owner who is blocked or has as many runs as may be.
                 "SELECT owner, name, cron, next, by_handle FROM
                      (SELECT owner, name, cron, next, by_handle,
                          ROW_NUMBER() OVER (PARTITION BY owner ORDER BY next, name, cron) AS place
                       FROM plektaro_schedules WHERE next <= $1
-                         AND owner NOT IN (SELECT handle FROM plektaro_blocked)) AS placed
+                         AND owner NOT IN (SELECT handle FROM plektaro_blocked)
+                         AND owner NOT IN (SELECT owner FROM plektaro_open_runs GROUP BY owner HAVING COUNT(*) >= $2)) AS placed
                  ORDER BY place, next LIMIT 100",
             )
-            .bind(at).fetch_all(pool).await.map_err(failed)?
+            .bind(at).bind(self.most_runs()).fetch_all(pool).await.map_err(failed)?
         });
         for mut due in due {
             let repo = Repo::new(&due.owner, &due.name)?;
@@ -204,7 +205,7 @@ impl Jobs {
                 Ok::<_, AppError>(run.map_or(Next::Gone, |_| Next::Started))
             };
             match started.await {
-                Ok(Next::Started | Next::Later) => continue,
+                Ok(Next::Started | Next::Later) | Err(AppError::Jobs(JobError::Full(..))) => continue,
                 Ok(Next::Skip) => {}
                 // Another instance was first, or the default branch no longer says so.
                 Ok(Next::Gone) => self.plan_as_it_stands(&repo, None).await?,

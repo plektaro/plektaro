@@ -41,6 +41,8 @@ let
     // {
       PLEKTARO_MAX_PUSH = toString cfg.limits.push;
       PLEKTARO_MAX_OWNER = toString cfg.limits.owner;
+      PLEKTARO_MAX_RUNS = toString cfg.limits.runs;
+      PLEKTARO_MAX_LOGS = toString cfg.limits.logs;
       PLEKTARO_MAX_REQUESTS = toString cfg.limits.requests;
       PLEKTARO_MAX_GIT = toString cfg.limits.git;
       PLEKTARO_TRUSTED_PROXIES = lib.concatStringsSep "," cfg.trustedProxies;
@@ -170,6 +172,16 @@ in
         type = types.ints.u32;
         default = 51200;
         description = "How much is kept for one person or organisation, in MiB.";
+      };
+      runs = mkOption {
+        type = types.ints.u32;
+        default = 500;
+        description = "How many runs of one owner's jobs may wait or go on at the same time.";
+      };
+      logs = mkOption {
+        type = types.ints.u32;
+        default = 2048;
+        description = "How much is kept of the logs of one owner's jobs, in MiB; then the oldest go.";
       };
       requests = mkOption {
         type = types.ints.u32;

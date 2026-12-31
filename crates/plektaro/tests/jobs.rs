@@ -80,7 +80,12 @@ impl World {
     }
 
     /// One whose main is protected as `main` says.
-    fn with(name: &str, mut main: Value) -> World {
+    fn with(name: &str, main: Value) -> World {
+        Self::serving(name, main, &[])
+    }
+
+    /// The same, with more options for the server.
+    fn serving(name: &str, mut main: Value, more: &[&str]) -> World {
         main["refs"] = json!("refs/heads/main");
         let root = std::env::temp_dir().join(format!("plektaro-jobs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -102,6 +107,7 @@ impl World {
         let mut server = Command::new(PLEKTARO)
             .args(["serve", "--port", "0", "--data", data_arg])
             .args(&database)
+            .args(more)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -985,6 +991,44 @@ run = "sleep 600 & wait"
         world.expect(200, "POST", &world.repo(&format!("/runs/{number}/cancel")), Some(ada), Value::Null);
         world.until(number, "slow", "cancelled");
     }
+}
+
+/// The hook of a push knows the server's limits, too, and a job that prints without end does not fill the database.
+#[test]
+fn an_owner_has_so_many_runs_and_so_much_of_logs() {
+    let main = json!({"push": {"group": "maintainers"}});
+    let world = World::serving("limits", main, &["--max-runs", "1", "--max-logs", "1"]);
+    let ada = &world.people[0];
+    let work = world.path("work");
+    std::fs::create_dir_all(work.join(".plektaro")).unwrap();
+    // 1.5 MiB in lines of 1 KiB.
+    let file = "[job.loud]\nrun = \"yes $(printf 'x%.0s' $(seq 1023)) | head -n 1536; echo the end\"";
+    std::fs::write(work.join(".plektaro/ci.toml"), file).unwrap();
+    ok(git(&work, &["add", "."]));
+    ok(git(&work, &["commit", "-q", "-m", "Loud"]));
+    let push = |branch: &str| {
+        let pushed = git(&work, &["push", "origin", &format!("HEAD:{branch}")]);
+        assert!(pushed.status.success(), "{}", text(&pushed));
+        text(&pushed)
+    };
+    assert!(push("refs/heads/one").contains("run 1 of the jobs for refs/heads/one"));
+    let said = push("refs/heads/two");
+    assert!(said.contains("NO JOBS for refs/heads/two, see run 2") && said.contains("has 1 runs"), "{said}");
+    let again = |run: i64, status: u16| {
+        world.expect(status, "POST", &world.repo(&format!("/runs/{run}/again")), Some(ada), Value::Null)
+    };
+    assert!(again(2, 201)["error"].as_str().unwrap().contains("has 1 runs"));
+
+    let _runner = world.runner(&world.runner_token(false));
+    world.until(1, "loud", "done");
+    let log = world.log(1, "loud");
+    assert!(log.contains("the rest of this log is not kept") && !log.contains("the end"), "{}", log.len());
+    assert!(log.len() > 1 << 19 && log.len() < 1 << 20, "{}", log.len());
+    // There is room for another run now, and its log takes the place of the first.
+    let run = again(2, 201)["number"].as_i64().unwrap();
+    world.until(run, "loud", "done");
+    assert!(world.log(run, "loud").len() > 1 << 19);
+    assert!(world.log(1, "loud").contains("this log was removed to make room"));
 }
 
 /// Files a job built reach the job that needs it and people, and a deployment gets those its approval names, or none.
