@@ -20,7 +20,7 @@ It speaks plain HTTP: put a proxy with TLS in front of a server that others reac
 The web app shows the repositories someone may see: their folders and files at any branch, tag or commit, their
 history, and what each commit changed; pull requests – comparing two branches, comments on lines, reviews, merging
 through the work's rules, and proposals and reviews signed with a key kept in the browser, which count for those rules
-([API](api.md#pull-requests)); deployments, with approvals signed in the browser ([Rules and
+([API](api.md#pull-requests)); deployments, with approvals signed in the browser or the terminal ([Rules and
 approvals](rules.md#deployments)). Organisations show their members and teams to their members;
 the admins of a repository make it private or public and add collaborators. Everything it does goes through the API
 ([API](api.md)).

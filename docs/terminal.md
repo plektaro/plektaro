@@ -3,7 +3,7 @@ title: In the terminal
 nav_order: 6
 ---
 
-# Issues and pull requests in the terminal
+# Issues, pull requests and approvals in the terminal
 
 `plk issue` and `plk pr` work in a clone of a repository on a plektaro server. They take the server and the repository from the
 remote `origin` (`--remote` names another).
@@ -59,4 +59,20 @@ key (`plk key new`). The key must be one of yours in the work: someone who may a
   set back.
 - If your log has events the server lacks, push them first: signing next to them would split your key's chain.
 
-**OPEN:** comments on lines of the diff, starting a merge once the checks are done, rules and deployments in the same way.
+## Approving a deployment
+
+```sh
+plk deploy list                         # what waits, and what was deployed
+plk deploy view sha256:…                # the commit, who asked, the files it is handed, and what is missing
+plk deploy approve sha256:…             # signs your approval
+plk deploy withdraw sha256:…            # takes it back
+```
+
+Whoever may read the repository can do this; an approval counts if the [rules](rules.md#deployments) name you for the environment.
+Nobody pushes for it: the server adds the signed approval to the log.
+
+`view` and `approve` take commit, environment and files from the signed log, not from what the server shows. The id is a hash of
+the request, so approving it means exactly that; it has to be given whole. Look at the commit itself, `.plektaro/ci.toml` too, before you approve: that is
+what runs. Which jobs of other repositories it uses, `view` can only pass on from the server; the commit's file names them.
+
+**OPEN:** comments on lines of the diff, starting a merge once the checks are done, rules in the same way.

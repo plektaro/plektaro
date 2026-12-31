@@ -6,6 +6,11 @@ What changes from release to release, newest first. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Deployments are approved in the terminal, too:** `plk deploy list`, `view`, `approve` and `withdraw`. As in the web app, whoever approves
+  needs no write on the repository. Before, the terminal had only `plk sign` and a push of the log.
+
 ## [0.2.1] – 2026-12-31
 
 A security fix: what a signed review says counted wrongly in two cases. The data stays as it is.

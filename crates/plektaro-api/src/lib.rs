@@ -44,6 +44,7 @@ use plektaro_service::{
 use access::PermissionView;
 /// What the API answers, for programs that talk to it.
 pub use browse::RefsView;
+pub use deployments::{DeploymentState, DeploymentView, DeploymentsView};
 pub use issues::{IssueDetailView, IssueStateView, IssueView};
 pub use jobs::JobRunView;
 pub use pulls::{CheckStateView, CompareView, PullDetailView, PullView, StateView, VerdictView};

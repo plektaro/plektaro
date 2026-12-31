@@ -11,8 +11,8 @@ every clone, and anyone can check them with `plk verify`.
 
 Built so far: signing and verifying (`plk key`, `init`, `adopt`, `sign`, `sign-ref`, `verify`, `log pull`), and a server that
 refuses pushes that break the rules and signs a `ref_update` for every push it accepts ([Running a
-server](server.md#the-servers-key)); reviews signed in the web app or [in the
-terminal](terminal.md), and deployments signed in the web app. The specification is
+server](server.md#the-servers-key)); reviews and approvals of deployments signed in the web app or [in the
+terminal](terminal.md). The specification is
 [RFC 0001 – Events and rules](https://github.com/plektaro/plektaro/blob/main/rfcs/0001-events-and-rules.md).
 
 ## Who enforces what
@@ -152,8 +152,8 @@ plk deploy report --request "$request" --result "$result"
   needs its whole history: a shallow checkout cannot tell what was merged, so set your CI to fetch all of it.
 - `report` signs what came of it.
 
-Approvers see the request under **Deployments** in the web app and approve it with the key in their browser, or
-anywhere with `plk sign '{"kind":"approval","request":"<id>"}'` and a push of the log. An approval can be withdrawn until
+Approvers see the request under **Deployments** in the web app and approve it with the key in their browser, or [in the
+terminal](terminal.md#approving-a-deployment) with `plk deploy approve <id>`; with a server that is not plektaro, with `plk sign '{"kind":"approval","request":"<id>"}'` and a push of the log. An approval can be withdrawn until
 the job goes ahead, and counts for `valid_for`; one signed by a clock more than five minutes ahead does not count.
 Several jobs may share a key: when another event gets to the log first, the job signs its own again on top of it.
 

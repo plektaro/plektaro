@@ -244,6 +244,16 @@ log pull
 deploy
   --repo default=.
   --remote default=origin
+  --server env=PLEKTARO_SERVER
+deploy list
+deploy view
+  <request> required
+deploy approve
+  <request> required
+  --key
+deploy withdraw
+  <request> required
+  --key
 deploy request
   --key
   --environment required
@@ -402,6 +412,16 @@ pull
 (program)
   --repo default=.
   --remote default=origin
+  --server env=PLEKTARO_SERVER
+list
+view
+  <request> required
+approve
+  <request> required
+  --key
+withdraw
+  <request> required
+  --key
 request
   --key
   --environment required

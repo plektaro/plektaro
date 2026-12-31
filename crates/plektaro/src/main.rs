@@ -314,7 +314,7 @@ kernoid_runtime::commands! {
             #[arg(flatten)]
             what: Log,
         },
-        /// Deployments from a CI job, with any Git server.
+        /// Deployments: look at them and approve them; ask, wait and report from a CI job.
         Deploy {
             #[arg(flatten)]
             what: Deploy,
@@ -467,14 +467,11 @@ kernoid_runtime::commands! {
 }
 
 kernoid_runtime::commands! {
-    /// Deployments from a CI job, with any Git server: asks for one, waits until it is approved, reports the result.
+    /// Deployments: look at them, approve them on the server this clone came from; from a CI job, with any Git server,
+    /// ask for one, wait until it is approved, report the result.
     struct Deploy {
-        /// The repository.
-        #[arg(long, default = ".", global)]
-        repo: PathBuf,
-        /// The remote whose log has the approvals.
-        #[arg(long, default = "origin", global)]
-        remote: String,
+        #[arg(flatten)]
+        place: forge::Place,
         #[arg(command)]
         what: DeployCommand,
     }
@@ -482,6 +479,29 @@ kernoid_runtime::commands! {
 
 kernoid_runtime::commands! {
     enum DeployCommand {
+        /// The deployments asked for on the server, newest first, at most 100, and where they stand.
+        List,
+        /// A deployment: what is to go where, who asked, the files it is handed and its approvals – as the signed log says.
+        View {
+            /// The request's id, sha256:…, whole.
+            request: String,
+        },
+        /// Approves a deployment with this device's key. It needs no write on the repository, but the rules must name you.
+        Approve {
+            /// The request's id, sha256:…, whole: it stands for the environment, the commit and the files.
+            request: String,
+            /// The key's file.
+            #[arg(long)]
+            key: Option<PathBuf>,
+        },
+        /// Takes your approvals of a deployment back.
+        Withdraw {
+            /// The request's id, sha256:…, whole.
+            request: String,
+            /// The key's file.
+            #[arg(long)]
+            key: Option<PathBuf>,
+        },
         /// Asks for a deployment with this device's key and prints the request's id, sha256:….
         Request {
             /// The key's file.
@@ -1026,23 +1046,33 @@ fn main() -> Result<()> {
         Command::Log { what: Log { repo, what } } => match what {
             LogCommand::Pull { remote } => println!("{}", merge_remote_log(&repo, &remote)?),
         },
-        Command::Deploy { what: Deploy { repo, remote, what } } => match what {
+        Command::Deploy { what: Deploy { place, what } } => match what {
+            DeployCommand::List => tokio::runtime::Runtime::new()?.block_on(forge::deployments(place))?,
+            DeployCommand::View { request } => {
+                tokio::runtime::Runtime::new()?.block_on(forge::deployment(place, &request))?
+            }
+            DeployCommand::Approve { request, key } => {
+                tokio::runtime::Runtime::new()?.block_on(forge::approve(place, &request, &mut device(key)?))?
+            }
+            DeployCommand::Withdraw { request, key } => {
+                tokio::runtime::Runtime::new()?.block_on(forge::withdraw(place, &request, &mut device(key)?))?
+            }
             DeployCommand::Request { key, environment, commit, by, run_id, run_url } => {
                 let run = run_id.zip(run_url).map(|(id, url)| Run { id, url });
                 let request = DeployRequest { environment, commit, run, by };
-                println!("{}", request_deployment(&repo, &remote, &mut device(key)?, &request)?);
+                println!("{}", request_deployment(&place.repo, &place.remote, &mut device(key)?, &request)?);
             }
             DeployCommand::Wait { request, timeout, every } => {
                 let (timeout, every) = (Duration::from_secs(timeout), Duration::from_secs(every.get()));
-                let answer = wait_for_approval(&repo, &remote, &request, timeout, every)?;
-                std::process::exit(report(&LocalWork::open(&repo)?, answer, false));
+                let answer = wait_for_approval(&place.repo, &place.remote, &request, timeout, every)?;
+                std::process::exit(report(&LocalWork::open(&place.repo)?, answer, false));
             }
             DeployCommand::Report { key, request, result } => {
                 let result = match result {
                     DeployResult::Done => DeployOutcome::Done,
                     DeployResult::Failed => DeployOutcome::Failed,
                 };
-                println!("{}", report_deployment(&repo, &remote, &mut device(key)?, &request, result)?);
+                println!("{}", report_deployment(&place.repo, &place.remote, &mut device(key)?, &request, result)?);
             }
         },
         Command::Runner {

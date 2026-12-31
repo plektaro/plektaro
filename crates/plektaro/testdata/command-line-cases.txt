@@ -125,7 +125,7 @@ log pull --repo x up	Log { what: Log { repo: "x", what: Pull { remote: "up" } } 
 log pull a b	exit 2
 deploy	exit 2
 deploy request	exit 2
-deploy request --environment production --commit HEAD	Deploy { what: Deploy { repo: ".", remote: "origin", what: Request { key: None, environment: "production", commit: "HEAD", by: None, run_id: None, run_url: None } } }
+deploy request --environment production --commit HEAD	Deploy { what: Deploy { place: Place { repo: ".", remote: "origin", server: None }, what: Request { key: None, environment: "production", commit: "HEAD", by: None, run_id: None, run_url: None } } }
 deploy --repo x --remote y wait z	exit 2
 deploy wait	exit 2
 deploy wait x --timeout 5	exit 2
@@ -192,10 +192,10 @@ backup --to b --keep 2	Backup { data: "plektaro-data", to: "b", keep: Some(2), d
 import a/b --owner me	exit 2
 import --help	exit 0
 import a/b --into c/d --keep-ids --blobs s3://x	Import { source: "a/b", into: "c/d", data: "plektaro-data", database: DatabaseArg { url: None }, people: [], private: false, public: false, token_file: None, keep_ids: true, blobs: Some("s3://x"), max_blob_size: None, api: "https://api.github.com" }
-deploy report --request x --result done	Deploy { what: Deploy { repo: ".", remote: "origin", what: Report { key: None, request: "x", result: Done } } }
+deploy report --request x --result done	Deploy { what: Deploy { place: Place { repo: ".", remote: "origin", server: None }, what: Report { key: None, request: "x", result: Done } } }
 deploy report --request x --result maybe	exit 2
-deploy --remote r wait --request x --timeout 1	Deploy { what: Deploy { repo: ".", remote: "r", what: Wait { request: "x", timeout: 1, every: 10 } } }
-deploy wait --remote r --request x	Deploy { what: Deploy { repo: ".", remote: "r", what: Wait { request: "x", timeout: 3600, every: 10 } } }
+deploy --remote r wait --request x --timeout 1	Deploy { what: Deploy { place: Place { repo: ".", remote: "r", server: None }, what: Wait { request: "x", timeout: 1, every: 10 } } }
+deploy wait --remote r --request x	Deploy { what: Deploy { place: Place { repo: ".", remote: "r", server: None }, what: Wait { request: "x", timeout: 3600, every: 10 } } }
 verify deploy --request x	Verify { what: Verify { repo: ".", what: Deploy { request: "x" } } }
 verify deploy --request x --repo y	Verify { what: Verify { repo: "y", what: Deploy { request: "x" } } }
 runner --server https://h.example --token-file none	Runner { server: "https://h.example", token_file: Some("none"), name: "runner", capabilities: [], container_tool: None, containers_only: false, work_dir: None, concurrency: 1, env: [], cache_dir: None, cache_size: 20 }

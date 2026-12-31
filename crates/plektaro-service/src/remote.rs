@@ -380,6 +380,12 @@ impl Remote {
         Ok(self.get::<WorkSays>("work", &[]).await?.id.is_some())
     }
 
+    /// The work's log, the server's merged into this clone's: what is in it is signed, whatever the server says.
+    pub fn work(&self) -> Result<LocalWork, AppError> {
+        merge_remote_log(&self.clone, &self.remote)?;
+        LocalWork::open(&self.clone)
+    }
+
     /// Signs `payload` with this device's key on top of the work's log, for the server to add: nothing is written here.
     /// The log is the server's, merged into this clone's – which finds one that was set back. Refused if the key is not
     /// the caller's, or if `check` does not agree with what the signed log says.
@@ -389,8 +395,7 @@ impl Remote {
         payload: &Payload,
         check: impl Fn(&Verifier) -> Result<(), String>,
     ) -> Result<String, AppError> {
-        merge_remote_log(&self.clone, &self.remote)?;
-        let ours = LocalWork::open(&self.clone)?;
+        let ours = self.work()?;
         let theirs = self.get::<WorkSays>("work", &[]).await?.records;
         let theirs: std::collections::HashSet<&str> = theirs.iter().map(String::as_str).collect();
         // Signed on top of events the server lacks, it would not be taken; next to them, it would split the key's chain.

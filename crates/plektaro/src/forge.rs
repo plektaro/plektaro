@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Issues, pull requests, jobs and releases in the terminal: `plk issue`, `plk pr`, `plk run` and `plk release`, in a clone, through the API of the server it came
-//! from.
+//! Issues, pull requests, jobs, releases and the approval of deployments in the terminal: `plk issue`, `plk pr`,
+//! `plk run`, `plk release` and `plk deploy`, in a clone, through the API of the server it came from.
 
 use std::{io::Read, path::PathBuf};
 
@@ -10,10 +10,12 @@ use kernoid_runtime::{
     format_err,
 };
 use plektaro_api::{
-    CheckStateView, CompareView, IssueDetailView, IssueStateView, IssueView, JobRunView, PullDetailView, PullView,
-    RefsView, ReleaseFileView, ReleaseView, StateView, VerdictView,
+    CheckStateView, CompareView, DeploymentState, DeploymentView, DeploymentsView, IssueDetailView, IssueStateView,
+    IssueView, JobRunView, PullDetailView, PullView, RefsView, ReleaseFileView, ReleaseView, StateView, VerdictView,
 };
-use plektaro_service::{Access, Device, Payload, Remote, day, is_file_name, load_device, printable, segment};
+use plektaro_service::{
+    Access, Deployment, Device, Payload, Remote, day, is_file_name, load_device, printable, segment,
+};
 use serde_json::json;
 
 kernoid_runtime::commands! {
@@ -21,10 +23,10 @@ kernoid_runtime::commands! {
     pub struct Place {
         /// The clone.
         #[arg(long, default = ".", global)]
-        repo: PathBuf,
+        pub repo: PathBuf,
         /// The remote that is on the server.
         #[arg(long, default = "origin", global)]
-        remote: String,
+        pub remote: String,
         /// The server, https://<host>, if it is not where the remote says – with SSH, https:// and the remote's host.
         /// The token is the password git keeps for the server, or $PLEKTARO_TOKEN, which is taken only together with this.
         #[arg(long, env = "PLEKTARO_SERVER", global)]
@@ -840,5 +842,106 @@ pub async fn pull(Pull { place, what }: Pull) -> Result<()> {
         PullCommand::Close { number } => change(number, json!({"state": "closed"})).await?,
         PullCommand::Reopen { number } => change(number, json!({"state": "open"})).await?,
     }
+    Ok(())
+}
+
+fn deployment_line(deployment: &DeploymentView) -> String {
+    let state = match deployment.state {
+        DeploymentState::Waiting => "waiting",
+        DeploymentState::Approved => "approved",
+        DeploymentState::Done => "done",
+        DeploymentState::Failed => "failed",
+        DeploymentState::Unknown => "unknown",
+    };
+    let (environment, commit) = (line(&deployment.environment), line(&deployment.commit));
+    format!("{}\t{state}\t{environment}\t{}\t{}", line(&deployment.id), short(&commit), line(&deployment.requester))
+}
+
+/// The deployment `request` as the signed log has it. What the server says of it is not asked.
+fn signed(remote: &Remote, request: &str) -> Result<Deployment> {
+    let id = request.parse().map_err(|_| format_err!("not the id of a request, sha256:… whole: plk deploy list"))?;
+    remote.work()?.verifier().deployment(&id).context("the work's log has no such deployment")
+}
+
+/// What an approval of it is of.
+fn show_deployment(deployment: &Deployment) {
+    println!("{} to {}", line(&deployment.commit), line(&deployment.environment));
+    let asked = day((deployment.wall_ms / 1000) as i64);
+    println!("{} asked · {asked}", line(&deployment.requester));
+    if let Some(run) = &deployment.run {
+        println!("run {} {}", line(&run.id), line(&run.url));
+    }
+    for built in &deployment.results {
+        println!("{}  {}/{}", line(&built.sha256), line(&built.job), line(&built.name));
+    }
+}
+
+/// `plk deploy list`
+pub async fn deployments(place: Place) -> Result<()> {
+    let found: DeploymentsView = place.open()?.get("deployments", &[]).await?;
+    found.deployments.iter().for_each(|deployment| println!("{}", deployment_line(deployment)));
+    Ok(())
+}
+
+/// `plk deploy view`
+pub async fn deployment(place: Place, request: &str) -> Result<()> {
+    let remote = place.open()?;
+    let deployment = signed(&remote, request)?;
+    let all: DeploymentsView = remote.get("deployments", &[]).await?;
+    let there = all.deployments.iter().find(|d| d.id == deployment.request.to_string());
+    if let Some(there) = there {
+        println!("{}", deployment_line(there));
+    }
+    println!("{}", remote.page("deployments"));
+    show_deployment(&deployment);
+    for approval in &deployment.approvals {
+        let withdrawn = if approval.withdrawn { ", withdrawn" } else { "" };
+        println!("{} approved · {}{withdrawn}", line(&approval.handle), day((approval.wall_ms / 1000) as i64));
+    }
+    if let Some(there) = there {
+        for shared in &there.shared {
+            let (repository, commit) = (line(&shared.repository), line(&shared.commit));
+            println!("the server says it runs {} of {repository} at {commit}", line(&shared.job));
+        }
+        if !matches!(there.state, DeploymentState::Done | DeploymentState::Failed) {
+            there.reasons.iter().for_each(|why| println!("{}", line(why)));
+        }
+    }
+    Ok(())
+}
+
+/// `plk deploy approve`
+pub async fn approve(place: Place, request: &str, device: &mut Device) -> Result<()> {
+    let remote = place.open()?;
+    let deployment = signed(&remote, request)?;
+    let request = deployment.request.to_string();
+    let payload = Payload::Approval { request: request.clone(), expires: None };
+    let record = remote.sign(device, &payload, |_| Ok(())).await?;
+    let path = format!("deployments/{}/approvals", segment(&request));
+    let now: DeploymentView = remote.send("POST", &path, &json!({"record": record})).await?;
+    show_deployment(&deployment);
+    println!("you approved it");
+    if now.state == DeploymentState::Waiting {
+        now.reasons.iter().for_each(|why| println!("still waiting: {}", line(why)));
+    }
+    Ok(())
+}
+
+/// `plk deploy withdraw`
+pub async fn withdraw(place: Place, request: &str, device: &mut Device) -> Result<()> {
+    let remote = place.open()?;
+    let deployment = signed(&remote, request)?;
+    let work = remote.work()?;
+    let own = work.verifier().holder(&device.key_id()).context("this device's key is not one of the work's")?;
+    // All that stand: one left behind would still count.
+    let standing: Vec<_> = deployment.approvals.iter().filter(|a| a.handle == own && !a.withdrawn).collect();
+    ensure!(!standing.is_empty(), "there is no approval of {own}'s to withdraw");
+    let path = format!("deployments/{}/withdrawals", segment(&deployment.request.to_string()));
+    for approval in standing {
+        let payload = Payload::ApprovalWithdrawn { approval: approval.event.to_string() };
+        let record = remote.sign(device, &payload, |_| Ok(())).await?;
+        let _: DeploymentView = remote.send("POST", &path, &json!({"record": record})).await?;
+    }
+    println!("withdrew your approval");
     Ok(())
 }
