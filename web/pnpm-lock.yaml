@@ -167,8 +167,8 @@ importers:
   .:
     dependencies:
       '@kernoid/sdk':
-        specifier: 0.13.2
-        version: 0.13.2
+        specifier: 0.13.3
+        version: 0.13.3
     devDependencies:
       '@sveltejs/vite-plugin-svelte':
         specifier: 7.3.1
@@ -224,8 +224,8 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@kernoid/sdk@0.13.2':
-    resolution: {integrity: sha512-b0Jxna54sXiR7D3Vsu06jEVSHD/Hfv8MlXkhsEDvwc7OG8RYe9vu1SNJH3l8cHAoYOYhalfN4lYHZTGzFOlIUg==}
+  '@kernoid/sdk@0.13.3':
+    resolution: {integrity: sha512-MlkGauHYsY/i9bzh+EMvFVM/1ecNNdTR7eVYteqtvL5sw6Jb1su5wzX3kkjspy9Ptx7SvPT7g1I1nL7noxjA6g==}
 
   '@napi-rs/wasm-runtime@1.2.6':
     resolution: {integrity: sha512-mRyDmEw9/fCDXCGfL1sbgIw/GUK0PVxRW4YwgPN61F3LQ+fSyoBFarJVzgGyhF6kRzEQZ0FejDqm4WLXSeqQmw==}
@@ -780,7 +780,7 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@kernoid/sdk@0.13.2': {}
+  '@kernoid/sdk@0.13.3': {}
 
   '@napi-rs/wasm-runtime@1.2.6(@emnapi/core@2.0.0-beta.2)(@emnapi/runtime@2.0.0-beta.2)':
     dependencies:

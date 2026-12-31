@@ -39,7 +39,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     inherit (finalAttrs) pname version src;
     sourceRoot = "${finalAttrs.src.name}/web";
     fetcherVersion = 5;
-    hash = "sha256-+CJM+wuhhu1Ju0Es9U9KeLO/xoFcuNcgnS9tZPQvwT4=";
+    hash = "sha256-7mH9gl8dnK2tHVoYeIO5vrzEAbXaeGnsGO6Tj6+HEu8=";
   };
   pnpmRoot = "web";
 
