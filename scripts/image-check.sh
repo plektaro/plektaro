@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Starts an image for the first time, the way someone running deploy/compose.yaml does, and uses it: an account and its
-# token, a repository, a push, which the work's hooks check, the web app, a backup, and all of it again after the
-# container was made anew.
+# token, a repository, a push, which the work's hooks check, the web app, a backup, all of it again after the container
+# was made anew, and the server's limits (docs/server.md).
 #
 #   scripts/image-check.sh [IMAGE]
 #
@@ -79,5 +79,34 @@ compose down
 start
 [ "$(git ls-remote "$remote" refs/heads/main | cut -f1)" = "$(git -C "$work/notes" rev-parse main)" ] \
     || fail "main is not what was pushed"
+
+step "limits"
+compose down
+printf '    environment:\n      PLEKTARO_MAX_PUSH: 1\n      PLEKTARO_MAX_RUNS: 1\n' >>"$work/ports.yaml"
+start
+push() { git -C "$work/notes" push "$remote" "$1" >"$work/push.txt" 2>&1; }
+commit() {
+    git -C "$work/notes" add .
+    git -C "$work/notes" -c user.name=Ada -c user.email=ada@example.org commit -qm "$1"
+}
+# The hook of a push is a program of its own, and knows the limits from the server's folder.
+mkdir "$work/notes/.plektaro"
+printf '[job.wait]\nrun = "true"\n' >"$work/notes/.plektaro/ci.toml"
+commit Jobs
+push HEAD:refs/heads/one || fail "a push: $(cat "$work/push.txt")"
+push HEAD:refs/heads/two || fail "a push: $(cat "$work/push.txt")"
+grep -q 'NO JOBS for refs/heads/two.*has 1 runs that are not over' "$work/push.txt" \
+    || fail "more runs than may be: $(cat "$work/push.txt")"
+head -c 2000000 /dev/urandom >"$work/notes/large.bin"
+commit Large
+if push HEAD:refs/heads/large; then fail "a push larger than may be went through"; fi
+grep -q 'maximum allowed size' "$work/push.txt" || fail "refused for another reason: $(cat "$work/push.txt")"
+# One address asks too often, another one does not: what the proxy says counts, though Docker's own address asks.
+# Counted while they come in: a moment later the first one may ask again.
+curl -s -Z --parallel-max 20 -o /dev/null -w '%{http_code}\n' -H 'X-Forwarded-For: 203.0.113.1' \
+    "$base/api/v1/server?[1-3000]" >"$work/answers.txt"
+grep -qx 429 "$work/answers.txt" || fail "3000 requests of one address at once are all answered"
+curl -fsS -o /dev/null -H 'X-Forwarded-For: 203.0.113.2' "$base/api/v1/server" \
+    || fail "another address is held to what the first one did"
 
 echo "$image: OK"
