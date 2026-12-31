@@ -198,7 +198,9 @@ impl Jobs {
                 if self.goes_on(&repo, &what).await? {
                     return Ok(Next::Skip);
                 }
-                let run = self.start_for(&repo, &reference, &commit, by.as_deref(), &what, Some(&due)).await?;
+                let run = self
+                    .start_for(&repo, &reference, &commit, by.as_deref(), &what, Some(super::Claim::Schedule(&due)))
+                    .await?;
                 Ok::<_, AppError>(run.map_or(Next::Gone, |_| Next::Started))
             };
             match started.await {

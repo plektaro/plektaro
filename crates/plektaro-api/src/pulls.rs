@@ -25,8 +25,8 @@ use utoipa::{IntoParams, ToSchema};
 
 use plektaro_core::Repo;
 use plektaro_service::{
-    AppError, Comment, DeployOutcome, Git, Payload, Permission, Place, Pull, PullOf, PullState, Pulls, Review, Side,
-    Signature, Verdict, closed_by_text, merge,
+    AppError, Comment, DeployOutcome, Git, Payload, Permission, Place, Pull, PullState, Pulls, Review, Side, Signature,
+    Verdict, closed_by_text, merge,
 };
 
 use crate::{
@@ -268,6 +268,9 @@ pub struct PullDetailView {
     pub permission: Option<crate::access::PermissionView>,
     /// What the work's rules say to merging it; none if it is not open, or the repository has no work.
     pub rules: Option<PullRulesView>,
+    /// Whether jobs of it are yet to start: those of other pull requests of its branch go first.
+    #[serde(default)]
+    pub jobs_wait: bool,
 }
 
 /// What the rules of the work say to merging a pull request, as it stands.
@@ -649,12 +652,7 @@ pub(crate) async fn create_pull(
 /// Starts the jobs of a pull request that was opened, if the server runs any. It is open, whatever comes of this.
 async fn start_jobs(shared: &Shared, visitor: &Visitor<'_>, pull: &Pull) {
     let Some(jobs) = &shared.jobs else { return };
-    let of = PullOf { number: pull.number, base: format!("refs/heads/{}", pull.base) };
-    let started = async {
-        let Some(head) = visitor.git.branch(&visitor.repo, &pull.head).await? else { return Ok(None) };
-        jobs.start_pull(&visitor.repo, &format!("refs/heads/{}", pull.head), &head, visitor.handle(), &of).await
-    };
-    if let Err(error) = started.await {
+    if let Err(error) = jobs.pull_opened(&visitor.repo, pull.number, visitor.handle()).await {
         eprintln!("plektaro: the jobs of pull request #{} did not start: {error}", pull.number);
     }
 }
@@ -686,7 +684,12 @@ pub(crate) async fn pull(
     };
     let reviews = visitor.pulls.reviews(repo, number).await.map_err(AppError::from)?;
     let comments = visitor.pulls.comments(repo, number).await.map_err(AppError::from)?;
+    let jobs_wait = match &shared.jobs {
+        Some(jobs) => jobs.pull_waits(repo, number).await?,
+        None => false,
+    };
     Ok(Json(PullDetailView {
+        jobs_wait,
         pull: pull.into(),
         compare,
         reviews: reviews.into_iter().map(ReviewView::from).collect(),

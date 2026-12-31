@@ -48,6 +48,10 @@ again at a commit it had no run of. `refs` are then the refs it is to be brought
 its branch, and so is the checkout: not a merge with the base, which moves on by itself. Such a job cannot have an
 `environment`: nothing deploys that is not merged. A job on both runs twice, once for each.
 
+When a branch moves, every open pull request that brings it gets a run, but at most 20 of them have one that is not over. The
+others are noted in the database and start as those end, at the commit the branch stands at by then. Until its turn, a pull
+request says that its jobs have not started yet; a push says how many wait.
+
 **Variants.** `[job.build.each.<variant>]` makes a job of its own for each variant, called `build.<variant>`. A variant has
 only `env`, `requires`, `image` and `cache`: the first two add to the job's, the others replace them. Combinations are
 written out; there is no product of lists. `needs = ["build"]` needs all of them, `needs = ["build.arm64"]` one. A job with
@@ -213,7 +217,7 @@ A job in a container has no `PLEKTARO_RESULTS` yet, and a deployment in one name
 
 ## 8. Limits
 
-They keep one repository from taking a server for itself. What is over a limit is refused with the reason, but for the last one.
+They keep one repository from taking a server for itself. What is over a limit is refused with the reason, but for the last one: there it waits.
 
 | What | At most |
 |---|---|
@@ -227,7 +231,7 @@ They keep one repository from taking a server for itself. What is over a limit i
 | a secret | 48 KiB |
 | handing out a job without an environment, if its runners stop | 3 times |
 | waiting for an approval | 30 days |
-| pull requests that get a run when their branch moves | the 20 with the lowest numbers; the others get none, and nothing says so (**OPEN**) |
+| pull requests of a branch that have a run at the same time | 20, those with the lowest numbers first; the others wait for their turn (section 2) |
 
 How many runs may wait, and how much logs and results take together, has no limit yet.
 

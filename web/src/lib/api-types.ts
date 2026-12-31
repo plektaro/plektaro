@@ -1741,6 +1741,8 @@ export interface components {
             /** @description Its comments, oldest first. */
             comments: components["schemas"]["CommentView"][];
             compare?: components["schemas"]["CompareView"] | null;
+            /** @description Whether jobs of it are yet to start: those of other pull requests of its branch go first. */
+            jobs_wait?: boolean;
             permission?: components["schemas"]["PermissionView"] | null;
             /** @description The pull request. */
             pull: components["schemas"]["PullView"];

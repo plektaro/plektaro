@@ -277,6 +277,10 @@
       </p>
     {/each}
 
+    {#if detail.jobs_wait}
+      <p class="panel muted">Its jobs have not started yet: those of other pull requests of {pull.head} go first.</p>
+    {/if}
+
     {#if pull.state === "open"}
       <section class="panel">
         {#if !detail.compare}

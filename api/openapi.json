@@ -7234,6 +7234,10 @@
               }
             ]
           },
+          "jobs_wait": {
+            "type": "boolean",
+            "description": "Whether jobs of it are yet to start: those of other pull requests of its branch go first."
+          },
           "permission": {
             "oneOf": [
               {

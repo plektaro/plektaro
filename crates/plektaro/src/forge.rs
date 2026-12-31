@@ -694,6 +694,9 @@ fn show(remote: &Remote, detail: &PullDetailView) {
             println!("may not be merged yet: {}", line(why));
         }
     }
+    if detail.jobs_wait {
+        println!("its jobs have not started yet: those of other pull requests of {} go first", line(&pull.head));
+    }
     said(&pull.author, "opened it", pull.created, &pull.body);
     let mut talk: Vec<(i64, &Option<String>, String, &str)> = Vec::new();
     for review in &detail.reviews {

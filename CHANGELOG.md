@@ -24,6 +24,9 @@ What changes from release to release, newest first. The format follows
 ### Changed
 
 - On kernoid 0.13.3: nothing to do.
+- **No pull request is left without a run.** When a branch moved that more than 20 open pull requests bring, only the first 20 got a run, and
+  nothing said so. Now the others get theirs as those are over; until then the pull request says that its jobs have not started yet. The
+  database gets two columns, by itself.
 - A clone whose reader is gone no longer keeps git at work on the server, and no clone or push over HTTP goes on after a minute in which
   nothing of its request came, or longer than six hours.
 - **RFC 0002** says what the server already does: which runners a deployment is bound to and when that is decided, the limits of a job

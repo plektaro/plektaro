@@ -423,11 +423,19 @@ macro_rules! change {
     };
 }
 
+mod pulls;
 mod results;
 mod schedules;
+use pulls::DuePull;
 pub use results::JobResult;
 use results::Kept;
 use schedules::Due;
+
+/// What a run is started for that was noted before: of several instances of the server, one starts it.
+enum Claim<'a> {
+    Schedule(&'a Due),
+    Pull(&'a DuePull),
+}
 
 fn hash(token: &str) -> String {
     secret::lookup_hash(token).iter().map(|byte| format!("{byte:02x}")).collect()
@@ -633,57 +641,6 @@ impl Jobs {
         })
     }
 
-    /// Starts the jobs of a pull request – it was opened, or its branch moved – at `commit`, where its branch
-    /// `reference` stands. None too if it had a run of that commit that was not stopped for a later one.
-    pub async fn start_pull(
-        &self,
-        repo: &Repo,
-        reference: &str,
-        commit: &str,
-        by: Option<&str>,
-        pull: &PullOf,
-    ) -> Result<Option<i64>, AppError> {
-        let had: i64 = with_pool!(&self.database, pool => {
-            sqlx::query_scalar(
-                "SELECT COUNT(*) FROM plektaro_runs
-                 WHERE owner = $1 AND name = $2 AND pull = $3 AND commit_id = $4 AND superseded = $5",
-            )
-            .bind(&repo.owner).bind(&repo.name).bind(pull.number).bind(commit).bind(false)
-            .fetch_one(pool).await.map_err(failed)?
-        });
-        if had > 0 {
-            return Ok(None);
-        }
-        self.start_for(repo, reference, commit, by, &Started::Pull(pull.clone()), None).await
-    }
-
-    /// After the branch `reference` moved: starts the jobs of the open pull requests that bring it, and gives the
-    /// numbers of each and its run.
-    pub async fn start_pulls(
-        &self,
-        repo: &Repo,
-        reference: &str,
-        commit: &str,
-        by: Option<&str>,
-    ) -> Result<Vec<(i64, i64)>, AppError> {
-        let Some(branch) = reference.strip_prefix("refs/heads/") else { return Ok(Vec::new()) };
-        let open: Vec<(i64, String)> = with_pool!(&self.database, pool => {
-            sqlx::query_as(
-                "SELECT number, base FROM plektaro_pulls
-                 WHERE owner = $1 AND name = $2 AND head = $3 AND state = 'open' ORDER BY number LIMIT 20",
-            )
-            .bind(&repo.owner).bind(&repo.name).bind(branch).fetch_all(pool).await.map_err(failed)?
-        });
-        let mut started = Vec::new();
-        for (number, base) in open {
-            let pull = PullOf { number, base: format!("refs/heads/{base}") };
-            if let Some(run) = self.start_pull(repo, reference, commit, by, &pull).await? {
-                started.push((number, run));
-            }
-        }
-        Ok(started)
-    }
-
     /// Stops the runs of a branch that are of a commit it no longer stands at. Not those of a push that deploy, nor of
     /// a push to the default branch or one the rules protect: what was there stays worth knowing. Nothing is signed of
     /// their jobs, as the same commit may be on another branch, where its result counts.
@@ -744,8 +701,13 @@ impl Jobs {
         pusher: Option<&str>,
     ) -> Result<Vec<String>, AppError> {
         let mut done = Vec::new();
+        let branch = |reference: &str| reference.strip_prefix("refs/heads/").map(str::to_owned);
+        // First of all: whatever happens here, the server's rounds start what is noted.
+        for head in moved.iter().filter_map(|moved| branch(&moved.reference)) {
+            self.note_pulls(repo, &head, pusher).await?;
+        }
         if moved.len() > 20 {
-            done.push("jobs start for the first 20 refs of a push only".into());
+            done.push("jobs start for the first 20 refs of a push only, and those of all its pull requests".into());
             moved.truncate(20);
         }
         for Moved { reference, commit, before } in moved {
@@ -753,8 +715,14 @@ impl Jobs {
             if let Some(run) = self.start(repo, &reference, &commit, pusher, before.as_deref()).await? {
                 started.push((run, reference.clone()));
             }
-            for (pull, run) in self.start_pulls(repo, &reference, &commit, pusher).await? {
-                started.push((run, format!("pull request #{pull}")));
+            // Before the pull requests, so that those of the commit before leave them room.
+            self.supersede(repo, &reference).await?;
+            let mut left = 0;
+            if let Some(head) = branch(&reference) {
+                for (pull, run) in self.start_due_pulls_of(repo, &head).await? {
+                    started.push((run, format!("pull request #{pull}")));
+                }
+                left = self.pulls_left(repo, &head).await?;
             }
             for (run, of) in started {
                 done.push(match self.run(repo, run).await?.error {
@@ -762,7 +730,9 @@ impl Jobs {
                     None => format!("run {run} of the jobs for {of}"),
                 });
             }
-            self.supersede(repo, &reference).await?;
+            if left > 0 {
+                done.push(format!("{left} more pull requests of {reference} get their runs as others are over"));
+            }
         }
         Ok(done)
     }
@@ -835,7 +805,7 @@ impl Jobs {
         commit: &str,
         by: Option<&str>,
         started: &Started,
-        due: Option<&Due>,
+        claim: Option<Claim<'_>>,
     ) -> Result<Option<i64>, AppError> {
         let Some(text) = self.jobs_file(repo, commit).await? else { return Ok(None) };
         let shared = match &text {
@@ -876,16 +846,23 @@ impl Jobs {
                 let mut tx = pool.begin().await?;
                 // Of several instances of the server, one starts what is due – and if it stops before the run is
                 // there, it is still due.
-                if let Some(due) = due {
-                    let mine = sqlx::query(
+                let mine = match &claim {
+                    Some(Claim::Schedule(due)) => sqlx::query(
                         "UPDATE plektaro_schedules SET next = $5 WHERE owner = $1 AND name = $2 AND cron = $3 AND next = $4",
                     )
                     .bind(&repo.owner).bind(&repo.name).bind(&due.cron).bind(due.at).bind(due.next)
-                    .execute(&mut *tx).await?;
-                    if mine.rows_affected() == 0 {
-                        tx.rollback().await?;
-                        return Ok(None);
-                    }
+                    .execute(&mut *tx).await?.rows_affected(),
+                    Some(Claim::Pull(due)) => sqlx::query(
+                        "UPDATE plektaro_pulls SET run_due = NULL
+                         WHERE owner = $1 AND name = $2 AND number = $3 AND run_due = $4",
+                    )
+                    .bind(&repo.owner).bind(&repo.name).bind(due.number).bind(due.run_due)
+                    .execute(&mut *tx).await?.rows_affected(),
+                    None => 1,
+                };
+                if mine == 0 {
+                    tx.rollback().await?;
+                    return Ok(None);
                 }
                 // A server that ran open has repositories that are not in the database yet: they are public.
                 sqlx::query(
@@ -1615,6 +1592,9 @@ impl Jobs {
             if let Err(error) = self.start_due().await {
                 eprintln!("plektaro: schedules: {error}");
             }
+            if let Err(error) = self.start_due_pulls().await {
+                eprintln!("plektaro: pull requests: {error}");
+            }
             if let Err(error) = self.round().await {
                 eprintln!("plektaro: jobs: {error}");
             }
@@ -2304,6 +2284,63 @@ mod tests {
         assert_eq!(jobs.run(&repo, run).await.unwrap().started, Started::Manual("t".into()));
         assert!(jobs.start_job(&repo, "u", None, None).await.is_err());
         assert!(jobs.start_job(&repo, "t", Some("nowhere"), None).await.is_err());
+
+        // As a branch moves, every pull request that brings it gets its run: so many at once, the others as those are over.
+        over().await;
+        let many = pulls::AT_ONCE + 3;
+        push(&repo, "refs/heads/many", CI_FILE, "[job.p]\nrun = 'true'\non = ['pull']").await;
+        for number in 1..=many {
+            change!(
+                &jobs.database,
+                "INSERT INTO plektaro_pulls (owner, name, number, title, body, base, head, state, created, updated)
+                 VALUES ($1, 'r', $2, 'One', '', $3, 'many', 'open', 0, 0)",
+                &owner,
+                number,
+                &format!("base{number}")
+            )
+            .unwrap();
+        }
+        let of_pulls = async |commit: &str| -> Vec<i64> {
+            with_pool!(&jobs.database, pool => {
+                sqlx::query_scalar(
+                    "SELECT pull FROM plektaro_runs WHERE owner = $1 AND commit_id = $2 AND pull IS NOT NULL ORDER BY number",
+                )
+                .bind(&owner).bind(commit).fetch_all(pool).await.unwrap()
+            })
+        };
+        let mut commits = Vec::new();
+        for _ in 0..2 {
+            let commit = push(&repo, "refs/heads/many", CI_FILE, "[job.p]\nrun = 'true'\non = ['pull']").await;
+            let moved = Moved { reference: "refs/heads/many".into(), commit: commit.clone(), before: None };
+            // The runs of the commit before leave their room.
+            let said = jobs.start_pushed(&repo, vec![moved], Some("ada")).await.unwrap();
+            assert!(said.last().unwrap().starts_with("3 more pull requests of refs/heads/many"), "{said:?}");
+            commits.push(commit);
+        }
+        jobs.start_due_pulls().await.unwrap();
+        assert_eq!(of_pulls(&commits[1]).await, (1..=pulls::AT_ONCE).collect::<Vec<_>>());
+        assert!(jobs.pull_waits(&repo, many).await.unwrap() && !jobs.pull_waits(&repo, 1).await.unwrap());
+        // One is over, so there is room for one – once, however many servers look.
+        change!(
+            &jobs.database,
+            "UPDATE plektaro_jobs SET state = 'done' WHERE owner = $1 AND run =
+                 (SELECT number FROM plektaro_runs WHERE owner = $1 AND commit_id = $2 AND pull = 5)",
+            &owner,
+            &commits[1]
+        )
+        .unwrap();
+        let twin = jobs.clone();
+        let (one, two) = tokio::join!(jobs.start_due_pulls(), twin.start_due_pulls());
+        one.and(two).unwrap();
+        assert_eq!(of_pulls(&commits[1]).await.len() as i64, pulls::AT_ONCE + 1);
+        over().await;
+        jobs.start_due_pulls().await.unwrap();
+        assert_eq!(of_pulls(&commits[1]).await, (1..=many).collect::<Vec<_>>());
+        assert_eq!(of_pulls(&commits[0]).await.len() as i64, pulls::AT_ONCE);
+        assert_eq!(jobs.pulls_left(&repo, "many").await.unwrap(), 0);
+        // Opened again at a commit it had a run of, it gets none.
+        jobs.pull_opened(&repo, 7, None).await.unwrap();
+        assert!(!jobs.pull_waits(&repo, 7).await.unwrap() && of_pulls(&commits[1]).await.len() as i64 == many);
 
         // A server on the same database that lacks the repository does not hold up the one that has it.
         std::fs::write(work.join(CI_FILE), "[job.d]\nrun = 'true'\nenvironment = 'production'").unwrap();
