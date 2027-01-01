@@ -14,6 +14,10 @@ What changes from release to release, newest first. The format follows
   `…/compare/<tag>...<tag>` and `…/releases/latest`. So the links in a README or a changelog need only this server's name in place of
   `github.com`. Two tags can be compared.
 
+### Fixed
+
+- **`plektaro runner --work-dir` takes a relative path:** before, jobs found neither their home nor the results of other jobs there.
+
 ## [0.3.1] – 2027-01-01
 
 Events of a work with a wrong time. Update the server, and `plk` on every device that signs; nothing else is to do, and the database stays

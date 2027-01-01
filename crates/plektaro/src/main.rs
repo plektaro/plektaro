@@ -1186,7 +1186,8 @@ fn main() -> Result<()> {
             let mut kinds: Vec<String> = Vec::new();
             kinds.extend((!containers_only).then(|| "process".into()));
             kinds.extend(container_tool.as_ref().map(|_| "container".into()));
-            let work_dir = work_dir.unwrap_or_else(kernoid_runner::exec::default_work_dir);
+            // The jobs run elsewhere: their HOME and their results are below it.
+            let work_dir = std::path::absolute(work_dir.unwrap_or_else(kernoid_runner::exec::default_work_dir))?;
             let cache_dir = cache_dir.unwrap_or_else(|| work_dir.join("cache"));
             let caches = (cache_size > 0)
                 .then(|| runner::Caches::open(cache_dir, &server, cache_size.saturating_mul(1 << 30)))

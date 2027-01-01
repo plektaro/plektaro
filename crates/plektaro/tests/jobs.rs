@@ -258,8 +258,9 @@ impl World {
 
     fn runner_with(&self, token: &str, more: &[&str]) -> Running {
         let child = Command::new(PLEKTARO)
-            .args(["runner", "--server", &format!("http://{}", self.address), "--work-dir"])
-            .arg(self.path("runner"))
+            .args(["runner", "--server", &format!("http://{}", self.address), "--work-dir", "runner"])
+            // As it may be given: the jobs get whole paths all the same.
+            .current_dir(self.path(""))
             .args(more)
             .env("PLEKTARO_RUNNER_TOKEN", token)
             .stdout(Stdio::null())
