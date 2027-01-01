@@ -21,6 +21,8 @@ What changes from release to release, newest first. The format follows
   again* could still be refused as too many.
 - **The log of a job that just ended makes room under `--max-logs`, too.** For a moment it did not, and a job that still ran could lose
   the rest of its own log instead.
+- **On uflosc, strangers keep nobody from Git over SSH.** Through a port of uflosc everybody has the address of its host, and after a few
+  wrong keys sshd turned all of them away for a while. The machine of the flake no longer counts per address; only keys get in, as before.
 
 ## [0.3.1] – 2027-01-01
 

@@ -123,7 +123,7 @@ path:../plain#checks.<system>.<name>`.
 - `together` – kernoid, [aktujo](https://aktujo.dev), plektaro and a runner on four machines, two people at a fifth: one login
   for both programs, changes that go from a branch over a job and a signed review to `main` and, once approved, into a
   deployment with its secret; a tag that becomes a release once approved; the update from 0.2.1 and the way back; each server lost and restored.
-- `uflosc` – plektaro as a machine [on uflosc](#on-uflosc): a login with kernoid, a push over the web address, the update from
+- `uflosc` – plektaro as a machine [on uflosc](#on-uflosc): a login with kernoid, pushes over the web address and over SSH, the update from
   0.2.1, an import, a restart of the hypervisor, and a machine from a new image that takes over with the encrypted backup. On
   Linux only: it needs KVM inside KVM.
 
@@ -161,7 +161,11 @@ the server, its nightly backup, and SSH for the keys the plan of the cloud names
    everything (`"outside": "all"`). Set `services.plektaro.trustedProxies` to the address its gateway comes from ([Limits](#limits)).
 3. **The login**: put the application's secret into the file on the machine, then `systemctl restart plektaro`. Until then the
    server does not start. The image never holds a secret: whoever can read the hypervisor's files could read it.
-4. **Backups** go to the machine's own disk at first. Have them [copied to another machine](#a-copy-on-another-machine): uflosc
+4. **Git over SSH**: give the machine [a port](https://uflosc.dev/hypervisor.html#ports-from-outside) of the host in the plan, `2222 → 22`.
+   People clone with `ssh://git@code.example.org:2222/ada/notes.git`. The port leads to the machine's whole sshd, so the keys the plan
+   names for `root` get in there from everywhere, too; no password does. All connections come from the host's address: that is why the
+   image turns off sshd's `PerSourcePenalties`, or a few strangers with wrong keys would keep everybody out.
+5. **Backups** go to the machine's own disk at first. Have them [copied to another machine](#a-copy-on-another-machine): uflosc
    has no backups of machines yet.
 
 **Updates happen in the machine.** A new image is for new machines only; one that is there keeps its disk. From the computer with
@@ -177,8 +181,9 @@ left it, and an older one may refuse it: then restore the backup from before the
 
 **A machine from a new image** – after a loss, or to start over – takes the data from the backup:
 
-1. Turn the old machine off, take the web address from it, and plan the new one with it.
-2. Bring the files with the secrets there, then `systemctl stop plektaro`.
+1. Turn the old machine off, take the web address and the port from it, and plan the new one with them.
+2. Bring the files with the secrets there, and the old machine's `/etc/ssh/ssh_host_*`, or `ssh` warns everybody that the server is
+   another one; no backup has these. Then `systemctl restart sshd` and `systemctl stop plektaro`.
 3. Get the backup: `cd /tmp && sudo -u git restic-plektaro restore latest --target /var/tmp/back`.
 4. Without a login by OIDC the new server has already started and made a folder, and nothing is restored over one: move it
    away with `mv /var/lib/plektaro /var/lib/plektaro.empty` and make a new one with
@@ -186,8 +191,7 @@ left it, and an older one may refuse it: then restore the backup from before the
 5. `sudo -u git plektaro restore /var/tmp/back/var/backup/plektaro/plektaro-<time> --data /var/lib/plektaro`, then
    [what comes after a restore](#backup-and-restore), and `systemctl start plektaro`.
 
-**OPEN:** Git over SSH from outside – since 0.2.0 uflosc leads [a port](https://uflosc.dev/hypervisor.html#ports-from-outside) to a
-machine, which was not tried with plektaro; over HTTPS people push and clone with a token. The test runs on x86-64 in virtual machines; the image for ARM64 (`"aarch64-linux"`) was started by hand in QEMU, not by
+**OPEN:** The test runs on x86-64 in virtual machines; the image for ARM64 (`"aarch64-linux"`) was started by hand in QEMU, not by
 uflosc, with a push, an import, a restart and a restore. Not tried: hardware of one's own, public addresses with certificates
 of Let's Encrypt, `nixos-rebuild` itself (the test does its steps), kernoid as such a machine.
 

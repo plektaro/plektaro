@@ -10,6 +10,9 @@
     backup.enable = lib.mkDefault true;
   };
   networking.firewall.allowedTCPPorts = [ config.services.plektaro.port ];
+  # Everybody who comes through a port of uflosc has the address of its host. With sshd's penalties for an address, a few
+  # strangers with wrong keys would keep everybody out. Only keys count here, no passwords.
+  services.openssh.settings.PerSourcePenalties = lib.mkDefault "no";
 
   # Every update leaves the system before it, for the way back: as many as fit where the machine starts from, and a month.
   boot.loader.systemd-boot.configurationLimit = lib.mkDefault 5;

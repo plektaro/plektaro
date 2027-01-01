@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# plektaro as a virtual machine on a hypervisor of uflosc: planned over uflosc's API, reached at a web address with HTTPS,
-# with a login from a kernoid elsewhere. It is updated from the last release in place, imports a repository, keeps
-# everything over a restart of the host, and is replaced by a machine from a new image and the encrypted copy of its backup.
+# plektaro as a virtual machine on a hypervisor of uflosc: planned over uflosc's API, reached at a web address with HTTPS
+# and at a port for Git over SSH, with a login from a kernoid elsewhere. It is updated from the last release in place,
+# imports a repository, keeps everything over a restart of the host, and is replaced by a machine from a new image and the
+# encrypted copy of its backup.
 # Needs KVM inside KVM: on Linux only.
 {
   uflosc,
@@ -182,6 +183,7 @@ in
       ARCH = "${pkgs.stdenv.hostPlatform.parsed.cpu.name}"
       NEW = "${(machines nodes).after.toplevel}"
       SITE = "https://code.example.org"
+      OVER_SSH = "ssh://git@code.example.org:2222/ada/notes.git"
       DATA = "/var/lib/plektaro"
       SSH = "-i /root/key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5"
 
@@ -195,6 +197,7 @@ in
                   "name": name, "system": "nixos", "arch": ARCH, "cpus": 2, "memory_mib": 2048, "disk_gib": 8,
                   "host": here["id"], "recipe": recipe, "networks": [network["id"]], "ssh_keys": [key],
                   "ways": [{"name": "code.example.org", "port": 18100, "host": here["id"]}],
+                  "ports": [{"host": here["id"], "outside": 2222, "inside": 22}],
               }
               vm = api("POST", "/vms", self.plan)
               self.id, self.address = vm["id"], vm["interfaces"][0]["address"]
@@ -232,6 +235,8 @@ in
           assert desk.succeed("git -C clone rev-parse main") == desk.succeed("git -C work rev-parse main")
           said = desk.succeed(f"curl -sS -o /dev/null -w '%{{http_code}}' -b '{person['now']}' {SITE}/api/v1/user")
           assert said == "200", f"the login is lost: {said}"
+          # The key of the server stays the same, or ssh refuses it.
+          desk.wait_until_succeeds(f"git ls-remote {OVER_SSH} main | grep -q $(git -C work rev-parse main)", timeout=60)
 
 
       def copied(many):
@@ -271,9 +276,30 @@ in
           desk.succeed("cd work && head -c 30000000 /dev/urandom > big.bin && git add . && git commit -qm One")
           desk.succeed(f"cd work && git remote add origin https://ada:{person['token']}@code.example.org/ada/notes.git")
           desk.succeed("cd work && git push -q origin main")
+
+      with subtest("git over SSH through a port of the host"):
+          desk.succeed("mkdir -p -m 700 /root/.ssh && ssh-keygen -q -t ed25519 -N \"\" -f /root/.ssh/id_ed25519 && ssh-keygen -q -t ed25519 -N \"\" -f /root/other")
+          added = json.dumps({"title": "desk", "key": desk.succeed("cat /root/.ssh/id_ed25519.pub").strip()})
+          said = f"-H 'authorization: Bearer {person['token']}' -H 'content-type: application/json' -d {shlex.quote(added)}"
+          desk.succeed(f"curl -sSf {said} {SITE}/api/v1/user/keys")
+          keys = code.succeed("cat /etc/ssh/ssh_host_ed25519_key.pub").split()
+          desk.succeed(f"echo '[code.example.org]:2222 {keys[0]} {keys[1]}' > /root/.ssh/known_hosts")
+          desk.wait_until_succeeds(f"git ls-remote {OVER_SSH}", timeout=60)
+          # Its large file goes over HTTPS, as with every remote of SSH.
+          desk.succeed(f"GIT_LFS_SKIP_SMUDGE=1 git clone -q {OVER_SSH} over-ssh")
+          desk.succeed("cd over-ssh && git commit -q --allow-empty -m Over && git push -q origin main && git -C ../work pull -q origin main")
+          refused = desk.fail("ssh -n -p 2222 git@code.example.org id 2>&1")
+          assert "only git upload-pack and git receive-pack" in refused, refused
           everything_there()
 
-      with subtest("from outside nothing but the web address leads to it"):
+      with subtest("strangers at that port keep nobody out, though all come from the host's address"):
+          other = "ssh -n -o BatchMode=yes -o IdentitiesOnly=yes -i /root/other -p 2222"
+          for who in ["git", "root", "admin"] * 8:
+              said = desk.fail(f"{other} {who}@code.example.org 2>&1")
+              assert "Permission denied" in said, said
+          desk.succeed(f"git ls-remote {OVER_SSH}")
+
+      with subtest("from outside nothing but the web address and that port leads to it"):
           desk.fail(f"curl -s -m 5 http://{code.address}:18100/")
           desk.fail(f"curl -s -m 5 http://{HOST}:18100/")
 
@@ -310,15 +336,15 @@ in
       with subtest("a machine from a new image takes over, with the copy of the backup"):
           code.succeed("systemctl start plektaro-backup")
           copied(2)
-          code.succeed("tar -C /var/lib -cf /tmp/secrets.tar secrets")
+          code.succeed("cd / && tar -cf /tmp/secrets.tar var/lib/secrets etc/ssh/ssh_host_*")
           host.succeed(f"scp {SSH} root@{code.address}:/tmp/secrets.tar /root/secrets.tar")
           code.power(False)
           host.wait_until_fails("systemctl is-active 'uflosc-vm@*'", timeout=150)
-          api("PUT", f"/vms/{code.id}", code.plan | {"ways": []})
+          api("PUT", f"/vms/{code.id}", code.plan | {"ways": [], "ports": []})
           code = Machine("code2", "plektaro.nixos.new")
           code.runs(NEW)
           host.succeed(f"scp {SSH} /root/secrets.tar root@{code.address}:/tmp/secrets.tar")
-          code.succeed("systemctl stop plektaro && tar -C /var/lib -xf /tmp/secrets.tar && rm /tmp/secrets.tar")
+          code.succeed("systemctl stop plektaro && tar -C / -xf /tmp/secrets.tar && rm /tmp/secrets.tar && systemctl restart sshd")
           code.succeed("cd /tmp && sudo -u git restic-plektaro restore latest --target /var/tmp/back")
           backup = code.succeed("ls -d /var/tmp/back/var/backup/plektaro/plektaro-* | tail -n 1").strip()
           code.succeed(f"cd /tmp && sudo -u git plektaro restore {backup} --data {DATA} && rm -r /var/tmp/back")
