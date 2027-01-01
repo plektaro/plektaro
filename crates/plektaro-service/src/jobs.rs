@@ -2571,16 +2571,20 @@ mod tests {
         assert_eq!(of_pulls(&commit).await, [1, 2]);
         assert!(few.is_full(&owner).await.unwrap() && !jobs.is_full(&owner).await.unwrap());
         over().await;
-        // A run is over once the queue says so of its jobs, before the server noted it: there is room for the next.
-        let one = jobs.clone().with_limits(StorageLimits { runs: 1, ..Default::default() });
-        let run = one.start_job(&repo, "p", None, None).await.unwrap();
-        let job = loop {
-            let claimed = queue.claim_for_runner(plain, &owner, LEASE).await.unwrap().unwrap();
-            if jobs.of_queue(claimed.id).await.unwrap().is_some_and(|row| row.run == run) {
-                let Handed::With(_) = jobs.hand_over(&claimed, &owner).await else { panic!("not handed over") };
-                break claimed.id;
+        // A run of the job `p`, and the job of the queue a runner has of it.
+        let taken = async |of: &Jobs| {
+            let run = of.start_job(&repo, "p", None, None).await.unwrap();
+            loop {
+                let claimed = queue.claim_for_runner(plain, &owner, LEASE).await.unwrap().unwrap();
+                if of.of_queue(claimed.id).await.unwrap().is_some_and(|row| row.run == run) {
+                    let Handed::With(_) = of.hand_over(&claimed, &owner).await else { panic!("not handed over") };
+                    return (run, claimed.id);
+                }
             }
         };
+        // A run is over once the queue says so of its jobs, before the server noted it: there is room for the next.
+        let one = jobs.clone().with_limits(StorageLimits { runs: 1, ..Default::default() });
+        let (run, job) = taken(&one).await;
         assert!(one.is_full(&owner).await.unwrap());
         assert!(queue.finish(job, &format!("runner:{plain}"), &End::Done).await.unwrap());
         assert_eq!(one.run(&repo, run).await.unwrap().jobs[0].state, JobState::Done);
@@ -2608,15 +2612,7 @@ mod tests {
         let small = jobs.clone().with_limits(StorageLimits { logs: before as u64 + 3000, ..Default::default() });
         let mut runs = Vec::new();
         for _ in 0..2 {
-            let run = jobs.start_job(&repo, "p", None, None).await.unwrap();
-            let job = loop {
-                let claimed = queue.claim_for_runner(plain, &owner, LEASE).await.unwrap().unwrap();
-                if jobs.of_queue(claimed.id).await.unwrap().is_some_and(|row| row.run == run) {
-                    let Handed::With(_) = jobs.hand_over(&claimed, &owner).await else { panic!("not handed over") };
-                    break claimed.id;
-                }
-            };
-            runs.push((run, job));
+            runs.push(taken(&jobs).await);
         }
         let [(first, its), (second, others)] = runs[..] else { unreachable!() };
         noted(its, &kib, 1, &small).await;
@@ -2640,6 +2636,16 @@ mod tests {
         }
         let lines = logs(second).await;
         assert!(lines.len() == 3 && lines[2].contains("the rest of this log is not kept"), "{lines:?}");
+        finish(plain, others, End::Done).await;
+        // The log of a job the queue has ended makes room for another's, before the server noted that end.
+        let ((first, its), (second, others)) = (taken(&jobs).await, taken(&jobs).await);
+        noted(its, &kib, 1, &tight).await;
+        noted(its, &kib, 2, &tight).await;
+        assert!(queue.finish(its, &format!("runner:{plain}"), &End::Done).await.unwrap());
+        noted(others, &kib, 1, &tight).await;
+        assert_eq!(logs(second).await, [&kib[..]]);
+        assert_eq!(logs(first).await, ["plektaro: this log was removed to make room for later ones"]);
+        assert_eq!(jobs.run(&repo, first).await.unwrap().jobs[0].state, JobState::Done);
         finish(plain, others, End::Done).await;
 
         // A server on the same database that lacks the repository does not hold up the one that has it.

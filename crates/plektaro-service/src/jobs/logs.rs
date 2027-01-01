@@ -118,6 +118,7 @@ impl Jobs {
 
     /// Removes the logs of the owner's jobs that ended first, until `bytes` are free. False: there are not as many.
     async fn remove_logs(&self, owner: &str, mut bytes: i64) -> Result<bool, AppError> {
+        let mut settled = false;
         while bytes > 0 {
             let oldest: Option<(String, Option<String>, i64)> = with_pool!(&self.database, pool => {
                 sqlx::query_as(
@@ -126,7 +127,15 @@ impl Jobs {
                 )
                 .bind(owner).fetch_optional(pool).await.map_err(failed)?
             });
-            let Some((id, queue_job, size)) = oldest else { return Ok(false) };
+            let Some((id, queue_job, size)) = oldest else {
+                if settled {
+                    return Ok(false);
+                }
+                // One may be over in the queue, which is not noted here yet.
+                self.settle_ended(owner).await?;
+                settled = true;
+                continue;
+            };
             self.remove_log(&id, queue_job.as_deref()).await?;
             bytes -= size;
         }
