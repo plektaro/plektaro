@@ -138,9 +138,11 @@ tokens get it; a token limited to deployments is another account, which only job
 such token, any runner of the owner may take a deployment. Once there is one, jobs with an environment are bound to that account
 alone: every job on another runner can read that runner's token, and would get deployments and their secrets with it.
 
-This is decided as the job enters the queue, and not again. So a deployment that was approved and waited for a runner when the
-first such token was made may still go to another runner, once; and one that waits for these runners goes on waiting when their
-last token is removed, until it is stopped and run again. **OPEN:** asking again at the hand-over, as for the approval.
+The token that counts is the one there is at the hand-over, as for the approval. In the transaction that notes that a runner has
+the job, the server looks for such a token last: one made until then keeps the deployment, and its secrets, from any other
+runner, also if the deployment was approved and waited before. It then enters the queue again, bound to the runners for
+deployments. The same happens by itself, within seconds, to every deployment that waits when the first such token is made or the
+last one removed, so that none waits for runners that are gone. A deployment a runner has already stays with it.
 
 **Checks.** When a job is over whose name a rule of the work asks for (`protect.checks`, RFC 0001, 8.2), the server signs a
 `check` for the commit: `done`, or `failed` if it failed, was cancelled or skipped – of a pull request with the ref it is to

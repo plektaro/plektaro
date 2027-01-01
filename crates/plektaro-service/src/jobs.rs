@@ -441,6 +441,19 @@ enum Claim<'a> {
     Pull(&'a DuePull),
 }
 
+/// How many tokens an owner has that are for approved deployments only.
+const APART: &str = "SELECT COUNT(*) FROM plektaro_runner_tokens WHERE owner = $1 AND deployments = $2";
+
+/// Whether a runner was given a job.
+#[derive(Debug, PartialEq)]
+enum Given {
+    Yes,
+    /// Someone stopped it, or it has another job of the queue.
+    Over,
+    /// It is for a runner for deployments alone.
+    Apart,
+}
+
 fn hash(token: &str) -> String {
     secret::lookup_hash(token).iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -947,13 +960,7 @@ impl Jobs {
                 continue;
             }
             let spec = job.spec()?;
-            // An owner with a token for deployments alone keeps them apart: every job on another runner can read that
-            // runner's token, and must not get them with it.
-            let apart = job.environment.is_some() && self.deploys_apart(&job.owner).await?;
-            let mut accounts = if apart { Vec::new() } else { vec![account(&job.owner, false)] };
-            if job.environment.is_some() {
-                accounts.push(account(&job.owner, true));
-            }
+            let accounts = self.takers(&job).await?;
             // What it runs is said as it is handed out. How far a deployment got no one knows: it has one attempt.
             let new = NewJob::new(spec.kind(), json!({"job": &job.id}))
                 .requires(&spec.requires)
@@ -979,6 +986,46 @@ impl Jobs {
             added.map_err(queue_failed)?;
         }
         Ok(())
+    }
+
+    /// The accounts whose runners may take a job. An owner with a token for deployments alone keeps them apart: every
+    /// job on another runner can read that runner's token, and must not get them with it.
+    async fn takers(&self, job: &JobRow) -> Result<Vec<String>, AppError> {
+        let apart = job.environment.is_some() && self.deploys_apart(&job.owner).await?;
+        let mut accounts = if apart { Vec::new() } else { vec![account(&job.owner, false)] };
+        if job.environment.is_some() {
+            accounts.push(account(&job.owner, true));
+        }
+        Ok(accounts)
+    }
+
+    /// A deployment that waits for other runners than those that may take it now – the owner's first token for
+    /// deployments alone was made since, or the last one removed – waits for these instead.
+    async fn bind_anew(&self, job: JobRow) -> Result<(), AppError> {
+        let (Some(_), Some(id)) = (&job.environment, job.queued()) else { return Ok(()) };
+        let Some(found) = self.queue.job(id).await.map_err(queue_failed)? else { return Ok(()) };
+        if found.state != State::Ready || found.accounts.as_ref() == Some(&self.takers(&job).await?) {
+            return Ok(());
+        }
+        self.queue_again(job, id).await
+    }
+
+    /// Puts another job into the queue in place of `queued`, for those that may take it now – unless a runner has it
+    /// already, or someone stopped it.
+    async fn queue_again(&self, job: JobRow, queued: Uuid) -> Result<(), AppError> {
+        // From here on `queued` is nobody's: a runner that takes it is refused.
+        let free = change!(
+            &self.database,
+            "UPDATE plektaro_jobs SET queue_job = NULL
+             WHERE id = $1 AND queue_job = $2 AND state = 'ready' AND token_hash IS NULL",
+            &job.id,
+            queued.to_string()
+        )?;
+        if free == 0 {
+            return Ok(());
+        }
+        self.queue.cancel(queued).await.map_err(queue_failed)?;
+        self.queue_up(vec![JobRow { queue_job: None, ..job }]).await
     }
 
     /// The runs of a repository, newest first, at most 50; only those of `commit`, if given.
@@ -1113,17 +1160,18 @@ impl Jobs {
     /// Stops a run: what waits is cancelled, what runs is told to stop.
     pub async fn cancel(&self, repo: &Repo, number: i64) -> Result<JobRun, AppError> {
         self.run(repo, number).await?;
+        // What no runner was given ends here, whichever job of the queue it has at the moment.
         change!(
             &self.database,
             "UPDATE plektaro_jobs SET state = 'cancelled', finished = $4 WHERE owner = $1 AND name = $2 AND run = $3
-             AND (state IN ('blocked', 'waiting') OR (state = 'ready' AND queue_job IS NULL))",
+             AND (state IN ('blocked', 'waiting') OR (state = 'ready' AND token_hash IS NULL))",
             &repo.owner,
             &repo.name,
             number,
             now()
         )?;
         for job in self.jobs_of(repo, number).await? {
-            if let (JobState::Ready, Some(id)) = (job.state()?, job.queued()) {
+            if let (JobState::Ready | JobState::Cancelled, Some(id)) = (job.state()?, job.queued()) {
                 self.queue.cancel(id).await.map_err(queue_failed)?;
                 self.settle(job).await?;
             }
@@ -1260,14 +1308,15 @@ impl Jobs {
             deployments,
             created
         )?;
+        // Deployments that wait may be for its runners alone now.
+        self.news.notify_one();
         Ok((RunnerToken { id, title: title.to_owned(), deployments, created, runners: Vec::new() }, token))
     }
 
     /// Whether `owner` has a token that is for approved deployments only.
     async fn deploys_apart(&self, owner: &str) -> Result<bool, AppError> {
         let tokens: i64 = with_pool!(&self.database, pool => {
-            sqlx::query_scalar("SELECT COUNT(*) FROM plektaro_runner_tokens WHERE owner = $1 AND deployments = $2")
-                .bind(owner).bind(true).fetch_one(pool).await.map_err(failed)?
+            sqlx::query_scalar(APART).bind(owner).bind(true).fetch_one(pool).await.map_err(failed)?
         });
         Ok(tokens > 0)
     }
@@ -1316,6 +1365,8 @@ impl Jobs {
         for runner in runners {
             self.queue.remove_runner(runner).await.map_err(queue_failed)?;
         }
+        // Deployments that waited for its runners may be for the owner's others now.
+        self.news.notify_one();
         Ok(())
     }
 
@@ -1361,16 +1412,17 @@ impl Jobs {
         Ok(id)
     }
 
-    /// Completes a job of the queue as a runner takes it: with what it runs, and the secrets of its environment. If it
-    /// deploys, and the verifier does not let the deployment through now, it waits for another approval instead.
-    pub async fn hand_over(&self, claimed: &Claimed) -> Handed {
-        match self.complete(claimed).await {
+    /// Completes a job of the queue as a runner of the account `to` takes it: with what it runs, and the secrets of its
+    /// environment. If it deploys, and the verifier does not let the deployment through now, it waits for another
+    /// approval instead; if the owner keeps deployments apart now, for a runner that is for them alone.
+    pub async fn hand_over(&self, claimed: &Claimed, to: &str) -> Handed {
+        match self.complete(claimed, to).await {
             Ok(handed) => handed,
             Err(error) => Handed::Refuse { reason: public(&error) },
         }
     }
 
-    async fn complete(&self, claimed: &Claimed) -> Result<Handed, AppError> {
+    async fn complete(&self, claimed: &Claimed, to: &str) -> Result<Handed, AppError> {
         let queue_job = claimed.id.to_string();
         let job = self.of_queue(claimed.id).await?;
         let refuse = |reason: &str| Ok(Handed::Refuse { reason: reason.into() });
@@ -1385,13 +1437,52 @@ impl Jobs {
             )?;
             return refuse("its deployment is no longer approved");
         };
-        // Before the runner has them: nothing it says is kept without looking for them.
-        let sql = "UPDATE plektaro_jobs SET token_hash = $2, masks = $3, attempts = $4, started = $5
-                   WHERE queue_job = $1 AND state = 'ready'";
-        match change!(&self.database, sql, &queue_job, hash(&token), masks, i64::from(claimed.attempt), now())? {
-            0 => refuse("it is over"),
-            _ => Ok(Handed::With(payload)),
+        match self.give(&job, claimed, to, &token, masks).await? {
+            Given::Yes => Ok(Handed::With(payload)),
+            Given::Over => refuse("it is over"),
+            Given::Apart => {
+                self.queue_again(job, claimed.id).await?;
+                refuse("it is for a runner for deployments alone")
+            }
         }
+    }
+
+    /// Notes that a runner of the account `to` has the job now, before it has: nothing it says is kept without looking
+    /// for `masks`. A deployment is not for it if the owner has a token for deployments alone at this moment.
+    async fn give(
+        &self,
+        job: &JobRow,
+        claimed: &Claimed,
+        to: &str,
+        token: &str,
+        masks: Option<Vec<u8>>,
+    ) -> Result<Given, AppError> {
+        let any = job.environment.is_none() || to == account(&job.owner, true);
+        with_pool!(&self.database, pool => {
+            async {
+                let mut tx = pool.begin().await?;
+                let given = sqlx::query(
+                    "UPDATE plektaro_jobs SET token_hash = $2, masks = $3, attempts = $4, started = $5
+                     WHERE queue_job = $1 AND state = 'ready'",
+                )
+                .bind(claimed.id.to_string()).bind(hash(token)).bind(masks).bind(i64::from(claimed.attempt))
+                .bind(now()).execute(&mut *tx).await?;
+                if given.rows_affected() == 0 {
+                    return Ok(Given::Over);
+                }
+                // Asked last, and after the change, which may have waited for another: a token made meanwhile counts.
+                if !any {
+                    let apart: i64 = sqlx::query_scalar(APART).bind(&job.owner).bind(true).fetch_one(&mut *tx).await?;
+                    if apart > 0 {
+                        tx.rollback().await?;
+                        return Ok(Given::Apart);
+                    }
+                }
+                tx.commit().await?;
+                Ok(Given::Yes)
+            }.await
+        })
+        .map_err(failed)
     }
 
     /// What a runner is told to run – with the secrets, if the job has some, which it also gives sealed, for
@@ -1679,7 +1770,10 @@ impl Jobs {
         // Usually done as a runner says so; this is for those that went silent.
         for job in self.in_state(JobState::Ready).await? {
             said(match job.queue_job {
-                Some(_) => self.settle(job).await,
+                Some(_) => match self.settle(job.clone()).await {
+                    Ok(()) => self.bind_anew(job).await,
+                    failed => failed,
+                },
                 None => self.queue_up(vec![job]).await,
             });
         }
@@ -1970,6 +2064,14 @@ mod tests {
     const FILE: &str =
         "[job.a]\nrun = 'true'\n[job.b]\nrun = 'true'\nneeds = ['a']\nimage = 'alpine'\nrequires = ['gpu']";
 
+    fn run_git(work: &Path, args: &[&str]) -> String {
+        let mut command = std::process::Command::new("git");
+        command.args(["-c", "user.name=T", "-c", "user.email=t@example.org"]).args(args).current_dir(work);
+        let output = command.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
     /// Runners that stop, go silent or are not made for a job.
     async fn exercise(database: Database, root: &Path) {
         let git = crate::Workspace::open(root).unwrap().git().unwrap();
@@ -1979,14 +2081,7 @@ mod tests {
         let work = root.join("work");
         std::fs::create_dir_all(work.join(".plektaro")).unwrap();
         std::fs::write(work.join(CI_FILE), FILE).unwrap();
-        let run_git = |args: &[&str]| {
-            let mut command = std::process::Command::new("git");
-            command.args(["-c", "user.name=T", "-c", "user.email=t@example.org"]).args(args).current_dir(&work);
-            let output =
-                command.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            String::from_utf8(output.stdout).unwrap().trim().to_owned()
-        };
+        let run_git = |args: &[&str]| run_git(&work, args);
         run_git(&["init", "-q", "--object-format=sha256"]);
         run_git(&["add", "."]);
         run_git(&["commit", "-q", "-m", "Jobs"]);
@@ -2028,7 +2123,7 @@ mod tests {
         // As kernoid's routes do it, for a lease of `lease`.
         let claim_for = async |runner: Uuid, lease: Duration| {
             let claimed = queue.claim_for_runner(runner, &owner, lease).await.unwrap()?;
-            let Handed::With(payload) = jobs.hand_over(&claimed).await else { panic!("not handed over") };
+            let Handed::With(payload) = jobs.hand_over(&claimed, &owner).await else { panic!("not handed over") };
             Some((claimed, payload))
         };
         let claim = async |runner: Uuid| claim_for(runner, LEASE).await;
@@ -2152,7 +2247,7 @@ mod tests {
         let of_run = async |runner: Uuid| loop {
             let claimed = queue.claim_for_runner(runner, &owner, LEASE).await.unwrap()?;
             let row = jobs.of_queue(claimed.id).await.unwrap().unwrap();
-            let Handed::With(payload) = jobs.hand_over(&claimed).await else { panic!("not handed over") };
+            let Handed::With(payload) = jobs.hand_over(&claimed, &owner).await else { panic!("not handed over") };
             if row.run == run {
                 return Some((claimed.id, payload));
             }
@@ -2448,7 +2543,7 @@ mod tests {
             let job = loop {
                 let claimed = queue.claim_for_runner(plain, &owner, LEASE).await.unwrap().unwrap();
                 if jobs.of_queue(claimed.id).await.unwrap().is_some_and(|row| row.run == run) {
-                    let Handed::With(_) = jobs.hand_over(&claimed).await else { panic!("not handed over") };
+                    let Handed::With(_) = jobs.hand_over(&claimed, &owner).await else { panic!("not handed over") };
                     break claimed.id;
                 }
             };
@@ -2494,6 +2589,122 @@ mod tests {
         assert_eq!(jobs.run(&repo, started).await.unwrap().jobs[0].state, JobState::Failed);
     }
 
+    /// A deployment goes to the runners that may take it when one does, not when it entered the queue.
+    async fn follow_the_tokens(database: &Database, root: &Path) {
+        let git = crate::Workspace::open(root).unwrap().git().unwrap();
+        let owner = format!("k{}", now());
+        let repo = git.create_repo(&owner, "r").await.unwrap();
+        let work = root.join("work");
+        std::fs::create_dir_all(work.join(".plektaro")).unwrap();
+        let file = "[job.k]\nrun = 'true'\nenvironment = 'production'";
+        std::fs::write(work.join(CI_FILE), file).unwrap();
+        run_git(&work, &["init", "-q", "--object-format=sha256"]);
+        run_git(&work, &["add", "."]);
+        run_git(&work, &["commit", "-q", "-m", "Jobs"]);
+        let served = git.repositories.find(&repo).unwrap().to_str().unwrap().to_owned();
+        run_git(&work, &["push", "-q", &served, "HEAD:refs/heads/main"]);
+        let commit = run_git(&work, &["rev-parse", "HEAD"]);
+        let jobs = Jobs::open(git, database.clone(), root).unwrap();
+        let queue = jobs.queue();
+        let (plain, _) = jobs.add_runner_token(&owner, "plain", false).await.unwrap();
+        let register = async |token: &str, account: &str| {
+            let new = Registration {
+                name: "k".into(),
+                capabilities: vec![],
+                kinds: vec!["process".into()],
+                version: "".into(),
+            };
+            jobs.register(token, account, &new).await.unwrap()
+        };
+        let taker = register(&plain.id, &owner).await;
+        let apart = account(&owner, true);
+        // Approved by hand; what the log says of it is for the tests of the whole server.
+        let approved = async || {
+            let run = jobs.start(&repo, "refs/heads/main", &commit, None, None).await.unwrap().unwrap();
+            let sql = "UPDATE plektaro_jobs SET state = 'ready' WHERE owner = $1 AND run = $2";
+            assert_eq!(change!(database, sql, &owner, run).unwrap(), 1);
+            jobs.queue_up(jobs.jobs_of(&repo, run).await.unwrap()).await.unwrap();
+            run
+        };
+        let row = async |run: i64| jobs.jobs_of(&repo, run).await.unwrap().remove(0);
+        let bound = async |run: i64| {
+            let queued = row(run).await.queued().unwrap();
+            queue.job(queued).await.unwrap().unwrap().accounts.unwrap()
+        };
+        let both = vec![owner.clone(), apart.clone()];
+        let take = async || queue.claim_for_runner(taker, &owner, LEASE).await.unwrap();
+
+        // The first such token is made in the middle of the hand-over, which waits for the job's row.
+        let run = approved().await;
+        assert_eq!(bound(run).await, both);
+        let (claimed, job) = (take().await.unwrap(), row(run).await);
+        let meanwhile = async {
+            let made: Result<(), sqlx::Error> = with_pool!(database, pool => {
+                async {
+                    let mut tx = pool.begin().await?;
+                    sqlx::query("UPDATE plektaro_jobs SET started = NULL WHERE id = $1")
+                        .bind(&job.id).execute(&mut *tx).await?;
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    sqlx::query(
+                        "INSERT INTO plektaro_runner_tokens (id, owner, title, hash, deployments, created)
+                         VALUES ($1, $2, 'apart', $1, $3, 0)",
+                    )
+                    .bind(format!("apart-{owner}")).bind(&owner).bind(true).execute(&mut *tx).await?;
+                    tx.commit().await
+                }.await
+            });
+            made.unwrap();
+        };
+        let giving = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            jobs.give(&job, &claimed, &owner, "token", Some(vec![1])).await.unwrap()
+        };
+        let ((), given) = tokio::join!(meanwhile, giving);
+        assert_eq!(given, Given::Apart);
+        let kept: (Option<String>, Option<Vec<u8>>) = with_pool!(database, pool => {
+            sqlx::query_as("SELECT token_hash, masks FROM plektaro_jobs WHERE id = $1")
+                .bind(&job.id).fetch_one(pool).await.unwrap()
+        });
+        assert_eq!(kept, (None, None));
+        jobs.queue_again(job.clone(), claimed.id).await.unwrap();
+        assert_eq!(bound(run).await, std::slice::from_ref(&apart));
+        assert!(take().await.is_none());
+        // The job of the queue from before is nobody's.
+        assert_eq!(jobs.give(&job, &claimed, &apart, "token", None).await.unwrap(), Given::Over);
+
+        // The last one is removed: its deployments do not wait for ever, and it is given to whoever takes it now.
+        jobs.remove_runner_token(&owner, &format!("apart-{owner}")).await.unwrap();
+        jobs.round().await.unwrap();
+        assert_eq!(bound(run).await, both);
+        let (claimed, job) = (take().await.unwrap(), row(run).await);
+        assert_eq!(jobs.give(&job, &claimed, &owner, "first", None).await.unwrap(), Given::Yes);
+        // What a runner has is not put into the queue again.
+        jobs.queue_again(job, claimed.id).await.unwrap();
+        assert_eq!(row(run).await.queued(), Some(claimed.id));
+
+        // A round binds what waits; a runner for deployments alone gets it.
+        let run = approved().await;
+        let (made, _) = jobs.add_runner_token(&owner, "apart", true).await.unwrap();
+        jobs.round().await.unwrap();
+        assert_eq!(bound(run).await, std::slice::from_ref(&apart));
+        let queued = row(run).await.queued();
+        jobs.round().await.unwrap();
+        assert_eq!(row(run).await.queued(), queued, "once is enough");
+        let alone = register(&made.id, &apart).await;
+        let claimed = queue.claim_for_runner(alone, &apart, LEASE).await.unwrap().unwrap();
+        assert_eq!(jobs.give(&row(run).await, &claimed, &apart, "second", None).await.unwrap(), Given::Yes);
+        jobs.remove_runner_token(&owner, &made.id).await.unwrap();
+
+        // Stopped by a person between the claim and the hand-over, it stays so.
+        let run = approved().await;
+        let (claimed, job) = (take().await.unwrap(), row(run).await);
+        jobs.cancel(&repo, run).await.unwrap();
+        assert_eq!(jobs.give(&job, &claimed, &owner, "token", None).await.unwrap(), Given::Over);
+        jobs.queue_again(job, claimed.id).await.unwrap();
+        jobs.round().await.unwrap();
+        assert_eq!(jobs.run(&repo, run).await.unwrap().jobs[0].state, JobState::Cancelled);
+    }
+
     fn folder(name: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("plektaro-jobs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
@@ -2505,6 +2716,26 @@ mod tests {
     async fn jobs_in_sqlite() {
         let root = folder("sqlite");
         exercise(Database::open(&root, None).await.unwrap(), &root).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn deployments_follow_the_tokens_in_sqlite() {
+        let root = folder("follow-sqlite");
+        follow_the_tokens(&Database::open(&root, None).await.unwrap(), &root).await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Against PostgreSQL, if `PLEKTARO_TEST_DATABASE_URL` names one.
+    #[tokio::test]
+    async fn deployments_follow_the_tokens_in_postgres() {
+        let Ok(url) = std::env::var("PLEKTARO_TEST_DATABASE_URL") else {
+            eprintln!("skipped: PLEKTARO_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let root = folder("follow-postgres");
+        let _one = crate::database::POSTGRES_TESTS.lock().await;
+        follow_the_tokens(&Database::open(&root, Some(&url)).await.unwrap(), &root).await;
         let _ = std::fs::remove_dir_all(&root);
     }
 

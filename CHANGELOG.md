@@ -29,13 +29,17 @@ What changes from release to release, newest first. The format follows
 ### Changed
 
 - On kernoid 0.13.3: nothing to do.
+- **Deployments follow the tokens for runners.** Which runners may take a deployment was decided when it was approved. One that still
+  waited when the owner made the first token for *approved deployments only* could go to another runner, with its secrets; and one that
+  waited for such a runner waited for ever once the last of these tokens was removed. Now it is decided when a runner takes it, and what
+  waits goes to the runners that may take it now.
 - **No pull request is left without a run.** When a branch moved that more than 20 open pull requests bring, only the first 20 got a run, and
   nothing said so. Now the others get theirs as those are over; until then the pull request says that its jobs have not started yet. The
   database gets two columns, by itself.
 - A clone whose reader is gone no longer keeps git at work on the server, and no clone or push over HTTP goes on after a minute in which
   nothing of its request came, or longer than six hours.
 - **RFC 0002** says what the server already does: which runners a deployment is bound to and when that is decided, the limits of a job
-  file, which times of a schedule are left out, and who counts as having asked for a deployment. Nothing works differently.
+  file, which times of a schedule are left out, and who counts as having asked for a deployment.
 
 ## [0.2.1] – 2026-12-31
 

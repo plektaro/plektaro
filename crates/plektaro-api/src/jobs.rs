@@ -662,8 +662,8 @@ impl Runners for Door {
 }
 
 impl Handover for Door {
-    fn hand_over<'a>(&'a self, job: &'a Claimed, _: &'a Recipient) -> BoxFuture<'a, Handed> {
-        Box::pin(self.0.hand_over(job))
+    fn hand_over<'a>(&'a self, job: &'a Claimed, to: &'a Recipient) -> BoxFuture<'a, Handed> {
+        Box::pin(self.0.hand_over(job, &to.account))
     }
 }
 

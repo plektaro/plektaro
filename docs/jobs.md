@@ -191,9 +191,9 @@ what `--capability` adds. With `--container-tool podman` (or `docker`) it also r
 **Everyone who may push to one of the owner's repositories runs programs on that machine**, as the user the runner
 runs as – so it can also read the runner's token, and answer in its name. Give it a user of its own. For deployments, use
 a second runner on another machine with a token for *approved deployments only*: it never runs what no one approved, and
-once there is such a token, no other runner of the owner gets a deployment or its secrets – but for one that was approved before
-and still waited for a runner: a job keeps the runners it was meant for. So make the token before you approve anything, and if
-you remove it later, stop what still waits for it and run it again.
+from the moment there is such a token, no other runner of the owner gets a deployment or its secrets, also not one that was
+approved before and still waits. Once you remove the last such token, the owner's other runners get the deployments again, those
+that wait included.
 
 On NixOS the flake's module ([Running a server](server.md#on-nixos)) has it as a service, with a user of its own that
 exists only while it runs:

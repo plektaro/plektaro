@@ -323,6 +323,52 @@ fn deployments_stay_apart_once_a_runner_is_for_them_alone() {
     assert!(std::fs::read_to_string(&out).unwrap().contains(SECRET));
 }
 
+/// Approved before there was such a token, a deployment that still waits is for its runner alone all the same; and it does
+/// not wait for ever once the token is gone.
+#[test]
+fn deployments_that_wait_follow_the_tokens() {
+    let world = World::new("follow");
+    let [ada, lin] = &world.people;
+    let out = world.path("out");
+    world.push(&format!(
+        "[job.deploy]\non = ['manual']\nenvironment = 'production'\nsecrets = ['DEPLOY_KEY']\n\
+         run = 'echo \"$DEPLOY_KEY\" >> {}'",
+        out.display()
+    ));
+    world.expect(204, "PUT", &world.repo("/secrets/production/DEPLOY_KEY"), Some(ada), json!({"value": SECRET}));
+    let approved = |run: i64| {
+        world.expect(201, "POST", &world.repo("/runs"), Some(ada), json!({"job": "deploy"}));
+        let request = loop {
+            if let Some(request) = world.until(run, "deploy", "waiting")["request"].as_str() {
+                break request.to_owned();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(world.approve(lin, &request).0, 201);
+        world.until(run, "deploy", "ready");
+    };
+    let all = world.runner_token(false);
+    approved(1);
+    let alone = world.runner_token(true);
+    let _all = world.runner(&all);
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(!out.exists(), "another runner got it");
+    world.until(1, "deploy", "ready");
+    let its = world.runner(&alone);
+    world.until(1, "deploy", "done");
+    drop(its);
+
+    approved(2);
+    std::thread::sleep(Duration::from_secs(3));
+    world.until(2, "deploy", "ready");
+    let runners = format!("/owners/{}/runners", ada.handle);
+    let tokens = world.expect(200, "GET", &runners, Some(ada), Value::Null);
+    let token = tokens.as_array().unwrap().iter().find(|token| token["deployments"] == true).unwrap();
+    world.expect(204, "DELETE", &format!("{runners}/{}", token["id"].as_str().unwrap()), Some(ada), Value::Null);
+    world.until(2, "deploy", "done");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), format!("{SECRET}\n{SECRET}\n"));
+}
+
 /// Someone who may push, but not to main, does not get to say what a commit of main is – or where the log ends.
 #[test]
 fn what_a_commit_is_cannot_be_replaced() {
