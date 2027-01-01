@@ -198,7 +198,8 @@ says it below its verdict. What is signed since has the true time and so counts 
 
 **No update mends such a log.** What it means depends on what is dated ahead, and the server and `plk verify` name it: new rules cannot replace
 *rules* dated ahead, *new persons or keys* are unknown until then, and after a *move* dated ahead the ref has a gap that no baseline closes before
-that time. The server itself goes by the rules that are dated ahead and by who left. Such a log comes to another server only with a
+that time. The server itself goes by the rules that are dated ahead and by who left. If only
+such rules protect a ref, it does not merge pull requests into it before that time. Such a log comes to another server only with a
 [backup](server.md#backup-and-restore), not by an import or a push. **OPEN:** a way to take such events out of a log.
 
 **What an earlier time cannot bring back.** An event is judged by the rules in force at its time, and its signer chooses the time. So a server

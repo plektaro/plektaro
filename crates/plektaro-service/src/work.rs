@@ -1700,8 +1700,15 @@ mod tests {
         moved["by"] = "lin".into();
         Device::from_seed([3; 32]).write(&mut log, work.out + 10_000, &event(moved)).unwrap();
         let left = serde_json::json!({"kind": "person_left", "handle": "lin"});
-        work.ada.write(&mut log, work.out + 20_000, &event(left)).unwrap();
+        Device::from_seed([1; 32]).write(&mut log, work.out + 20_000, &event(left.clone())).unwrap();
         work.brought(Some(1), &log).unwrap();
+
+        // A server that knows of the leaving takes no move by lin from before it.
+        work.ada.write(&mut work.log, work.out + 20_000, &event(left)).unwrap();
+        kept(&work);
+        log.merge(&work.log).unwrap();
+        let refused = work.brought(Some(1), &log).expect_err("lin had left").join("; ");
+        assert!(refused.contains("lin is no person of the work"), "{refused}");
         std::fs::remove_dir_all(&work.root).unwrap();
     }
 
@@ -1725,6 +1732,19 @@ mod tests {
         let mut log = up_to(&work, work.out + 900_000);
         Device::from_seed([6; 32]).write(&mut log, work.out + 950_000, &event(revoke("lost"))).unwrap();
         log.merge(&work.log).unwrap();
+        assert!(work.brought(None, &log).is_err(), "compromised became lost");
+
+        std::fs::remove_dir_all(&work.root).unwrap();
+
+        // Nor does one that was revoked as compromised with a time far ahead.
+        let mut work = Changed::new("undone-ahead");
+        let public = Device::from_seed([6; 32]).public();
+        let key = serde_json::json!({"kind": "key_added", "handle": "sam", "device": "e", "public": public});
+        work.sam.write(&mut work.log, work.out + 1_000, &event(key)).unwrap();
+        work.ada.write(&mut work.log, now_ms() + 365 * 86_400_000, &event(revoke("compromised"))).unwrap();
+        kept(&work);
+        let mut log = work.log.clone();
+        Device::from_seed([6; 32]).write(&mut log, now_ms(), &event(revoke("lost"))).unwrap();
         assert!(work.brought(None, &log).is_err(), "compromised became lost");
         std::fs::remove_dir_all(&work.root).unwrap();
     }

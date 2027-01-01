@@ -1130,11 +1130,12 @@ impl Verifier {
             }
         }
         for (id, key) in &known.keys {
-            // Only a stricter end, or one in place of an end dated ahead, takes the place of another.
+            // Only a stricter end, or one in place of a mild end dated ahead, takes the place of another.
             let (Some(had), Some(has)) = (&key.revoked, self.keys.get(id).and_then(|k| k.revoked.as_ref())) else {
                 continue;
             };
-            if had != has && had.1 <= until && has.0 != Revocation::Compromised {
+            let held = had.1 <= until || had.0 == Revocation::Compromised;
+            if had != has && held && has.0 != Revocation::Compromised {
                 wrong.push((*id, format!("this key of {} was revoked otherwise", key.handle)));
             }
         }
