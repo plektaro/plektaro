@@ -2177,7 +2177,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plektaro"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "kernoid-http",
  "kernoid-runner",
@@ -2195,7 +2195,7 @@ dependencies = [
 
 [[package]]
 name = "plektaro-api"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -2222,7 +2222,7 @@ dependencies = [
 
 [[package]]
 name = "plektaro-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "kernoid-core",
  "kernoid-crypt",
@@ -2233,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "plektaro-git"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "kernoid-codec",
  "plektaro-core",
@@ -2244,7 +2244,7 @@ dependencies = [
 
 [[package]]
 name = "plektaro-service"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytes",
  "futures-util",
@@ -2271,7 +2271,7 @@ dependencies = [
 
 [[package]]
 name = "plektaro-tui"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "plektaro-core",
  "plektaro-service",
@@ -2281,7 +2281,7 @@ dependencies = [
 
 [[package]]
 name = "plektaro-wasm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "getrandom 0.4.3",
  "plektaro-core",
