@@ -2,12 +2,12 @@
 //! A work in a Git repository: its log in `refs/plektaro/log` read and verified (`plk verify`), events signed into it
 //! by this device, and every push checked against it on a server (RFC 0001, 11).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use plektaro_core::{
     events::{Founder, Payload},
-    log::{AHEAD_MS, Device, WorkLog, id_of_path},
+    log::{AHEAD_MS, Device, FOLLOW_MS, WorkLog, id_of_path},
     rules::{History, RuleSet},
     time::utc,
     verify::{Answer, KnownKey, MERGES, Outcome, RefMove, Verifier, WORK},
@@ -178,8 +178,27 @@ impl LocalWork {
             n => format!("{n} events are"),
         };
         let own = if self.own_ahead(now_ms) { format!("; {OWN_AHEAD}") } else { String::new() };
+        let mut kinds = BTreeSet::new();
+        for (id, _) in &ahead {
+            kinds.extend(match self.log.get(id).and_then(|signed| signed.event().payload().ok()) {
+                Some(Payload::Rules { .. } | Payload::RulesApproval { .. }) => Some("rules"),
+                Some(Payload::Person { .. } | Payload::KeyAdded { .. }) => Some("new persons or keys"),
+                Some(Payload::KeyRevoked { .. } | Payload::PersonLeft { .. }) => {
+                    Some("revoked keys or persons who left")
+                }
+                Some(Payload::RefUpdate { .. } | Payload::Baseline { .. } | Payload::BaselineApproval { .. }) => {
+                    Some("moves of refs")
+                }
+                _ => None,
+            });
+        }
+        let among = match kinds.is_empty() {
+            true => String::new(),
+            false => format!("; among them: {}", kinds.into_iter().collect::<Vec<_>>().join(", ")),
+        };
         Some(format!(
-            "{count} dated ahead of the clock here, which says {}, up to {} ({id}): what was signed since counts as earlier{own}",
+            "{count} dated ahead of the clock here, which says {}, up to {} ({id}): what was signed since counts as \
+             earlier{among}{own}",
             utc(now_ms),
             utc(*wall_ms)
         ))
@@ -380,6 +399,12 @@ fn server_moves(
             };
             match allowed {
                 Ok(()) if !checked.problems().iter().any(|p| p.event == Some(id)) => {
+                    // What is dated ahead – rules, someone who left – holds all the same.
+                    let signed = checked.moves().iter().find(|m| m.event == id).expect("found above");
+                    if let Err(why) = checked.allowed_now(signed) {
+                        refused.entry(change.reference.clone()).or_insert(why);
+                        continue;
+                    }
                     (log, verifier) = (trial, checked);
                     attested.push(change.reference.clone());
                     refused.remove(&change.reference);
@@ -568,10 +593,12 @@ pub fn add_record(
             return Err(AppError::Record(format!("signed by {whose}: nothing new of it is taken")));
         }
         let verifier = Verifier::new(&log);
-        if let Some(problem) = new_problem(&work.verifier, &verifier) {
-            return Err(AppError::Record(problem.to_owned()));
-        }
         let signed = log.get(&id).expect("just inserted");
+        let wrong = new_problem(&work.verifier, &verifier).map(str::to_owned);
+        let wrong = wrong.or_else(|| Some(verifier.outdated(&log, &work.verifier).into_iter().next()?.1));
+        if let Some(why) = wrong {
+            return Err(AppError::Record(format!("{why}{}", behind(signed.event().time.wall_ms, now_ms()))));
+        }
         let payload: Payload = signed.event().payload().map_err(|e| AppError::Record(format!("not readable: {e}")))?;
         let signer = verifier.holder(signed.key()).ok_or_else(|| AppError::Record("an unknown key".into()))?.to_owned();
         check(&verifier, &signer, &payload).map_err(AppError::Record)?;
@@ -625,12 +652,65 @@ fn late(log: &WorkLog, known: &LocalWork) -> Vec<String> {
         };
         format!(
             "{count} signed by {whose}, such as {}: this server did not have them before, and takes none now, whatever time they \
-             claim. Your copy can go on with the server's log, without what it has not pushed: git fetch origin {LOG_REF} && \
-             git update-ref {LOG_REF} FETCH_HEAD",
+             claim. {GO_ON}",
             ids[0]
         )
     };
     found.into_iter().map(said).collect()
+}
+
+/// What a server says of a log that brings events whose time claims a right that is gone, or that undo what it had
+/// ([`Verifier::outdated`]).
+fn outdated(work: &LocalWork, known: &LocalWork) -> Vec<String> {
+    let wrong = work.verifier.outdated(&work.log, &known.verifier);
+    let mut said: Vec<String> = wrong.iter().take(5).map(|(id, why)| format!("{id}: {why}")).collect();
+    if wrong.len() > said.len() {
+        said.push(format!("and {} more", wrong.len() - said.len()));
+    }
+    if !said.is_empty() {
+        said.push(format!(
+            "the log brings events dated before some this server has already. {GO_ON}, and sign again what is to hold"
+        ));
+    }
+    said
+}
+
+/// The way out for a copy whose log a server does not take.
+const GO_ON: &str = "Your copy can go on with the server's log, without what it has not pushed: \
+                     git fetch origin refs/plektaro/log && git update-ref refs/plektaro/log FETCH_HEAD";
+
+/// A word on the clock for an event that is not taken and is dated well before now: what it names may only seem to come later.
+fn behind(wall_ms: u64, now_ms: u64) -> String {
+    if now_ms.saturating_sub(wall_ms) <= AHEAD_MS {
+        return String::new();
+    }
+    format!(
+        " (dated {}, and this server's clock says {}: if it was signed just now, one of the clocks is wrong)",
+        utc(wall_ms),
+        utc(now_ms)
+    )
+}
+
+/// The longest a ref waits for the clock of the server: a day. If its last move is dated further ahead, the clock was wrong
+/// then, not now.
+const WAIT_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// Why a server signs no move of these refs now: its clock is behind the last one, further than it goes along. Signed now,
+/// the move would come before that one and leave a gap.
+fn overtaken(work: &LocalWork, changes: &[RefChange], now_ms: u64) -> Vec<String> {
+    let last = |c: &RefChange| Some(work.log.get(&work.verifier.last_move(&c.reference)?)?.event().time.wall_ms);
+    let waits = |wall_ms: &u64| (FOLLOW_MS + 1..=WAIT_MS).contains(&wall_ms.saturating_sub(now_ms));
+    let said = |c: &RefChange| {
+        let wall_ms = last(c).filter(waits)?;
+        Some(format!(
+            "{}: its last move is dated {}, and this server's clock says {}: whoever runs the server sets the clock if it is \
+             behind. Otherwise the ref moves again after that time",
+            c.reference,
+            utc(wall_ms),
+            utc(now_ms)
+        ))
+    };
+    changes.iter().filter(|c| c.recorded()).filter_map(said).collect()
 }
 
 /// What it means if the work's own devices, its server above all, signed something that is ahead of the clock now.
@@ -692,7 +772,13 @@ fn signed_on_top(
     let id = device.write(&mut log, now_ms(), payload).map_err(|e| AppError::Work(e.to_string()))?;
     let verifier = Verifier::new(&log);
     match new_problem(&work.verifier, &verifier) {
-        Some(problem) => Err(AppError::Record(format!("the work does not take it from this key: {problem}"))),
+        Some(problem) => {
+            let clock = match work.log.ahead(now_ms()).is_empty() {
+                true => "",
+                false => " (the log has events dated ahead of this device's clock: is it behind?)",
+            };
+            Err(AppError::Record(format!("the work does not take it from this key: {problem}{clock}")))
+        }
         None => Ok((log, id, verifier)),
     }
 }
@@ -864,12 +950,18 @@ pub fn pre_receive(repo: &Path, changes: &[RefChange], server: Option<&mut Serve
         refused.extend(work.broken());
         // What the log has already stays: refusing it now would only keep everyone from pushing.
         let now = now_ms();
-        if !work.log.ahead(now).is_empty() || work.verifier.keys().iter().any(|k| work.verifier.over(&k.key).is_some())
-        {
-            let known = LocalWork::at(repo.to_owned(), current.as_deref(), current.as_deref()).map_err(fail)?;
-            refused.extend(ahead(&work.log, &known, now));
-            refused.extend(late(&work.log, &known));
+        let known = match &current {
+            Some(current) => LocalWork::at(repo.to_owned(), Some(current), Some(current)).map_err(fail)?,
+            None => LocalWork::empty(repo),
+        };
+        let early = ahead(&work.log, &known, now);
+        if !early.is_empty() {
+            refused.extend(early);
+            refused
+                .push(format!("a clock set right does not change what is signed already. {GO_ON}, and sign it again"));
         }
+        refused.extend(late(&work.log, &known));
+        refused.extend(outdated(&work, &known));
         refused.extend(wrong_baselines(repo, &work, current.as_deref(), changes).map_err(fail)?);
     }
     let Some((_, rules)) = work.verifier.rules() else {
@@ -884,6 +976,7 @@ pub fn pre_receive(repo: &Path, changes: &[RefChange], server: Option<&mut Serve
     let (by_server, why_not) = match server {
         Some(server) => {
             let by = server.by();
+            refused.extend(overtaken(&work, changes, now_ms()));
             let (_, attested, refused) = server_moves(work.log.clone(), &mut server.device, &by, changes);
             (attested, refused)
         }
@@ -1302,7 +1395,8 @@ mod tests {
         };
         set(&before);
         let refused = push(&before, &after).unwrap_err();
-        assert!(refused.len() == 1 && refused[0].contains("400 days ahead"), "{refused:?}");
+        assert!(refused.len() == 2 && refused[0].contains("400 days ahead"), "{refused:?}");
+        assert!(refused[1].contains("git update-ref"), "says the way out: {refused:?}");
 
         // A log that an earlier version let it into goes on: what is signed now has the true time.
         set(&after);
@@ -1372,5 +1466,219 @@ mod tests {
             push(head.as_deref().unwrap()).unwrap();
             std::fs::remove_dir_all(&root).unwrap();
         }
+    }
+
+    /// A work whose maintainers are ada and sam, each alone, until ada takes sam out; main is protected. With its commits,
+    /// each on top of the one before, and the log as the server has it.
+    struct Changed {
+        root: PathBuf,
+        repo: PathBuf,
+        log: WorkLog,
+        ada: Device,
+        sam: Device,
+        commits: Vec<String>,
+        /// When sam was taken out.
+        out: u64,
+    }
+
+    fn event(json: serde_json::Value) -> Payload {
+        serde_json::from_value(json).unwrap()
+    }
+
+    fn git_in(repo: &Path, args: &[&str]) -> String {
+        let mut git = std::process::Command::new("git");
+        git.args(["-c", "user.name=T", "-c", "user.email=t@example.org", "-C"]).arg(repo).args(args);
+        let output = git.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    impl Changed {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("plektaro-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let repo = root.join("ada/notes.git");
+            std::fs::create_dir_all(&repo).unwrap();
+            git_in(&repo, &["init", "-q", "--bare", "--object-format=sha256"]);
+            let tree = git_in(&repo, &["write-tree"]);
+            let mut commits = vec![git_in(&repo, &["commit-tree", &tree, "-m", "0"])];
+            for n in 1..4 {
+                let parent = commits[n - 1].clone();
+                commits.push(git_in(&repo, &["commit-tree", &tree, "-p", &parent, "-m", &n.to_string()]));
+            }
+            git_in(&repo, &["update-ref", "refs/heads/main", &commits[0]]);
+            let (mut ada, sam) = (Device::from_seed([1; 32]), Device::from_seed([2; 32]));
+            let rules = |who: &[&str]| {
+                serde_json::json!({"rules": {"group": "m"}, "members": {"group": "m"}, "groups": {"m": who},
+                    "protect": [{"refs": "refs/heads/main", "push": {"group": "m"}}]})
+            };
+            let start = now_ms() - 3_600_000;
+            let mut log = WorkLog::new();
+            let founders = serde_json::json!([{"handle": "ada", "device": "d", "public": ada.public()},
+                {"handle": "sam", "device": "d", "public": sam.public()}]);
+            let genesis =
+                serde_json::json!({"kind": "work", "name": "n", "founders": founders, "rules": rules(&["ada", "sam"])});
+            let first = ada.write(&mut log, start, &event(genesis)).unwrap();
+            let main = serde_json::json!({"kind": "ref_update", "ref": "refs/heads/main", "from": null,
+                "to": format!("git:{}", commits[0])});
+            ada.write(&mut log, start + 1_000, &event(main)).unwrap();
+            let out = start + 1_800_000;
+            let without = serde_json::json!({"kind": "rules", "version": 2, "replaces": first, "set": rules(&["ada"])});
+            let without = ada.write(&mut log, out, &event(without)).unwrap();
+            ada.write(&mut log, out, &event(serde_json::json!({"kind": "rules_approval", "rules": without}))).unwrap();
+            append_log(&repo, None, &log.files().collect::<Vec<_>>(), "Found").unwrap();
+            Changed { root, repo, log, ada, sam, commits, out }
+        }
+
+        /// What the server says to a push of main to the commit `to`, if given, with a log that has `events`, each signed by
+        /// sam's own program at its time, whatever the log says.
+        fn push(&mut self, to: Option<usize>, events: &[(u64, serde_json::Value)]) -> Result<(), Vec<String>> {
+            // A program of one's own leaves out what it does not want to follow: here, all that came later.
+            let mut before = WorkLog::new();
+            for (_, signed) in self.log.records().filter(|(_, s)| s.event().time.wall_ms < self.out) {
+                before.insert(&signed.to_canonical()).unwrap();
+            }
+            for (at, json) in events {
+                self.sam.write(&mut before, *at, &event(json.clone())).unwrap();
+            }
+            self.sam = Device::from_seed([2; 32]);
+            let mut log = self.log.clone();
+            log.merge(&before).unwrap();
+            self.brought(to, &log)
+        }
+
+        fn brought(&self, to: Option<usize>, log: &WorkLog) -> Result<(), Vec<String>> {
+            let old = log_head(&self.repo).unwrap().unwrap();
+            append_log(&self.repo, Some(&old), &log.files().collect::<Vec<_>>(), "Brought").unwrap();
+            let new = log_head(&self.repo).unwrap().unwrap();
+            git_in(&self.repo, &["update-ref", LOG_REF, &old]);
+            let mut changes = vec![RefChange { old, new, reference: LOG_REF.into() }];
+            changes.extend(to.map(|to| RefChange {
+                old: self.commits[0].clone(),
+                new: self.commits[to].clone(),
+                reference: "refs/heads/main".into(),
+            }));
+            pre_receive(&self.repo, &changes, None)
+        }
+
+        fn moved(&self, to: usize) -> serde_json::Value {
+            serde_json::json!({"kind": "ref_update", "ref": "refs/heads/main", "from": format!("git:{}", self.commits[0]),
+                "to": format!("git:{}", self.commits[to])})
+        }
+    }
+
+    #[test]
+    fn what_the_rules_took_from_someone_is_not_had_back_by_an_earlier_time() {
+        let mut work = Changed::new("backdated");
+        let early = work.out - 60_000;
+        // Now, sam may not move main; and not with the time when sam could either – nor leave that in the log for later.
+        let moved = work.moved(1);
+        assert!(work.push(Some(1), &[(now_ms(), moved.clone())]).is_err());
+        let refused = work.push(Some(1), &[(early, moved.clone())]);
+        assert!(refused.is_err(), "main moved by rules that are no longer in force");
+        assert!(
+            work.push(None, &[(early, moved)]).is_err(),
+            "the log says it moved by rules that are no longer in force"
+        );
+
+        // Rules of one's own instead of those that took the right.
+        let first = work.log.events().ordered()[0].0;
+        let own = serde_json::json!({"kind": "rules", "version": 2, "replaces": first, "set": {"rules": {"group": "m"},
+            "members": {"group": "m"}, "groups": {"m": ["sam"]}}});
+        let mut copy = WorkLog::new();
+        copy.insert(&work.log.get(&first).unwrap().to_canonical()).unwrap();
+        let id = Device::from_seed([2; 32]).write(&mut copy, early, &event(own.clone())).unwrap();
+        let agreed = serde_json::json!({"kind": "rules_approval", "rules": id});
+        assert!(work.push(None, &[(early, own), (early + 1, agreed)]).is_err(), "the rules in force are replaced");
+
+        // A key of the work, or a person, from someone who may no longer add any.
+        let public = Device::from_seed([9; 32]).public();
+        let key = serde_json::json!({"kind": "key_added", "handle": "work", "device": "d", "public": public});
+        assert!(work.push(None, &[(early, key)]).is_err(), "a key of the work");
+        assert!(
+            work.push(None, &[(early, serde_json::json!({"kind": "person", "handle": "eve"}))]).is_err(),
+            "a person"
+        );
+
+        // What needs no right is taken, signed offline yesterday or now; and ada goes on.
+        let comment = serde_json::to_value(review()).unwrap();
+        work.push(None, &[(early, comment.clone())]).unwrap();
+        let (moved, mut log) = (work.moved(1), work.log.clone());
+        work.ada.write(&mut log, now_ms(), &event(moved)).unwrap();
+        work.brought(Some(1), &log).unwrap();
+        std::fs::remove_dir_all(&work.root).unwrap();
+    }
+
+    #[test]
+    fn rules_dated_ahead_hold_for_what_the_server_signs() {
+        let mut work = Changed::new("rules-ahead");
+        let server = Device::from_seed([3; 32]);
+        let key = serde_json::json!({"kind": "key_added", "handle": "work", "device": "s", "public": server.public()});
+        work.ada.write(&mut work.log, now_ms(), &event(key)).unwrap();
+        let rules = |who: &[&str]| {
+            serde_json::json!({"rules": {"group": "m"}, "members": {"group": "m"}, "groups": {"m": who},
+                "protect": [{"refs": "refs/heads/main", "push": {"group": "m"}}]})
+        };
+        // Sam is back – and out again, by rules that a version before 0.3.1 took with a time a year ahead.
+        for (version, who, at) in [(3, &["ada", "sam"][..], now_ms()), (4, &["ada"][..], now_ms() + 365 * 86_400_000)] {
+            let replaces = *Verifier::new(&work.log).rules().unwrap().0;
+            let set = serde_json::json!({"kind": "rules", "version": version, "replaces": replaces, "set": rules(who)});
+            let id = work.ada.write(&mut work.log, at, &event(set)).unwrap();
+            work.ada
+                .write(&mut work.log, at, &event(serde_json::json!({"kind": "rules_approval", "rules": id})))
+                .unwrap();
+        }
+        let head = log_head(&work.repo).unwrap();
+        append_log(&work.repo, head.as_deref(), &work.log.files().collect::<Vec<_>>(), "Later").unwrap();
+        assert!(LocalWork::open(&work.repo).unwrap().dated_ahead().unwrap().contains("among them: rules"));
+        let push = |pusher: &str| {
+            let mut push =
+                ServerPush { device: Device::from_seed([3; 32]), pusher: Some(pusher.into()), proposal: None };
+            let [old, new] = [0, 1].map(|n| work.commits[n].clone());
+            pre_receive(&work.repo, &[RefChange { old, new, reference: "refs/heads/main".into() }], Some(&mut push))
+        };
+        assert!(push("sam").is_err(), "sam moves main again by the rules before");
+        push("ada").unwrap();
+        std::fs::remove_dir_all(&work.root).unwrap();
+    }
+
+    #[test]
+    fn a_revocation_is_taken_though_events_of_the_key_come_after_it() {
+        let mut work = Changed::new("revoked-late");
+        let comment = serde_json::to_value(review()).unwrap();
+        work.sam.write(&mut work.log, now_ms(), &event(comment)).unwrap();
+        let head = log_head(&work.repo).unwrap();
+        append_log(&work.repo, head.as_deref(), &work.log.files().collect::<Vec<_>>(), "A comment").unwrap();
+        // Ada signed it on a copy without the comment, with a clock a little behind.
+        let mut before = WorkLog::new();
+        for (_, signed) in work.log.records().filter(|(_, s)| s.event().time.wall_ms <= work.out) {
+            before.insert(&signed.to_canonical()).unwrap();
+        }
+        let revoked = serde_json::json!({"kind": "key_revoked", "key": work.sam.key_id(), "reason": "compromised"});
+        Device::from_seed([1; 32]).write(&mut before, now_ms() - 60_000, &event(revoked)).unwrap();
+        let mut log = work.log.clone();
+        log.merge(&before).unwrap();
+        work.brought(None, &log).unwrap();
+        std::fs::remove_dir_all(&work.root).unwrap();
+    }
+
+    #[test]
+    fn a_server_whose_clock_fell_back_leaves_no_gap() {
+        let mut work = Changed::new("fell-back");
+        let mut server = Device::from_seed([3; 32]);
+        let key = serde_json::json!({"kind": "key_added", "handle": "work", "device": "s", "public": server.public()});
+        work.ada.write(&mut work.log, now_ms(), &event(key)).unwrap();
+        let mut moved = work.moved(1);
+        moved["by"] = "ada".into();
+        server.write(&mut work.log, now_ms() + 3_600_000, &event(moved)).unwrap();
+        let head = log_head(&work.repo).unwrap();
+        append_log(&work.repo, head.as_deref(), &work.log.files().collect::<Vec<_>>(), "Later").unwrap();
+        let [old, new] = [1, 2].map(|n| work.commits[n].clone());
+        git_in(&work.repo, &["update-ref", "refs/heads/main", &old]);
+        let mut push = ServerPush { device: server, pusher: Some("ada".into()), proposal: None };
+        let refused =
+            pre_receive(&work.repo, &[RefChange { old, new, reference: "refs/heads/main".into() }], Some(&mut push));
+        assert!(refused.as_ref().is_err_and(|why| why.join(" ").contains("clock")), "{refused:?}");
+        std::fs::remove_dir_all(&work.root).unwrap();
     }
 }

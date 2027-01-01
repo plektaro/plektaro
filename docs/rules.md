@@ -102,6 +102,9 @@ git push origin refs/plektaro/log:refs/plektaro/log
 
 The first revocation of a key decides: `lost` cannot be made `compromised` later.
 
+**Look at all keys of the person, and revoke those nobody knows, too:** with one key, whoever had it could add another for the same
+person, and that one stays valid.
+
 A plektaro server takes nothing more of a revoked key, nor of a person after `person_left`, whatever time it claims. Where logs are merged
 without a server, or come as a whole to a new one, an event that claims to be from before the end is taken for that, if the reason was
 `lost` or `retired`, or the person left.
@@ -192,6 +195,18 @@ the job goes ahead, and counts for `valid_for`; one signed by a clock more than 
 have the clocks of the server and of all devices set automatically. What it refuses names both times, so that you see which clock is
 wrong. Logs that have such events already keep them, as they keep everything; the server names these logs when it starts, and `plk verify`
 says it below its verdict. What is signed since has the true time and so counts as earlier than they do.
+
+**No update mends such a log.** What it means depends on what is dated ahead, and the server and `plk verify` name it: new rules cannot replace
+*rules* dated ahead, *new persons or keys* are unknown until then, and after a *move* dated ahead the ref has a gap that no baseline closes before
+that time. The server itself goes by the rules that are dated ahead and by who left. Such a log comes to another server only with a
+[backup](server.md#backup-and-restore), not by an import or a push. **OPEN:** a way to take such events out of a log.
+
+**What an earlier time cannot bring back.** An event is judged by the rules in force at its time, and its signer chooses the time. So a server
+compares what comes with what it had: it takes no move that the rules now would not allow, nothing that needs a group the signer is no longer in, and
+nothing that undoes what it had. Who signed offline while the rules changed signs again. A copy without a server cannot tell.
+
+If the server's own clock is behind the last move of a ref, by more than ten minutes and at most a day, the server refuses to move the ref until its clock is set:
+the move would leave a gap.
 Several jobs may share a key: when another event gets to the log first, the job signs its own again on top of it.
 
 What this protects depends on where the secrets are. A job that holds them already can skip `wait`: the approval is

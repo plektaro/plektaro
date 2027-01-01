@@ -89,6 +89,10 @@ fn a_clock_goes_along_only_as_far_as_clocks_may_be_off() {
     assert!(world.log.ahead(world.now).is_empty());
     let after = world.ada.write(&mut world.log, world.now, &review).unwrap();
     assert_eq!(world.log.get(&after).unwrap().event().time.wall_ms, near, "after what it may have seen");
+    // The clock of one four minutes ahead, that of another four behind: the server takes both, and the second follows the first.
+    let (fast, slow) = (near, near - 8 * 60_000);
+    let second = world.ada.write(&mut world.log, slow, &review).unwrap();
+    assert_eq!(world.log.get(&second).unwrap().event().time.wall_ms, fast);
     // A device that dated something far ahead itself goes on with its chain, at the true time.
     world.sam.write_at(&mut world.log, 400 * DAY, &review).unwrap();
     let back = Device::from_seed([3; 32]).write(&mut world.log, world.now, &review).unwrap();

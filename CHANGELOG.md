@@ -16,13 +16,19 @@ as it is.
 - **The server takes no event dated more than five minutes ahead of its clock** – signed in the browser or the terminal, pushed with
   the log, or brought by `plektaro import`. It names both times: one of the two clocks is wrong, that of
   the device that signed the event or the server's.
-- **No clock goes along with an event dated further ahead than that.** What a server, a browser or `plk` signs has the true time,
+- **No clock goes along with an event dated more than ten minutes ahead.** What a server, a browser or `plk` signs has the true time,
   also in a log that has such an event already.
 - **Of a key that was revoked, or a person who left the work, the server takes nothing new**, whatever time it claims: not from the
   browser or `plk`, and not with a push of the log. A copy that has events of them which it never pushed can push its log only without these: the
   message says how ([A lost device](docs/rules.md#a-lost-device)).
+- **An earlier time gives no right back.** The server takes no event that rests on rights its signer no longer has, and none that undoes
+  what its log had: no move of a ref the rules now would not allow, no rules, persons or keys from someone who may no longer add them. Who signed
+  offline while the rules changed signs again; the message says how ([Clocks](docs/rules.md#deployments)).
+- **A server whose clock fell behind the last move of a ref** by more than ten minutes, and at most a day, does not move the ref until its clock is set. The move would
+  leave a gap in the log.
 - **Logs that have events dated ahead already are named:** the server says at its start which they are, and `plk verify` says it below its verdict,
-  which does not depend on the clock. If the server signed such events itself, its own clock is, or was, wrong.
+  which does not depend on the clock. They say, too, whether rules, keys, persons or moves are among them. If the server signed such events itself, its own clock is, or was, wrong.
+  The update does not mend these logs; what that means is in the [documentation](docs/rules.md#deployments).
 - **The documentation says how to revoke the key of a lost device** ([A lost device](docs/rules.md#a-lost-device)): as `compromised`, unless nobody can
   have the key. Then none of its approvals and reviews count any more.
 

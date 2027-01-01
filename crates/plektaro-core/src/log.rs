@@ -21,8 +21,12 @@ use crate::events::Payload;
 pub const PLEKTARO: Domain = Domain { label: "plektaro/crypt", scheme: "plektaro" };
 
 /// How far ahead of the clock of whoever looks at it an event may be dated, in milliseconds: five minutes. A server takes
-/// nothing beyond, no device's clock goes along with it, and where the age of an approval matters it does not count.
+/// nothing beyond, and where the age of an approval matters it does not count.
 pub const AHEAD_MS: u64 = 5 * 60 * 1000;
+
+/// How far ahead of its own clock a device goes along with what the log has: twice as far, as the clock of who wrote it may be
+/// ahead of the server's and its own behind.
+pub const FOLLOW_MS: u64 = 2 * AHEAD_MS;
 
 /// Why a record could not be written or read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -78,10 +82,10 @@ impl Device {
     /// Writes an event into the log: next in this device's chain, signed. `now_ms` is the device's clock, milliseconds
     /// since 1970-01-01 UTC. The record's id.
     ///
-    /// The event comes after every other one, except those dated more than [`AHEAD_MS`] ahead of `now_ms`: after them,
+    /// The event comes after every other one, except those dated more than [`FOLLOW_MS`] ahead of `now_ms`: after them,
     /// it would have their false time. Where this device wrote such an event itself, its chain steps back in time.
     pub fn write(&mut self, log: &mut WorkLog, now_ms: u64, payload: &Payload) -> Result<EventHash, LogError> {
-        let until = now_ms.saturating_add(AHEAD_MS);
+        let until = now_ms.saturating_add(FOLLOW_MS);
         if let Some(latest) = log.latest_until(until) {
             self.clock.observe(&latest, now_ms);
         }

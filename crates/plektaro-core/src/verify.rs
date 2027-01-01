@@ -147,6 +147,25 @@ pub struct RefMove {
     pub allowed: Result<(), String>,
 }
 
+/// What a person may do by a group of the rules, beside moving refs.
+#[derive(Debug, Clone, Copy)]
+enum Right {
+    /// Adding persons, their first key and keys of the work; revoking keys of others; letting others leave.
+    Members,
+    /// Agreeing to rule sets and baselines.
+    Rules,
+}
+
+impl Right {
+    fn has(self, rules: &RuleSet, handle: &str) -> bool {
+        let group = match self {
+            Right::Members => &rules.members.group,
+            Right::Rules => &rules.rules.group,
+        };
+        rules.in_group(group, handle)
+    }
+}
+
 /// What bears on the chains of the refs (RFC 0003), in the order of the log.
 #[derive(Debug, Clone)]
 enum Step {
@@ -270,6 +289,12 @@ struct Approval {
 pub struct Verifier {
     work: Option<(EventHash, String)>,
     rules: Option<(EventHash, u32, RuleSet)>,
+    /// Every rule set that was in force, in order; the last one is.
+    history: Vec<(EventHash, RuleSet)>,
+    /// By which of them each move was judged, and the proposal it names.
+    judged: BTreeMap<EventHash, (usize, Option<EventHash>)>,
+    /// The events that took a right a person has by a group: whose, and which.
+    rested: Vec<(EventHash, String, Right)>,
     persons: BTreeMap<String, Person>,
     keys: BTreeMap<Sha256Hash, Key>,
     pending: BTreeMap<EventHash, Pending>,
@@ -338,6 +363,9 @@ impl Verifier {
         let mut verifier = Verifier {
             work: None,
             rules: None,
+            history: Vec::new(),
+            judged: BTreeMap::new(),
+            rested: Vec::new(),
             persons: BTreeMap::new(),
             keys: BTreeMap::new(),
             pending: BTreeMap::new(),
@@ -501,6 +529,7 @@ impl Verifier {
             }
             self.keys = keys;
             self.work = Some((id, name));
+            self.history.push((id, rules.clone()));
             self.rules = Some((id, 1, rules));
             self.counted.insert(id);
             return;
@@ -537,6 +566,7 @@ impl Verifier {
                 if !valid_handle(&handle) || handle == WORK || self.persons.contains_key(&handle) {
                     return self.problem(Some(id), format!("{handle:?} cannot join"));
                 }
+                self.rested.push((id, signer.clone(), Right::Members));
                 self.persons.insert(handle, Person { left: false, keys: 0 });
             }
             Payload::KeyAdded { handle, public, device } => {
@@ -553,6 +583,9 @@ impl Verifier {
                 }
                 if self.keys.contains_key(&new.id()) {
                     return self.problem(Some(id), "the key is known already");
+                }
+                if first {
+                    self.rested.push((id, signer.clone(), Right::Members));
                 }
                 if let Some(person) = self.persons.get_mut(&handle) {
                     person.keys += 1;
@@ -572,6 +605,9 @@ impl Verifier {
                     Some(Some(ms)) => Some(ms),
                     None => None,
                 };
+                if signer != owner {
+                    self.rested.push((id, signer.clone(), Right::Members));
+                }
                 let key = self.keys.get_mut(&target).expect("checked above");
                 key.revoked.get_or_insert((reason, wall_ms, from));
             }
@@ -579,6 +615,9 @@ impl Verifier {
             Payload::PersonLeft { handle } => {
                 if signer != handle && !is_member(&signer) {
                     return self.problem(Some(id), format!("{signer} may not let {handle} leave"));
+                }
+                if signer != handle {
+                    self.rested.push((id, signer.clone(), Right::Members));
                 }
                 match self.persons.get_mut(&handle) {
                     Some(person) => person.left = true,
@@ -602,6 +641,7 @@ impl Verifier {
                 if !rules.in_group(&rules.rules.group, &signer) {
                     return self.problem(Some(id), format!("{signer} may not approve rule sets"));
                 }
+                self.rested.push((id, signer.clone(), Right::Rules));
                 pending.approvals.insert(signer.clone());
                 if pending.approvals.len() as u32 >= rules.rules.threshold {
                     let proposed: EventHash = proposed.parse().expect("parsed above");
@@ -612,6 +652,7 @@ impl Verifier {
                         self.pending.remove(&other);
                         self.problem(Some(other), format!("a competing rule set lost to {proposed}"));
                     }
+                    self.history.push((proposed, pending.set.clone()));
                     self.rules = Some((proposed, pending.version, pending.set));
                 }
             }
@@ -642,6 +683,7 @@ impl Verifier {
                 }
                 let merges = proposal.filter(|_| rules.protection(&reference).is_some());
                 let merges = merges.and_then(|p| self.proposals.get(&p)).map(|p| p.head.clone());
+                self.judged.insert(id, (self.history.len() - 1, proposal));
                 self.steps.push(Step::Move(self.moves.len()));
                 self.moves.push(RefMove { event: id, reference, from, to, by: actor, merges, allowed });
             }
@@ -756,6 +798,9 @@ impl Verifier {
                     lapsed: BTreeSet::new(),
                 };
                 self.baselines.insert(id, baseline);
+                if rules.in_group(&rules.rules.group, &signer) {
+                    self.rested.push((id, signer.clone(), Right::Rules));
+                }
                 self.agree(id, signer, *record.key(), wall_ms, &rules);
             }
             Payload::BaselineApproval { baseline } => {
@@ -766,6 +811,7 @@ impl Verifier {
                 if !rules.in_group(&rules.rules.group, &signer) {
                     return self.problem(Some(id), format!("{signer} may not approve baselines"));
                 }
+                self.rested.push((id, signer.clone(), Right::Rules));
                 self.agree(baseline, signer, *record.key(), wall_ms, &rules);
             }
             Payload::Head { .. } => match Checkpoint::from_event(record.event()) {
@@ -1022,6 +1068,61 @@ impl Verifier {
             return Some(format!("a key of {} that was revoked", known.handle));
         }
         self.persons.get(&known.handle).is_some_and(|p| p.left).then(|| format!("{}, who left the work", known.handle))
+    }
+
+    /// What is wrong with the events this log has beside those of `known`, which a server had before: each rests on a right
+    /// that its time claims but that is gone by now, or takes from what the server had. An event is judged by the rules in
+    /// force at its time, and a signer can choose a time at which they had the right. Nobody can tell later – but who had
+    /// the log before the event came can. Nothing is said if `known` has no work: there, all is new.
+    ///
+    /// What a key signed no longer counts once it is revoked, and a revocation must never wait for that: it is no reason.
+    pub fn outdated(&self, log: &WorkLog, known: &Verifier) -> Vec<(EventHash, String)> {
+        let (Some((in_force, before)), Some(_)) = (known.rules(), self.rules()) else { return Vec::new() };
+        let over =
+            |id: &EventHash| log.get(id).is_some_and(|r| self.over(r.key()).is_some() && known.over(r.key()).is_none());
+        let mut wrong = Vec::new();
+        let since = self.history.iter().position(|(id, _)| id == in_force);
+        if since.is_none() {
+            wrong.push((*in_force, "these rules are in force, and would no longer be".to_owned()));
+        }
+        for id in known.counted.difference(&self.counted).filter(|id| !over(id)) {
+            wrong.push((*id, "counts, and would no longer".to_owned()));
+        }
+        let allowed: BTreeSet<&EventHash> = self.moves.iter().filter(|m| m.allowed.is_ok()).map(|m| &m.event).collect();
+        for m in known.moves.iter().filter(|m| m.allowed.is_ok() && !allowed.contains(&m.event) && !over(&m.event)) {
+            wrong.push((m.event, format!("its move of {} is allowed, and would no longer be", m.reference)));
+        }
+        for m in self.moves.iter().filter(|m| m.allowed.is_ok() && !known.present.contains(&m.event)) {
+            if let Err(why) = self.still_allowed(m, since) {
+                wrong.push((m.event, format!("{} may not move so any more: {why}", m.reference)));
+            }
+        }
+        for (id, handle, right) in self.rested.iter().filter(|(id, ..)| !known.present.contains(id)) {
+            let has = self.history.iter().skip(since.unwrap_or(usize::MAX)).any(|(_, rules)| right.has(rules, handle));
+            if self.counted.contains(id) && !has && !right.has(before, handle) {
+                wrong.push((*id, format!("{handle} may not do this any more")));
+            }
+        }
+        wrong
+    }
+
+    /// Whether what the log says now allows a move that was allowed at its time – by the rules in force now or, of those it
+    /// was judged by, if they are not older than those at place `since`.
+    fn still_allowed(&self, m: &RefMove, since: Option<usize>) -> Result<(), String> {
+        let (at, proposal) = self.judged[&m.event];
+        let by = |rules: &RuleSet| {
+            let (to, proposal) = (m.to.as_deref(), proposal.as_ref());
+            self.allowed_move(rules, &m.reference, to, &m.by, proposal, m.merges.as_deref())
+        };
+        if since.is_some_and(|since| at >= since) && by(&self.history[at].1).is_ok() {
+            return Ok(());
+        }
+        by(&self.history.last().expect("moves are judged by rules").1)
+    }
+
+    /// Whether a move that the log allows at its time is also allowed by the rules in force at the end of it.
+    pub fn allowed_now(&self, m: &RefMove) -> Result<(), String> {
+        self.still_allowed(m, None)
     }
 
     /// Whose key `key` is, if the work knows it.
