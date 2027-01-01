@@ -14,6 +14,9 @@
   const base = $derived(route.query.get("base") ?? refs.default ?? "");
   const head = $derived(route.query.get("head") ?? refs.branches.find((b) => b.name !== base)?.name ?? "");
 
+  /** Tags and commits can be compared, too, by the address; only branches make a pull request. */
+  const branches = $derived([base, head].every((name) => refs.branches.some((b) => b.name === name)));
+
   let compared = $state<CompareView | null>(null);
   let error = $state("");
   let title = $state("");
@@ -51,16 +54,18 @@
   });
 </script>
 
-<h2>Compare and open a pull request</h2>
+<h2>{branches || !head ? "Compare and open a pull request" : "Compare"}</h2>
 <div class="row">
   <label>Into
     <select value={base} onchange={(e) => choose("base", e.currentTarget.value)} aria-label="Base">
+      {#if !refs.branches.some((b) => b.name === base)}<option value={base}>{base}</option>{/if}
       {#each refs.branches as branch (branch.name)}<option value={branch.name}>{branch.name}</option>{/each}
     </select>
   </label>
   <span>←</span>
   <label>from
     <select value={head} onchange={(e) => choose("head", e.currentTarget.value)} aria-label="Head">
+      {#if !refs.branches.some((b) => b.name === head)}<option value={head}>{head}</option>{/if}
       {#each refs.branches as branch (branch.name)}<option value={branch.name}>{branch.name}</option>{/each}
     </select>
   </label>
@@ -75,12 +80,12 @@
 {:else if compared.total === 0}
   <p class="panel">{head} has nothing that {base} lacks.</p>
 {:else}
-  <p class={compared.mergeable?.clean ? "added" : "deleted"}>
+  {#if branches}<p class={compared.mergeable?.clean ? "added" : "deleted"}>
     {compared.mergeable?.clean
       ? "Merges without conflicts."
       : `Conflicts in ${compared.mergeable?.conflicts.join(", ")} – it can be opened, but not merged as it is.`}
-  </p>
-  {#if mayOpen}
+  </p>{/if}
+  {#if mayOpen && branches}
     <form class="panel stack" onsubmit={open}>
       <input bind:value={title} aria-label="Title" placeholder="Title" required />
       <textarea bind:value={body} rows="5" aria-label="Description" placeholder="What it does, and why"></textarea>

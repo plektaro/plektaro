@@ -18,12 +18,12 @@ use tokio_util::io::ReaderStream;
 
 use crate::{Shared, git_allowed, git_error, git_refusal, lfs::base, repo_name};
 
-/// The commit `reference` names: a branch, a tag or a full id, as elsewhere – or `refs/heads/…` and `refs/tags/…`, which
+/// The commit `reference` names: a branch, a tag or an id, as elsewhere – or `refs/heads/…` and `refs/tags/…`, which
 /// tell a branch and a tag of one name apart.
-async fn commit(git: &Git, repo: &Repo, reference: &str) -> Result<Option<String>, AppError> {
+async fn commit(shared: &Shared, git: &Git, repo: &Repo, reference: &str) -> Result<Option<String>, AppError> {
     let full = [("refs/heads/", true), ("refs/tags/", false)];
     let Some((name, branch)) = full.iter().find_map(|(kind, b)| Some((reference.strip_prefix(kind)?, *b))) else {
-        return git.resolve(repo, reference).await;
+        return shared.resolve(git, repo, reference).await;
     };
     let refs = git.references(repo).await?;
     let list = if branch { refs.branches } else { refs.tags };
@@ -46,7 +46,7 @@ pub(crate) async fn archive(
     let answer = async {
         let git = shared.git()?;
         let repo = Repo::new(&owner, name)?;
-        let Some(commit) = commit(git, &repo, reference).await? else { return Ok(None) };
+        let Some(commit) = commit(&shared, git, &repo, reference).await? else { return Ok(None) };
         let short =
             ["refs/heads/", "refs/tags/"].iter().find_map(|kind| reference.strip_prefix(kind)).unwrap_or(reference);
         let folder = format!("{name}-{}", short.replace('/', "-"));

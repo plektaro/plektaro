@@ -6,6 +6,14 @@ What changes from release to release, newest first. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The old ids of an imported repository find its archives, too,** not only its commits: what has locked to
+  `…/archive/<commit>.tar.gz` needs another server's name, no new id. And of every id, old or new, its first seven digits are enough.
+- **Links as GitHub has them lead to the same thing here:** `…/blob/<branch>/<file>`, `…/tree/…`, `…/commits/<branch>`,
+  `…/compare/<tag>...<tag>` and `…/releases/latest`. So the links in a README or a changelog need only this server's name in place of
+  `github.com`. Two tags can be compared.
+
 ## [0.3.1] – 2027-01-01
 
 Events of a work with a wrong time. Update the server, and `plk` on every device that signs; nothing else is to do, and the database stays

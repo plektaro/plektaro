@@ -265,6 +265,11 @@ pub fn is_object_id(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// The beginning of an object id, long enough to be meant as one: 7 to 63 lowercase hexadecimal digits.
+pub fn is_short_id(text: &str) -> bool {
+    (7..64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// Whether `text` may name a branch or a tag here: what `git check-ref-format` allows, and no more than plain
 /// characters, so that it never reaches git as an option or Git's revision syntax.
 fn is_ref_name(text: &str) -> bool {
@@ -343,6 +348,25 @@ impl Repositories {
             }
         }
         Ok(None)
+    }
+
+    /// The commits whose ids begin with `short` ([`is_short_id`]); never what a branch or a tag of that name is at.
+    pub async fn commits_called(&self, repo: &Repo, short: &str) -> Result<Vec<String>, GitError> {
+        let path = self.find(repo)?;
+        if !is_short_id(short) {
+            return Ok(Vec::new());
+        }
+        let mut parse = git(&path);
+        parse.arg("rev-parse").arg(format!("--disambiguate={short}"));
+        let mut commits = Vec::new();
+        for id in text(run(parse).await?)?.lines() {
+            let mut kind = git(&path);
+            kind.args(["cat-file", "-t", id]);
+            if run(kind).await? == b"commit\n" {
+                commits.push(id.to_owned());
+            }
+        }
+        Ok(commits)
     }
 
     /// The commit a branch stands at, if there is such a branch.

@@ -395,10 +395,42 @@ impl Shared {
     }
 
     /// The id a commit has now, if `id` is one from before its repository was converted.
-    async fn id_now(&self, repo: &plektaro_core::Repo, id: String) -> Result<String, ApiError> {
+    async fn id_now(&self, repo: &plektaro_core::Repo, id: String) -> Result<String, AppError> {
         match &self.former {
             Some(former) if id.len() == 40 => Ok(former.now(repo, &id).await?.unwrap_or(id)),
             _ => Ok(id),
+        }
+    }
+
+    /// The one commit whose id begins with `short` – the id it has, or had before its repository was converted. None if
+    /// several do.
+    async fn called(&self, git: &Git, repo: &plektaro_core::Repo, short: &str) -> Result<Option<String>, AppError> {
+        if !plektaro_service::browse::is_short_id(short) {
+            return Ok(None);
+        }
+        let mut commits = git.commits_called(repo, short).await?;
+        if let Some(former) = &self.former {
+            for id in former.now_called(repo, short).await? {
+                // An annotated tag had an id, too: it stands for its commit.
+                commits.extend(git.resolve(repo, &id).await?);
+            }
+        }
+        commits.sort();
+        commits.dedup();
+        Ok(commits.pop().filter(|_| commits.is_empty()))
+    }
+
+    /// The commit `reference` names: a branch, a tag, an id or the beginning of one, as [`Shared::called`] has it.
+    async fn resolve(
+        &self,
+        git: &Git,
+        repo: &plektaro_core::Repo,
+        reference: &str,
+    ) -> Result<Option<String>, AppError> {
+        let now = self.id_now(repo, reference.to_owned()).await?;
+        match git.resolve(repo, &now).await? {
+            Some(commit) => Ok(Some(commit)),
+            None => self.called(git, repo, reference).await,
         }
     }
 

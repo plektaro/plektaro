@@ -418,6 +418,13 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
     let shown = repo(&format!("/commits/{merged}"));
     assert_eq!((&shown["commit"]["id"], &shown["former"]), (&json!(now(&merged)), &json!(merged)));
     assert_eq!(repo(&format!("/commits?ref={gone}"))[0]["id"], json!(now(&gone)));
+    // By the beginning of either id as well, and an archive by the old one: what locked to it still finds its files.
+    for short in [&merged[..8], &now(&merged)[..8]] {
+        assert_eq!(repo(&format!("/commits/{short}"))["commit"]["id"], json!(now(&merged)), "{short}");
+    }
+    for id in [&merged[..], &merged[..8]] {
+        assert!(fetch(&address, &format!("/{into}/archive/{id}.tar.gz")).0, "{id}");
+    }
 
     // The merged pull request shows what it brought, though its branch is gone.
     let two = repo("/pulls/2");

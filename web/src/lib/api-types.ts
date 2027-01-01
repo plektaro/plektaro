@@ -3287,7 +3287,7 @@ export interface operations {
             path: {
                 owner: string;
                 name: string;
-                /** @description the full id */
+                /** @description the id, or at least 7 digits of its beginning */
                 id: string;
             };
             cookie?: never;

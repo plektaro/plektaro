@@ -32,6 +32,20 @@ impl FormerIds {
         }))
     }
 
+    /// What the objects are called now whose former ids begin with `short`, hexadecimal digits: two at most, as more than
+    /// one is none.
+    pub async fn now_called(&self, repo: &Repo, short: &str) -> Result<Vec<String>, AppError> {
+        // All that begin with it, and nothing else, come before it with the letter after `f`.
+        let end = format!("{short}g");
+        Ok(with_pool!(&self.database, pool => {
+            sqlx::query_scalar(
+                "SELECT id FROM plektaro_former_ids
+                 WHERE owner = $1 AND name = $2 AND former >= $3 AND former < $4 LIMIT 2",
+            )
+            .bind(&repo.owner).bind(&repo.name).bind(short).bind(&end).fetch_all(pool).await.map_err(ReleaseError::from)?
+        }))
+    }
+
     /// What the object `id` was called.
     pub async fn before(&self, repo: &Repo, id: &str) -> Result<Option<String>, AppError> {
         Ok(with_pool!(&self.database, pool => {

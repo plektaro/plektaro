@@ -73,7 +73,7 @@ https://code.example.org/<owner>/<name>/archive/<branch, tag or commit>.tar.gz
 
 `refs/heads/…` and `refs/tags/…` tell a branch and a tag of the same name apart. The files are in one folder,
 `<name>-<branch, tag or commit>`; files that `.gitattributes` marks `export-ignore` are left out, and files in Git LFS are
-their pointers. Who may read the repository may fetch it; a private one takes an access token as the password, as a clone
+their pointers. Of a commit's id, seven digits are enough, and the id it had on GitHub will do, too. Who may read the repository may fetch it; a private one takes an access token as the password, as a clone
 does. The web app links the archive of what it shows under **Code**.
 
 The server makes an archive anew each time. The same commit gives the same files, but another version of git may pack them

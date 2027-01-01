@@ -382,10 +382,13 @@ pub(crate) async fn may(
 /// The commit `reference` names, or the default branch's.
 async fn commit_of(shared: &Shared, git: &Git, repo: &Repo, reference: Option<&str>) -> Result<String, ApiError> {
     let reference = match reference {
-        Some(reference) => shared.id_now(repo, reference.to_owned()).await?,
+        Some(reference) => reference.to_owned(),
         None => git.references(repo).await?.default.ok_or_else(|| not_found("the repository is empty"))?,
     };
-    git.resolve(repo, &reference).await?.ok_or_else(|| not_found(format!("no branch, tag or commit {reference}")))
+    shared
+        .resolve(git, repo, &reference)
+        .await?
+        .ok_or_else(|| not_found(format!("no branch, tag or commit {reference}")))
 }
 
 /// The branches and tags of a repository.
@@ -502,7 +505,7 @@ pub(crate) async fn commits(
 
 /// A commit and what it changed – against the first commit it follows, or against nothing for a first commit.
 #[utoipa::path(get, path = "/api/v1/repos/{owner}/{name}/commits/{id}",
-    params(("owner" = String, Path), ("name" = String, Path), ("id" = String, Path, description = "the full id")),
+    params(("owner" = String, Path), ("name" = String, Path), ("id" = String, Path, description = "the id, or at least 7 digits of its beginning")),
     responses((status = 200, body = CommitDiffView), (status = 400, body = Problem), (status = 404, body = Problem)))]
 pub(crate) async fn commit(
     State(shared): State<Shared>,
@@ -511,7 +514,11 @@ pub(crate) async fn commit(
     Path((owner, name, id)): Path<(String, String, String)>,
 ) -> Result<Json<CommitDiffView>, ApiError> {
     let (git, repo) = readable(&shared, &method, &headers, &owner, &name).await?;
-    let id = shared.id_now(&repo, id).await?;
+    let id = match browse::is_short_id(&id) {
+        // Never a branch of that name.
+        true => shared.called(git, &repo, &id).await?.ok_or_else(|| not_found(format!("no commit {id}")))?,
+        false => shared.id_now(&repo, id).await?,
+    };
     let commit = git.commit(&repo, &id).await?.ok_or_else(|| not_found(format!("no commit {id}")))?;
     let former = match &shared.former {
         Some(former) => former.before(&repo, &commit.id).await?,

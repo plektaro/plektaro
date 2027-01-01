@@ -609,7 +609,7 @@ there; `--private` and `--public` decide otherwise. `--api https://<host>/api/v3
   review counts for a work's [rules](rules.md).
 - **Commits get new ids.** Repositories on GitHub are SHA-1; here they become SHA-256, which a work with
   [rules](rules.md) needs. Files, messages, authors and times stay as they are, to the byte. The old ids still find
-  their commits, in the web app and the API; the texts of issues and commits are not changed. The whole table, a line for each
+  their commits, in the web app, the API and the addresses of [archives](releases.md#archives), and so do their first seven digits or more; the texts of issues and commits are not changed. The whole table, a line for each
   commit, is at `/api/v1/repos/<owner>/<name>/former-ids`. Whoever has a clone makes a new one: nothing can be pushed from
   the old one. `--keep-ids` leaves the repository SHA-1.
 - **Signatures of commits and tags stay in them, but no longer count:** they are of the old ids. The old commit can be made
@@ -625,6 +625,8 @@ there; `--private` and `--public` decide otherwise. `--api https://<host>/api/v3
   ones are kept as `refs/pull/<number>/head`.
 - **Not imported:** wikis, milestones, assignees, labels of pull requests, projects, and who merged a pull request. The
   import says what else it left out. Pictures and files in texts still lie on GitHub.
+- **Links** in files and texts still name GitHub. With this server's name in place of `github.com` those to files, folders, commits,
+  comparisons, issues, pull requests, releases and archives lead to the same thing here; the owner and the name must be the same.
 
 **OPEN:** importing from the web app, bringing later changes over, other forges.
 

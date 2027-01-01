@@ -164,7 +164,7 @@ async fn repositories_are_pushed_and_cloned_over_http() {
             Request::get(format!("/ada/notes/archive/{reference}.tar.gz")).header(header::HOST, "code.example");
         router.clone().oneshot(request.header("x-forwarded-proto", "https").body(Body::empty()).unwrap())
     };
-    for reference in ["main", "refs/heads/main", &head] {
+    for reference in ["main", "refs/heads/main", &head, &head[..7]] {
         let answer = archive(reference.to_owned()).await.unwrap();
         assert_eq!(answer.status(), StatusCode::OK, "{reference}");
         let link = format!("<https://code.example/ada/notes/archive/{head}.tar.gz>; rel=\"immutable\"");
@@ -173,7 +173,8 @@ async fn repositories_are_pushed_and_cloned_over_http() {
         let tar = kernoid_codec::deflate::gzip::inflate_at_most(&bytes, 1 << 20).unwrap();
         assert!(String::from_utf8_lossy(&tar).contains("hello again\n"));
     }
-    for missing in ["nope", "refs/tags/main", "main~1", "refs/heads/nope"] {
+    let other = if head.starts_with('0') { "1111111" } else { "0000000" };
+    for missing in ["nope", "refs/tags/main", "main~1", "refs/heads/nope", &head[..6], other] {
         assert_eq!(archive(missing.to_owned()).await.unwrap().status(), StatusCode::NOT_FOUND, "{missing}");
     }
     assert_eq!(call(&router, "GET", "/ada/notes/archive/main.zip", None).await.0, StatusCode::NOT_FOUND);

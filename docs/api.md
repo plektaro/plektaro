@@ -26,7 +26,7 @@ The full description in OpenAPI is [`api/openapi.json`](https://github.com/plekt
 | GET | `/api/v1/repos/{owner}/{name}/raw?ref=…&path=…` | a file as it is, to download |
 | GET | `/{owner}/{name}/archive/{ref}.tar.gz` | the files at a branch, tag or commit – beside the API, with git's credentials ([Archives](releases.md#archives)) |
 | GET | `/api/v1/repos/{owner}/{name}/commits?ref=…&path=…&skip=…&limit=…` | the history, newest first |
-| GET | `/api/v1/repos/{owner}/{name}/commits/{id}` | a commit and what it changed |
+| GET | `/api/v1/repos/{owner}/{name}/commits/{id}` | a commit and what it changed; at least 7 digits of its id, or of the one it had before it was converted, will do |
 | GET | `/api/v1/repos/{owner}/{name}/compare?base=…&head=…` | what `head` has that `base` lacks, whether it merges, its diff |
 | GET, POST | `/api/v1/repos/{owner}/{name}/pulls` | pull requests, newest first, at most 50 at once (`?state=open\|closed\|merged\|all`, `?before=<number>`); opens one: `{"title", "body", "base", "head"}` |
 | GET, PATCH | `/api/v1/repos/{owner}/{name}/pulls/{number}` | one with its commits, reviews, comments and what the work's rules say to a merge (`rules`: the checks, `refused`); changes title, text or `state` (`closed`, `open`) |

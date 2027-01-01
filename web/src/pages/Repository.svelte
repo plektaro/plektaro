@@ -2,6 +2,7 @@
 <script lang="ts">
   import { api } from "../lib/api";
   import type { components } from "../lib/api-types";
+  import { fromGitHub } from "../lib/github";
   import { go, href, route } from "../lib/router.svelte";
   import { mayChange, session } from "../lib/session.svelte";
   import Code from "./Code.svelte";
@@ -58,6 +59,13 @@
   function copy() {
     navigator.clipboard?.writeText(clone);
   }
+
+  // An address as GitHub has it leads to the same thing here; the line it points at stays.
+  $effect(() => {
+    if (!refs) return;
+    const there = fromGitHub(rest, [...refs.branches, ...refs.tags].map((r) => r.name), refs.default ?? "");
+    if (there) go(href([owner, name, ...there.parts], there.query) + location.hash, true);
+  });
 
   load();
 </script>

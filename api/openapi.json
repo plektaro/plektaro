@@ -1626,7 +1626,7 @@
           {
             "name": "id",
             "in": "path",
-            "description": "the full id",
+            "description": "the id, or at least 7 digits of its beginning",
             "required": true,
             "schema": {
               "type": "string"

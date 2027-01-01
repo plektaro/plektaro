@@ -395,6 +395,11 @@ impl Git {
         Ok(self.repositories.commits(repo, commit, path, skip, limit).await?)
     }
 
+    /// The commits whose ids begin with `short`, 7 digits or more.
+    pub async fn commits_called(&self, repo: &Repo, short: &str) -> Result<Vec<String>, AppError> {
+        Ok(self.repositories.commits_called(repo, short).await?)
+    }
+
     /// One commit, if the repository has it.
     pub async fn commit(&self, repo: &Repo, id: &str) -> Result<Option<browse::Commit>, AppError> {
         Ok(self.repositories.commit(repo, id).await?)
