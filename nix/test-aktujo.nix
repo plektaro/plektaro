@@ -18,12 +18,12 @@ rustPlatform.buildRustPackage (finalAttrs: {
   inherit src;
   cargoLock.lockFile = "${src}/Cargo.lock";
 
-  # With another release: lib.fakeHash here, build, and take the hash Nix names.
+  # With another release: lib.fakeHash here, build for Linux, and take the hash Nix names; on a Mac it is another.
   pnpmDeps = fetchPnpmDeps {
     inherit (finalAttrs) pname version src;
     sourceRoot = "source/web";
     fetcherVersion = 4;
-    hash = "sha256-B5cYHaIgzv/tLXi/i8MPCkd0Aj1p/5PzubJcOjC536c=";
+    hash = "sha256-TZyTHGuLfsKY68BULYxUdys41FUWqzZ3JugE6le4iEU=";
   };
   pnpmRoot = "web";
 

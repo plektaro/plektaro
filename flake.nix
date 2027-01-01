@@ -20,7 +20,7 @@
     };
     # Only for the test of all three together: aktujo's newest release, and the one of plektaro an update comes from.
     aktujo = {
-      url = "https://github.com/aktujo/aktujo/archive/refs/tags/v0.11.0.tar.gz";
+      url = "https://github.com/aktujo/aktujo/archive/refs/tags/v0.11.1.tar.gz";
       flake = false;
     };
     # For a virtual machine on its hypervisor (`lib.machine`), and the test of that.
