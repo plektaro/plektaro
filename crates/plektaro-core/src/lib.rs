@@ -18,6 +18,8 @@ pub mod verify;
 pub use repo::{NAME_MAX, NameError, Repo, name};
 
 #[cfg(test)]
+mod clock_tests;
+#[cfg(test)]
 mod tests;
 
 /// The version of the events and rules this crate reads (RFC 0001).

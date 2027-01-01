@@ -9,9 +9,9 @@ use crate::{
 };
 use kernoid_core::log::EventHash;
 
-const C: &str = "git:9f3c000000000000000000000000000000000000000000000000000000000001";
-const D: &str = "git:9f3c000000000000000000000000000000000000000000000000000000000002";
-const HOUR: u64 = 3_600_000;
+pub(crate) const C: &str = "git:9f3c000000000000000000000000000000000000000000000000000000000001";
+pub(crate) const D: &str = "git:9f3c000000000000000000000000000000000000000000000000000000000002";
+pub(crate) const HOUR: u64 = 3_600_000;
 
 fn rules() -> RuleSet {
     serde_json::from_str(
@@ -32,18 +32,18 @@ fn rules() -> RuleSet {
 }
 
 /// A work with its persons and devices: ada and lin found it, sam and kim join, a runner of the work.
-struct World {
-    log: WorkLog,
-    ada: Device,
-    lin: Device,
-    sam: Device,
-    kim: Device,
-    runner: Device,
-    now: u64,
+pub(crate) struct World {
+    pub(crate) log: WorkLog,
+    pub(crate) ada: Device,
+    pub(crate) lin: Device,
+    pub(crate) sam: Device,
+    pub(crate) kim: Device,
+    pub(crate) runner: Device,
+    pub(crate) now: u64,
 }
 
 impl World {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let (mut ada, lin) = (Device::from_seed([1; 32]), Device::from_seed([2; 32]));
         let (sam, kim, runner) = (Device::from_seed([3; 32]), Device::from_seed([4; 32]), Device::from_seed([5; 32]));
         let founder = |handle: &str, device: &Device| Founder {
@@ -70,7 +70,7 @@ impl World {
         world
     }
 
-    fn by(&mut self, who: &str, payload: Payload) -> EventHash {
+    pub(crate) fn by(&mut self, who: &str, payload: Payload) -> EventHash {
         self.now += 1_000;
         let device = match who {
             "ada" => &mut self.ada,
@@ -83,7 +83,7 @@ impl World {
         device.write(&mut self.log, self.now, &payload).unwrap()
     }
 
-    fn tag(&mut self, who: &str, to: &str) -> EventHash {
+    pub(crate) fn tag(&mut self, who: &str, to: &str) -> EventHash {
         let payload = Payload::RefUpdate {
             reference: "refs/tags/v1.2.0".into(),
             from: None,
@@ -94,11 +94,11 @@ impl World {
         self.by(who, payload)
     }
 
-    fn review(&mut self, who: &str, head: &str, verdict: Verdict) -> EventHash {
+    pub(crate) fn review(&mut self, who: &str, head: &str, verdict: Verdict) -> EventHash {
         self.by(who, Payload::Review { proposal: None, head: head.into(), verdict, text: None })
     }
 
-    fn request(&mut self) -> EventHash {
+    pub(crate) fn request(&mut self) -> EventHash {
         let payload = Payload::DeploymentRequest {
             environment: "production".into(),
             commit: C.into(),
@@ -109,7 +109,7 @@ impl World {
         self.by("runner", payload)
     }
 
-    fn approve(&mut self, who: &str, request: EventHash) -> EventHash {
+    pub(crate) fn approve(&mut self, who: &str, request: EventHash) -> EventHash {
         self.by(who, Payload::Approval { request: request.to_string(), expires: None })
     }
 }

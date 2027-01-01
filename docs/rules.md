@@ -155,6 +155,11 @@ plk deploy report --request "$request" --result "$result"
 Approvers see the request under **Deployments** in the web app and approve it with the key in their browser, or [in the
 terminal](terminal.md#approving-a-deployment) with `plk deploy approve <id>`; with a server that is not plektaro, with `plk sign '{"kind":"approval","request":"<id>"}'` and a push of the log. An approval can be withdrawn until
 the job goes ahead, and counts for `valid_for`; one signed by a clock more than five minutes ahead does not count.
+
+**Clocks.** Events are ordered by the time their devices give them. A server takes none dated more than five minutes ahead of its own clock:
+have the clocks of the server and of all devices set automatically. What it refuses names both times, so that you see which clock is
+wrong. Logs that have such events already keep them, as they keep everything; the server names these logs when it starts, and `plk verify`
+says it below its verdict. What is signed since has the true time and so counts as earlier than they do.
 Several jobs may share a key: when another event gets to the log first, the job signs its own again on top of it.
 
 What this protects depends on where the secrets are. A job that holds them already can skip `wait`: the approval is

@@ -47,6 +47,12 @@ pub fn rfc3339_ms(text: &str) -> Option<u64> {
     Some(((days * 24 + hour) * 60 + minute) * 60_000 + second * 1000 + millis)
 }
 
+/// A time in milliseconds since 1970-01-01 UTC, to the second, as people read it: `2027-01-01 15:04:05 UTC`.
+pub fn utc(ms: u64) -> String {
+    let seconds = ms / 1000 % 86_400;
+    format!("{} {:02}:{:02}:{:02} UTC", day(ms), seconds / 3600, seconds / 60 % 60, seconds % 60)
+}
+
 /// The day of a time in milliseconds since 1970-01-01 UTC, as `YYYY-MM-DD`.
 pub fn day(ms: u64) -> String {
     // Howard Hinnant's civil_from_days.
@@ -117,6 +123,7 @@ mod tests {
         for text in ["1970-01-01", "2024-02-29", "2024-03-01", "2026-12-25", "2026-12-31", "2100-02-28"] {
             let ms = rfc3339_ms(&format!("{text}T23:59:59Z")).unwrap();
             assert_eq!(day(ms), text);
+            assert_eq!(utc(ms - ms % 86_400_000 + 3_723_999), format!("{text} 01:02:03 UTC"));
         }
     }
 

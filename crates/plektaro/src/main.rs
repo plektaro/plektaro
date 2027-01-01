@@ -702,6 +702,9 @@ fn report(work: &LocalWork, answer: Answer, log_only: bool) -> i32 {
     for reason in &answer.reasons {
         println!("  {reason}");
     }
+    if let Some(ahead) = work.dated_ahead() {
+        println!("  note: {ahead}");
+    }
     for unchecked in work.unchecked(log_only) {
         println!("  not checked yet: {unchecked}");
     }
@@ -872,6 +875,12 @@ fn main() -> Result<()> {
             if !host.is_loopback() {
                 eprintln!("plektaro: plain HTTP – put a proxy with TLS in front of it");
             }
+            // Reads every log there is, so beside everything else.
+            let logs = workspace.git()?.clone();
+            std::thread::spawn(move || match logs.dated_ahead() {
+                Ok(said) => said.iter().for_each(|line| eprintln!("plektaro: {line}")),
+                Err(error) => eprintln!("plektaro: the logs of the works: {error}"),
+            });
             let ready = |address: std::net::SocketAddr| println!("plektaro at http://{address} – Ctrl-C ends");
             let (lfs, pulls, releases) = (Some(lfs), Some(pulls), Some(releases));
             runtime.block_on(plektaro_api::serve(

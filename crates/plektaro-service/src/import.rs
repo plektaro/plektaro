@@ -714,6 +714,8 @@ async fn bring(
         }));
     }
     if fetched.has_log().await? {
+        let folder = fetched.folder().to_owned();
+        crate::blocking(move || crate::work::check_brought(&folder)).await?;
         tell("the log of a work comes with it: whoever founded that work made its rules, and they hold here".into());
     }
     // What is not known, as no branch has it any more, keeps the name it had.

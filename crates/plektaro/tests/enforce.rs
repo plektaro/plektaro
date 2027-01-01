@@ -322,10 +322,15 @@ fn a_server_may_be_given_a_relative_folder() {
 /// Signs `payload` as the web app does in a browser: with the device of `seed` (64 hexadecimal digits), on top of the
 /// work's log as the server gives it.
 fn sign_as_browser(address: &str, token: &str, seed: &str, payload: serde_json::Value) -> String {
+    sign_ahead(address, token, seed, payload, 0)
+}
+
+/// As [`sign_as_browser`], on a device whose clock is `ahead` milliseconds ahead.
+fn sign_ahead(address: &str, token: &str, seed: &str, payload: serde_json::Value, ahead: u64) -> String {
     let answer = request(address, "GET", "/api/v1/repos/ada/notes/work", Some(token), "");
     let work: serde_json::Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-    let request = serde_json::json!({"seed": seed, "records": work["records"], "now": now, "payload": payload});
+    let request = serde_json::json!({"seed": seed, "records": work["records"], "now": now + ahead, "payload": payload});
     let signed: serde_json::Value =
         serde_json::from_str(&plektaro_wasm::sign(request.to_string().as_bytes()).unwrap()).unwrap();
     signed["record"].as_str().unwrap().to_owned()
@@ -424,6 +429,13 @@ fn signed_reviews_let_a_merge_through() {
     );
     assert!(signed.starts_with("HTTP/1.1 200") && signed.contains(r#""proposal":"sha256:"#), "{signed}");
     let id = signed.split(r#""proposal":""#).nth(1).unwrap().split('"').next().unwrap().to_owned();
+
+    // With a clock far ahead, nothing is taken: all that is signed later would get its time.
+    let payload = serde_json::json!({"kind": "review", "proposal": id, "head": head(&work), "verdict": "comment"});
+    let record = sign_ahead(address, lin, &lin_seed, payload, 400 * 86_400_000);
+    let comment = serde_json::json!({"head": head(&work)[4..], "verdict": "comment", "body": "Hm", "record": record});
+    let early = post(address, &format!("{pulls}/reviews"), Some(lin), &comment.to_string());
+    assert!(early.starts_with("HTTP/1.1 422") && early.contains("400 days ahead of this server's clock"), "{early}");
 
     // Lin approves its head, signed in her browser.
     let review = |signed: String| {

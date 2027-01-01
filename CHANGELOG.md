@@ -6,6 +6,21 @@ What changes from release to release, newest first. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] – 2027-01-01
+
+Events of a work with a wrong time. Update the server, and `plk` on every device that signs; nothing else is to do, and the database stays
+as it is.
+
+### Changed
+
+- **The server takes no event dated more than five minutes ahead of its clock** – signed in the browser or the terminal, pushed with
+  the log, or brought by `plektaro import`. It names both times: one of the two clocks is wrong, that of
+  the device that signed the event or the server's.
+- **No clock goes along with an event dated further ahead than that.** What a server, a browser or `plk` signs has the true time,
+  also in a log that has such an event already.
+- **Logs that have such events already are named:** the server says at its start which they are, and `plk verify` says it below its verdict,
+  which does not depend on the clock. If the server signed such events itself, its own clock is, or was, wrong.
+
 ## [0.3.0] – 2027-01-01
 
 Limits, so that nobody takes the whole server; deployments that go only to the runners meant for them; and a provider that says who is

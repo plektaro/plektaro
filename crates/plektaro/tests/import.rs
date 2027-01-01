@@ -506,3 +506,70 @@ fn a_repository_comes_over_with_its_issues_and_pull_requests() {
     assert_eq!(get(&address, &format!("/repos/{kept}/commits/{merged}"))["commit"]["id"], json!(merged));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn the_log_of_a_work_comes_over_unless_it_is_dated_ahead() {
+    let root = std::env::temp_dir().join(format!("plektaro-import-log-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q", "--object-format=sha256", "--initial-branch=trunk"]);
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "First"]);
+    let run = |args: &[&str]| {
+        let output = Command::new(PLEKTARO).args(args).current_dir(&work).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", text(&output));
+    };
+    let rules = r#"{"rules": {"group": "all"}, "members": {"group": "all"}, "groups": {"all": ["ada"]}}"#;
+    std::fs::write(root.join("rules.json"), rules).unwrap();
+    run(&["key", "new", "--key", "../key"]);
+    run(&["init", "--key", "../key", "--name", "notes", "--handle", "ada", "--rules", "../rules.json"]);
+    let bare = root.join("there.git");
+    git(&root, &["clone", "-q", "--mirror", work.to_str().unwrap(), bare.to_str().unwrap()]);
+    git(&bare, &["update-server-info"]);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let hub = format!("http://{}", listener.local_addr().unwrap());
+    let repo = "/api/repos/octo/Notes";
+    let mut answers = vec![(
+        repo.to_owned(),
+        String::new(),
+        json!({"full_name": "octo/Notes", "private": false, "default_branch": "trunk",
+            "clone_url": format!("{hub}/octo/Notes.git")}),
+    )];
+    for list in ["releases", "labels", "issues", "pulls", "issues/comments", "pulls/comments"] {
+        answers.push((format!("{repo}/{list}"), String::new(), json!([])));
+    }
+    github(listener, bare.clone(), answers);
+    let data = root.join("data");
+    let plektaro = |args: &[&str]| {
+        let mut command = Command::new(PLEKTARO);
+        command.args(args).args(["--data", data.to_str().unwrap()]).env("GITHUB_TOKEN", TOKEN).output().unwrap()
+    };
+    assert!(plektaro(&["account", "add", "ada"]).status.success());
+    let api = format!("{hub}/api");
+    let import = |into: &str| plektaro(&["import", "--api", &api, "octo/Notes", "--into", into]);
+    let output = import("ada/notes");
+    assert!(output.status.success() && text(&output).contains("the log of a work comes"), "{}", text(&output));
+
+    // The next event there is dated 400 days ahead.
+    let genesis = git(&work, &["ls-tree", "-r", "--name-only", "refs/plektaro/log"]);
+    let records = [git(&work, &["cat-file", "-p", &format!("refs/plektaro/log:{genesis}")])];
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let seed = std::fs::read_to_string(root.join("key")).unwrap();
+    let request = json!({"seed": seed.trim(), "records": records, "now": now + 400 * 86_400_000,
+        "payload": {"kind": "person", "handle": "sam"}});
+    let signed: Value = serde_json::from_str(&plektaro_wasm::sign(request.to_string().as_bytes()).unwrap()).unwrap();
+    let id = signed["id"].as_str().unwrap().strip_prefix("sha256:").unwrap();
+    git(&work, &["checkout", "-q", "--detach", "refs/plektaro/log"]);
+    let folder = work.join("events").join(&id[..2]);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("{id}.json")), signed["record"].as_str().unwrap()).unwrap();
+    git(&work, &["add", "events"]);
+    git(&work, &["commit", "-q", "-m", "Ahead"]);
+    git(&work, &["push", "-q", bare.to_str().unwrap(), "HEAD:refs/plektaro/log"]);
+    git(&bare, &["update-server-info"]);
+    let output = import("ada/again");
+    assert!(!output.status.success() && text(&output).contains("400 days ahead"), "{}", text(&output));
+    assert!(!data.join("ada/again.git").exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}

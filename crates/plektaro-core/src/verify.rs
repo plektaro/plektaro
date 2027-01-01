@@ -14,7 +14,7 @@ use kernoid_crypt::pq::HybridVerifyingKey;
 
 use crate::{
     events::{self, Built, Payload, Revocation, Run, Stand, Verdict, valid_baseline_ref, valid_git_id, valid_handle},
-    log::{WorkLog, verifying_key},
+    log::{AHEAD_MS, WorkLog, verifying_key},
     rules::{Approvals, Environment, RuleSet, glob},
     time::{day, duration_ms, rfc3339_ms},
 };
@@ -1273,7 +1273,7 @@ impl Verifier {
                 reasons.push(skip(&why));
             } else if approval.expires.as_deref().is_some_and(|e| rfc3339_ms(e).is_none_or(|e| e <= now_ms)) {
                 reasons.push(skip("expired"));
-            } else if valid_for.is_some() && approval.wall_ms > now_ms.saturating_add(CLOCK_SKEW_MS) {
+            } else if valid_for.is_some() && approval.wall_ms > now_ms.saturating_add(AHEAD_MS) {
                 // Otherwise a clock set ahead would make it hold for longer than `valid_for`.
                 reasons.push(skip("signed in the future"));
             } else if valid_for.is_some_and(|ms| approval.wall_ms.saturating_add(ms) < now_ms) {
@@ -1319,9 +1319,6 @@ fn may_approve(rules: &RuleSet, rule: &Approvals, requester: &str, handle: &str)
 
 /// What [`Verifier::unchecked`] says of merges: who has the Git objects can check it, by [`RefMove::merges`].
 pub const MERGES: &str = "whether a merge brings its proposal and nothing else";
-
-/// How far a signer's clock may be ahead of the verifier's, where the age of an event matters: five minutes.
-const CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 
 /// The kinds of RFC 0001 and 0003; others are of a later version and skipped.
 const KINDS: [&str; 22] = [

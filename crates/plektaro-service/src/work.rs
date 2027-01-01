@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 
 use plektaro_core::{
     events::{Founder, Payload},
-    log::{Device, WorkLog, id_of_path},
+    log::{AHEAD_MS, Device, WorkLog, id_of_path},
     rules::{History, RuleSet},
-    verify::{Answer, KnownKey, MERGES, Outcome, RefMove, Verifier},
+    time::utc,
+    verify::{Answer, KnownKey, MERGES, Outcome, RefMove, Verifier, WORK},
 };
 use plektaro_git::{
-    GitError,
+    GitError, Repositories,
     log::{
         LOG_REF, MERGED_REFS, Merged, append_log, is_ancestor, is_sha256, keep_commit, lock_log, log_files_at,
         log_head, log_rewrites_since, merge_log, ref_value,
@@ -152,6 +153,36 @@ impl LocalWork {
             answer.reasons.splice(0..0, broken);
         }
         answer
+    }
+
+    /// A log without events.
+    fn empty(repo: &Path) -> Self {
+        let (log, verifier) = (WorkLog::new(), Verifier::new(&WorkLog::new()));
+        LocalWork { repo: repo.to_owned(), head: None, log, verifier, unreadable: Vec::new(), rewritten: Vec::new() }
+    }
+
+    /// Whether a device of the work itself signed something ahead of `now_ms`.
+    fn own_ahead(&self, now_ms: u64) -> bool {
+        let signer = |id| self.verifier.holder(self.log.get(id)?.key());
+        self.log.ahead(now_ms).iter().any(|(id, _)| signer(id) == Some(WORK))
+    }
+
+    /// The events dated ahead of the clock here by more than it may be off: how many, and the last of them with its time. The
+    /// verdicts do not follow from it, as another copy has another clock – but who reads them has to know.
+    pub fn dated_ahead(&self) -> Option<String> {
+        let now_ms = now_ms();
+        let ahead = self.log.ahead(now_ms);
+        let (id, wall_ms) = ahead.iter().max_by_key(|(_, wall_ms)| *wall_ms)?;
+        let count = match ahead.len() {
+            1 => "1 event is".to_owned(),
+            n => format!("{n} events are"),
+        };
+        let own = if self.own_ahead(now_ms) { format!("; {OWN_AHEAD}") } else { String::new() };
+        Some(format!(
+            "{count} dated ahead of the clock here, which says {}, up to {} ({id}): what was signed since counts as earlier{own}",
+            utc(now_ms),
+            utc(*wall_ms)
+        ))
     }
 
     fn broken(&self) -> Vec<String> {
@@ -526,6 +557,13 @@ pub fn add_record(
         if !new {
             return Err(AppError::Record("the log has it already".into()));
         }
+        // Said before anything else that is wrong: a wrong clock is often why.
+        if let Some(why) = Some(ahead(&log, &work, now_ms())).filter(|why| !why.is_empty()) {
+            let why = why.join("; ");
+            // Who runs the server sees it, too: it may be the server's clock.
+            eprintln!("plektaro: {}: {why}", repo.display());
+            return Err(AppError::Record(why));
+        }
         let verifier = Verifier::new(&log);
         if let Some(problem) = new_problem(&work.verifier, &verifier) {
             return Err(AppError::Record(problem.to_owned()));
@@ -542,6 +580,67 @@ pub fn add_record(
         }
     }
     Err(AppError::Work("the log kept moving; the event is not recorded".into()))
+}
+
+/// What a server says of the events of `log` that `known` does not have and that are dated too far ahead of its clock
+/// (RFC 0001, 10). Taken, such an event would come after everything signed since – also after the end of a revoked key.
+/// Either clock may be the wrong one, so both times are named.
+fn ahead(log: &WorkLog, known: &LocalWork, now_ms: u64) -> Vec<String> {
+    let new = log.ahead(now_ms).into_iter().filter(|(id, _)| known.log.get(id).is_none());
+    let mut said: Vec<String> = new
+        .map(|(id, wall_ms)| {
+            format!(
+                "{id} is dated {}, {} ahead of this server's clock, which says {}; no more than {} are taken. Set the clock \
+                 that is wrong: that of the device that signed it, or the server's",
+                utc(wall_ms),
+                span(wall_ms - now_ms),
+                utc(now_ms),
+                span(AHEAD_MS)
+            )
+        })
+        .collect();
+    if !said.is_empty() && known.own_ahead(now_ms) {
+        said.push(OWN_AHEAD.into());
+    }
+    said
+}
+
+/// What it means if the work's own devices, its server above all, signed something that is ahead of the clock now.
+const OWN_AHEAD: &str =
+    "the server itself signed events with a later time than its clock has now: its clock is behind, or was ahead then";
+
+/// What the operator of a server has to know of its works: those whose logs have events dated ahead of its clock.
+pub(crate) fn dated_ahead(repositories: &Repositories) -> Result<Vec<String>, AppError> {
+    let mut said = Vec::new();
+    for repo in repositories.list().map_err(GitError::from)? {
+        let path = repositories.path(&repo);
+        // One that cannot be read keeps none of the others from being looked at.
+        let why = match log_head(&path).map_err(AppError::from) {
+            Ok(None) => None,
+            Ok(Some(_)) => LocalWork::open(&path).map_or_else(|e| Some(e.to_string()), |work| work.dated_ahead()),
+            Err(error) => Some(error.to_string()),
+        };
+        said.extend(why.map(|why| format!("the log of {}/{}: {why}", repo.owner, repo.name)));
+    }
+    Ok(said)
+}
+
+/// Refuses a repository that comes from elsewhere with the log of a work in which something is dated too far ahead.
+pub(crate) fn check_brought(repo: &Path) -> Result<(), AppError> {
+    let work = LocalWork::open_afresh(repo)?;
+    match ahead(&work.log, &LocalWork::empty(repo), now_ms()) {
+        why if why.is_empty() => Ok(()),
+        why => Err(AppError::Work(format!("the log of the work is not taken: {}", why.join("; ")))),
+    }
+}
+
+/// A span of time in words: `90 minutes`, `3 days`.
+fn span(ms: u64) -> String {
+    match ms.div_ceil(60_000) {
+        minutes @ ..=120 => format!("{minutes} minutes"),
+        minutes @ ..=2880 => format!("{} hours", minutes / 60),
+        minutes => format!("{} days", minutes / 1440),
+    }
 }
 
 /// What is wrong with a log that was not wrong with it before an event came – with the event itself, or with its
@@ -735,6 +834,12 @@ pub fn pre_receive(repo: &Path, changes: &[RefChange], server: Option<&mut Serve
     let work = LocalWork::at(repo.to_owned(), Some(&commit), since).map_err(fail)?;
     if changes.iter().any(|c| c.reference == LOG_REF) {
         refused.extend(work.broken());
+        // What the log has already stays: refusing it now would only keep everyone from pushing.
+        let now = now_ms();
+        if !work.log.ahead(now).is_empty() {
+            let known = LocalWork::at(repo.to_owned(), current.as_deref(), current.as_deref()).map_err(fail)?;
+            refused.extend(ahead(&work.log, &known, now));
+        }
         refused.extend(wrong_baselines(repo, &work, current.as_deref(), changes).map_err(fail)?);
     }
     let Some((_, rules)) = work.verifier.rules() else {
@@ -1098,5 +1203,102 @@ mod tests {
         let resolved = git(&["commit-tree", &tree, "-p", &other, "-p", &head, "-m", "Merge"]);
         assert!(!brings(&other, &resolved));
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// A work in a bare repository, founded by ada, with sam in it, as of an hour ago.
+    fn founded(name: &str) -> (PathBuf, PathBuf, WorkLog, Device, Device) {
+        let root = std::env::temp_dir().join(format!("plektaro-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("ada/notes.git");
+        std::fs::create_dir_all(&repo).unwrap();
+        let init = ["init", "-q", "--bare", "--object-format=sha256"];
+        assert!(std::process::Command::new("git").args(init).arg(&repo).status().unwrap().success());
+        let (mut ada, sam) = (Device::from_seed([1; 32]), Device::from_seed([2; 32]));
+        let mut log = WorkLog::new();
+        for event in [
+            serde_json::json!({"kind": "work", "name": "notes",
+                "founders": [{"handle": "ada", "device": "laptop", "public": ada.public()}],
+                "rules": {"rules": {"group": "maintainers"}, "members": {"group": "maintainers"},
+                    "groups": {"maintainers": ["ada"]}}}),
+            serde_json::json!({"kind": "person", "handle": "sam"}),
+            serde_json::json!({"kind": "key_added", "handle": "sam", "device": "laptop", "public": sam.public()}),
+        ] {
+            ada.write(&mut log, now_ms() - 3_600_000, &serde_json::from_value(event).unwrap()).unwrap();
+        }
+        append_log(&repo, None, &log.files().collect::<Vec<_>>(), "Found").unwrap();
+        (root, repo, log, ada, sam)
+    }
+
+    fn review() -> Payload {
+        let head = format!("git:{}", "1".repeat(64));
+        serde_json::from_value(serde_json::json!({"kind": "review", "head": head, "verdict": "comment"})).unwrap()
+    }
+
+    #[test]
+    fn a_server_takes_nothing_dated_far_ahead() {
+        let (root, repo, mut log, mut ada, mut sam) = founded("ahead");
+        let repositories = Repositories::open(&root).unwrap();
+        let record = |log: &WorkLog, id: EventHash| log.get(&id).unwrap().to_canonical();
+        let add = |record: &[u8]| add_record(&repo, record, |_, _, _| Ok(())).map_err(|e| e.to_string());
+        let files = |log: &WorkLog| log.files().collect::<Vec<_>>();
+        for (ahead, said) in [(90 * 60_000, "90 minutes ahead"), (400 * 86_400_000, "400 days ahead")] {
+            let mut trial = log.clone();
+            let id = sam.write(&mut trial, now_ms() + ahead, &review()).unwrap();
+            let refused = add(&record(&trial, id)).unwrap_err();
+            assert!(
+                refused.contains(said) && refused.contains("that of the device") && refused.contains(" UTC"),
+                "{refused}"
+            );
+            sam = Device::from_seed([2; 32]);
+        }
+        // What a clock may be off is taken.
+        let id = sam.write(&mut log, now_ms() + AHEAD_MS - 60_000, &review()).unwrap();
+        add(&record(&log, id)).unwrap();
+
+        // The same with a push of the log – and with a repository that is brought.
+        let before = log_head(&repo).unwrap().unwrap();
+        check_brought(&repo).unwrap();
+        assert!(dated_ahead(&repositories).unwrap().is_empty());
+        sam.write(&mut log, now_ms() + 400 * 86_400_000, &review()).unwrap();
+        append_log(&repo, Some(&before), &files(&log), "False").unwrap();
+        let after = log_head(&repo).unwrap().unwrap();
+        assert!(check_brought(&repo).unwrap_err().to_string().contains("400 days ahead"));
+        let set = |to: &str| {
+            let args = ["update-ref", LOG_REF, to];
+            assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap().success());
+        };
+        let push = |old: &str, new: &str| {
+            pre_receive(&repo, &[RefChange { old: old.into(), new: new.into(), reference: LOG_REF.into() }], None)
+        };
+        set(&before);
+        let refused = push(&before, &after).unwrap_err();
+        assert!(refused.len() == 1 && refused[0].contains("400 days ahead"), "{refused:?}");
+
+        // A log that an earlier version let it into goes on: what is signed now has the true time.
+        set(&after);
+        let told = dated_ahead(&repositories).unwrap();
+        assert!(told.len() == 1 && told[0].contains("the log of ada/notes: 1 event is dated ahead"), "{told:?}");
+        assert!(!told[0].contains("the server itself"));
+        let id = ada.write(&mut log, now_ms(), &review()).unwrap();
+        assert!(log.get(&id).unwrap().event().time.wall_ms <= now_ms() + AHEAD_MS);
+        append_log(&repo, Some(&after), &files(&log), "True").unwrap();
+        let last = log_head(&repo).unwrap().unwrap();
+        set(&after);
+        push(&after, &last).unwrap();
+        set(&last);
+
+        // The server's own clock falls back: what it signed before says so.
+        let mut server = Device::from_seed([3; 32]);
+        let key =
+            serde_json::json!({"kind": "key_added", "handle": "work", "device": "server", "public": server.public()});
+        ada.write(&mut log, now_ms(), &serde_json::from_value(key).unwrap()).unwrap();
+        server.write(&mut log, now_ms() + 3_600_000, &review()).unwrap();
+        append_log(&repo, Some(&last), &files(&log), "Of the server").unwrap();
+        assert!(dated_ahead(&repositories).unwrap()[0].contains("the server itself signed events with a later time"));
+        let mut trial = log.clone();
+        let id = sam.write(&mut trial, now_ms() + 3_600_000, &review()).unwrap();
+        let refused = add(&record(&trial, id)).unwrap_err();
+        assert!(refused.contains("the server itself signed events with a later time"), "{refused}");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

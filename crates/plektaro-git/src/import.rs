@@ -74,6 +74,11 @@ impl Fetched {
         Ok(name)
     }
 
+    /// Where it is now.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// Whether the log of a work came along.
     pub async fn has_log(&self) -> Result<bool, GitError> {
         let found = self.git().args(["rev-parse", "--verify", "--quiet", crate::log::LOG_REF]).output().await?;

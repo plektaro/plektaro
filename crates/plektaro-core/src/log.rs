@@ -7,7 +7,7 @@ use std::{
     sync::OnceLock,
 };
 
-use kernoid_core::log::{Clock, EventError, EventHash, Log};
+use kernoid_core::log::{Clock, EventError, EventHash, Hlc, Log};
 use kernoid_core::{Sha256Hash, base64url, from_base64url};
 use kernoid_crypt::{
     Domain,
@@ -19,6 +19,10 @@ use crate::events::Payload;
 
 /// plektaro's domain: its signatures are never another program's (RFC 0001, 5.1).
 pub const PLEKTARO: Domain = Domain { label: "plektaro/crypt", scheme: "plektaro" };
+
+/// How far ahead of the clock of whoever looks at it an event may be dated, in milliseconds: five minutes. A server takes
+/// nothing beyond, no device's clock goes along with it, and where the age of an approval matters it does not count.
+pub const AHEAD_MS: u64 = 5 * 60 * 1000;
 
 /// Why a record could not be written or read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -73,13 +77,29 @@ impl Device {
 
     /// Writes an event into the log: next in this device's chain, signed. `now_ms` is the device's clock, milliseconds
     /// since 1970-01-01 UTC. The record's id.
+    ///
+    /// The event comes after every other one, except those dated more than [`AHEAD_MS`] ahead of `now_ms`: after them,
+    /// it would have their false time. Where this device wrote such an event itself, its chain steps back in time.
     pub fn write(&mut self, log: &mut WorkLog, now_ms: u64, payload: &Payload) -> Result<EventHash, LogError> {
-        if let Some(latest) = log.events.latest() {
-            self.clock.observe(&latest.clone(), now_ms);
+        let until = now_ms.saturating_add(AHEAD_MS);
+        if let Some(latest) = log.latest_until(until) {
+            self.clock.observe(&latest, now_ms);
         }
         let id = log.events.append(&mut self.clock, now_ms, payload)?;
         let event = log.events.get(&id).expect("just appended").clone();
         let signed = Signed::sign(event, &self.keys)?;
+        log.records.insert(id, Kept::from(signed));
+        Ok(id)
+    }
+}
+
+#[cfg(test)]
+impl Device {
+    /// As a program of one's own could write: at `at`, whatever the log says.
+    pub(crate) fn write_at(&mut self, log: &mut WorkLog, at: u64, payload: &Payload) -> Result<EventHash, LogError> {
+        let mut clock = Clock::new(self.clock.device().clone());
+        let id = log.events.append(&mut clock, at, payload)?;
+        let signed = Signed::sign(log.events.get(&id).expect("just appended").clone(), &self.keys)?;
         log.records.insert(id, Kept::from(signed));
         Ok(id)
     }
@@ -202,6 +222,26 @@ impl WorkLog {
     /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.records.is_empty()
+    }
+
+    /// The latest time in the log that is not after `until`.
+    fn latest_until(&self, until: u64) -> Option<Hlc> {
+        let latest = self.events.latest()?;
+        if latest.wall_ms <= until {
+            return Some(latest.clone());
+        }
+        let times = self.records.values().map(|kept| &kept.signed.event().time);
+        times.filter(|time| time.wall_ms <= until).max().cloned()
+    }
+
+    /// The events dated more than [`AHEAD_MS`] ahead of `now_ms`, with their times.
+    pub fn ahead(&self, now_ms: u64) -> Vec<(EventHash, u64)> {
+        let until = now_ms.saturating_add(AHEAD_MS);
+        if self.events.latest().is_none_or(|latest| latest.wall_ms <= until) {
+            return Vec::new();
+        }
+        let times = self.records.iter().map(|(id, kept)| (*id, kept.signed.event().time.wall_ms));
+        times.filter(|(_, wall_ms)| *wall_ms > until).collect()
     }
 
     /// The events as kernoid's log holds them – for the order and the chains.

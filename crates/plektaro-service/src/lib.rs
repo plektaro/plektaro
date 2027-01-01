@@ -437,6 +437,11 @@ impl Git {
         blocking(move || work::add_record(&path, &record, check)).await
     }
 
+    /// The works whose logs have events dated ahead of the clock here, each with what that means. Reads all logs.
+    pub fn dated_ahead(&self) -> Result<Vec<String>, AppError> {
+        work::dated_ahead(&self.repositories)
+    }
+
     /// Signs an event with the server's key into a repository's log, if the work takes it from the server. Its id.
     pub async fn server_sign(&self, repo: &Repo, payload: Payload) -> Result<String, AppError> {
         let path = self.repositories.find(repo)?;
