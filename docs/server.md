@@ -127,7 +127,7 @@ path:../plain#checks.<system>.<name>`.
   0.2.1, an import, a restart of the hypervisor, and a machine from a new image that takes over with the encrypted backup. On
   Linux only: it needs KVM inside KVM.
 
-**OPEN:** running them in CI; S3; x86-64; public addresses – in the last two tests the machines have private ones, so the
+All four pass on x86-64. **OPEN:** running them in CI; S3; public addresses – in the last two tests the machines have private ones, so the
 servers are allowed to reach those there.
 
 ## On uflosc

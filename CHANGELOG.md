@@ -6,6 +6,25 @@ What changes from release to release, newest first. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] – 2027-01-01
+
+Limits, so that nobody takes the whole server; deployments that go only to the runners meant for them; and a provider that says who is
+active.
+
+**Before the update:**
+
+1. **Make a [backup](docs/server.md#backup-and-restore).** The database gets a table, two views, five columns and three indexes, by itself
+   at the first start, and 0.2.1 does not open it afterwards: the way back is this backup, with the program it is of.
+2. **Look at what your owners have.** There are limits now where there were none, for each person and each organisation. Raise what is too
+   little, or write 0 for no limit ([Limits](docs/server.md#limits)):
+   - `--max-owner`, 50 GiB for repositories, large files, releases and results: who has more can push nothing until you raise it.
+   - `--max-logs`, 2 GiB for the logs of jobs: of what is more, **the oldest are removed for good** with the next job.
+   - `--max-runs`, 500 runs that wait or go on: with more, a push starts no jobs, and says so.
+3. **Name your proxy in `--trusted-proxies`** if it is not on the same machine, or if plektaro runs in a container. Else all people share the
+   limits of one address, and get 429 or 503. With Docker, take the line `PLEKTARO_TRUSTED_PROXIES` from the new `deploy/compose.yaml`.
+
+Each option is a variable, too (`PLEKTARO_MAX_OWNER`), and on NixOS below `services.plektaro` (`limits.owner`, `trustedProxies`).
+
 ### Added
 
 - **Deployments are approved in the terminal, too:** `plk deploy list`, `view`, `approve` and `withdraw`. As in the web app, whoever approves
@@ -13,18 +32,16 @@ What changes from release to release, newest first. The format follows
 
 - **The provider says who is active (SCIM 2.0):** with `serve --scim-token-file`, a kernoid from 0.13 on tells plektaro whom it deactivates, and
   their tokens and SSH keys here stop working within seconds, as their logins do ([Running a
-  server](docs/server.md#when-the-provider-keeps-someone-out)). Until now the operator had to block them here as well. The database gets a table
-  and a view, by itself. `scim` is no handle any more; an account that has it keeps it.
+  server](docs/server.md#when-the-provider-keeps-someone-out)). Until now the operator had to block them here as well. `scim` is no handle any
+  more; an account that has it keeps it.
 
 - **Limits against abuse:** requests of one address (`--max-requests`, 50 a second), requests that have git at work at once (`--max-git`, 32),
   the size of a push (`--max-push`, 2 GiB) and what one person or organisation may have (`--max-owner`, 50 GiB). 0 is no limit
-  ([Limits](docs/server.md#limits)). **Before the update:** if an owner has more than 50 GiB, raise `--max-owner`, or their pushes are
-  refused; if your proxy is on another machine, name it in `--trusted-proxies`, or all people share the limits of one address.
+  ([Limits](docs/server.md#limits)).
 
 - **Limits for jobs:** how many runs of one person or organisation may wait or go on (`--max-runs`, 500), and how much their logs take
   together (`--max-logs`, 2 GiB). With as many runs as may be, a push says why its jobs did not start, and pull requests and schedules
-  start once there is room. When the logs are full, the oldest go. **Before the update:** if an owner's logs may be more than 2 GiB and you
-  want to keep them, raise `--max-logs`. The database gets three columns, a view and two indexes, by itself.
+  start once there is room. When the logs are full, the oldest go.
 
 ### Changed
 
@@ -34,8 +51,7 @@ What changes from release to release, newest first. The format follows
   waited for such a runner waited for ever once the last of these tokens was removed. Now it is decided when a runner takes it, and what
   waits goes to the runners that may take it now.
 - **No pull request is left without a run.** When a branch moved that more than 20 open pull requests bring, only the first 20 got a run, and
-  nothing said so. Now the others get theirs as those are over; until then the pull request says that its jobs have not started yet. The
-  database gets two columns, by itself.
+  nothing said so. Now the others get theirs as those are over; until then the pull request says that its jobs have not started yet.
 - A clone whose reader is gone no longer keeps git at work on the server, and no clone or push over HTTP goes on after a minute in which
   nothing of its request came, or longer than six hours.
 - **RFC 0002** says what the server already does: which runners a deployment is bound to and when that is decided, the limits of a job

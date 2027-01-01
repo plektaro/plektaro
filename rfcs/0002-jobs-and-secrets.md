@@ -3,7 +3,8 @@
 
 - **Status:** draft, 2026-12-22; jobs of pull requests and superseded runs added 2026-12-26,
   results, variants, shared jobs, schedules and starting by hand 2026-12-30; runners for deployments, limits, times
-  left out and who asks written down 2026-12-31, as built
+  left out and who asks written down 2026-12-31, as built;
+  runners for deployments decided at the hand-over 2027-01-01
 - **Builds on:** RFC 0001 (sections 7.6 and 9); kernoid's KPR 0018, sections 3 (the queue) and 4 (the runners'
   protocol)
 
@@ -248,6 +249,6 @@ oldest of jobs that are over go; if there are none, the rest of a log is left ou
 - Results for jobs in containers, larger than 256 MiB, and signed by the runner that built them.
 - Shared jobs of repositories on other servers.
 - An annotated tag as the commit of a deployment: the log records the tag's own id, so only lightweight tags match.
-- How long runs and logs are kept.
+- How long runs are kept. Their logs go when they are full (section 8), their results after 30 days (section 7).
 - Service accounts for runners (KPR 0018, 4.1) instead of tokens.
 - `by` in `deployment_request` is proposed in RFC 0001 and used here.

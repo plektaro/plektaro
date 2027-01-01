@@ -267,4 +267,4 @@ starts; `git push` prints `NO JOBS for <ref>` and why.
   names no files.
 - `.plektaro/ci.toml` has at most 128 KiB, 100 jobs with all their variants, and 10 schedules.
 - While a runner sends a result, the server holds the whole file in memory: 256 MiB at most, for eight at once.
-- **OPEN:** caches that machines share, shared jobs of other servers, how long logs are kept, untrusted code.
+- **OPEN:** caches that machines share, shared jobs of other servers, how long runs are kept, untrusted code.

@@ -146,4 +146,4 @@ has signed something else since is refused: it would fork the key's chain. Read 
 How a CI job asks, waits and reports: [Rules and approvals](rules.md#deployments).
 
 **OPEN:** blame, the latest commit of every entry of a folder, archives
-(zip, tar), Markdown shown as Markdown, highlighted code.
+as zip, Markdown shown as Markdown, highlighted code.
