@@ -14,7 +14,7 @@ use kernoid_crypt::pq::HybridVerifyingKey;
 
 use crate::{
     events::{self, Built, Payload, Revocation, Run, Stand, Verdict, valid_baseline_ref, valid_git_id, valid_handle},
-    log::{AHEAD_MS, WorkLog, verifying_key},
+    log::{AHEAD_MS, FOLLOW_MS, WorkLog, verifying_key},
     rules::{Approvals, Environment, RuleSet, glob},
     time::{day, duration_ms, rfc3339_ms},
 };
@@ -1075,11 +1075,33 @@ impl Verifier {
     /// force at its time, and a signer can choose a time at which they had the right. Nobody can tell later – but who had
     /// the log before the event came can. Nothing is said if `known` has no work: there, all is new.
     ///
-    /// What a key signed no longer counts once it is revoked, and a revocation must never wait for that: it is no reason.
-    pub fn outdated(&self, log: &WorkLog, known: &Verifier) -> Vec<(EventHash, String)> {
+    /// What a key signed no longer counts once it is revoked. Who revokes it may not have seen the last of that, or signed by a
+    /// clock a little behind: what a clock may be off is no reason. Further back, a revocation undoes what the server had.
+    ///
+    /// What comes after everything the server had gets around nothing there: the log of a server that was restored from a
+    /// backup may end long before. There, the rules of its time decide. `now_ms` is the server's clock; what is dated ahead of it
+    /// does not count as the end.
+    pub fn outdated(&self, log: &WorkLog, known: &Verifier, now_ms: u64) -> Vec<(EventHash, String)> {
         let (Some((in_force, before)), Some(_)) = (known.rules(), self.rules()) else { return Vec::new() };
-        let over =
-            |id: &EventHash| log.get(id).is_some_and(|r| self.over(r.key()).is_some() && known.over(r.key()).is_none());
+        let ordered = log.events().ordered();
+        let until = now_ms.saturating_add(AHEAD_MS);
+        // When keys or persons ended by what is new: the first of these times.
+        let ends = |id: &EventHash| {
+            let payload = log.get(id).and_then(|r| r.event().payload().ok());
+            matches!(payload, Some(Payload::KeyRevoked { .. } | Payload::PersonLeft { .. }))
+        };
+        let new = ordered.iter().filter(|(id, _)| !known.present.contains(id) && self.counted.contains(id));
+        let end = new.filter(|(id, _)| ends(id)).map(|(_, event)| event.time.wall_ms).min();
+        let over = |id: &EventHash| {
+            log.get(id).is_some_and(|r| {
+                let at = r.event().time.wall_ms;
+                let soon = end.is_some_and(|end| at <= end.saturating_add(FOLLOW_MS)) || at > until;
+                soon && self.over(r.key()).is_some() && known.over(r.key()).is_none()
+            })
+        };
+        let last = ordered.iter().rposition(|(id, event)| known.present.contains(id) && event.time.wall_ms <= until);
+        let after: BTreeSet<EventHash> =
+            ordered.iter().skip(last.map_or(0, |last| last + 1)).map(|(id, _)| *id).collect();
         let mut wrong = Vec::new();
         let since = self.history.iter().position(|(id, _)| id == in_force);
         if since.is_none() {
@@ -1093,6 +1115,10 @@ impl Verifier {
             wrong.push((m.event, format!("its move of {} is allowed, and would no longer be", m.reference)));
         }
         for m in self.moves.iter().filter(|m| m.allowed.is_ok() && !known.present.contains(&m.event)) {
+            // By rules no older than those the server had, and after all it had.
+            if after.contains(&m.event) && since.is_some_and(|since| self.judged[&m.event].0 >= since) {
+                continue;
+            }
             if let Err(why) = self.still_allowed(m, since) {
                 wrong.push((m.event, format!("{} may not move so any more: {why}", m.reference)));
             }
@@ -1101,6 +1127,15 @@ impl Verifier {
             let has = self.history.iter().skip(since.unwrap_or(usize::MAX)).any(|(_, rules)| right.has(rules, handle));
             if self.counted.contains(id) && !has && !right.has(before, handle) {
                 wrong.push((*id, format!("{handle} may not do this any more")));
+            }
+        }
+        for (id, key) in &known.keys {
+            // Only a stricter end, or one in place of an end dated ahead, takes the place of another.
+            let (Some(had), Some(has)) = (&key.revoked, self.keys.get(id).and_then(|k| k.revoked.as_ref())) else {
+                continue;
+            };
+            if had != has && had.1 <= until && has.0 != Revocation::Compromised {
+                wrong.push((*id, format!("this key of {} was revoked otherwise", key.handle)));
             }
         }
         wrong
@@ -1117,7 +1152,12 @@ impl Verifier {
         if since.is_some_and(|since| at >= since) && by(&self.history[at].1).is_ok() {
             return Ok(());
         }
-        by(&self.history.last().expect("moves are judged by rules").1)
+        let rules = &self.history.last().expect("moves are judged by rules").1;
+        // Without what it merges, no copy can tell whether it brings that and nothing else.
+        if proposal.is_some() && m.merges.is_none() && m.to.is_some() && rules.protection(&m.reference).is_some() {
+            return Err("it names a proposal that the log did not know, or that was not needed, at its time".into());
+        }
+        by(rules)
     }
 
     /// Whether a move that the log allows at its time is also allowed by the rules in force at the end of it.

@@ -374,6 +374,9 @@ still closed to them –:
    git push origin main refs/plektaro/log:refs/plektaro/log 'refs/plektaro/merged/*:refs/plektaro/merged/*'
    ```
 
+   The server takes what comes after all it has by the rules of its time. Once something else was signed there, it may refuse the newer
+   log. **Keep that log then**, whatever the message says of going on with the server's: it is the only one with what happened since.
+
    `plk log pull` says “withheld or rolled back” on a device that holds more than the server does.
 3. **Look at who may do what.** Tokens, keys and permissions taken away since the backup are back, and so are sessions
    that have not run out.

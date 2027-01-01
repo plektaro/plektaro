@@ -203,7 +203,8 @@ that time. The server itself goes by the rules that are dated ahead and by who l
 
 **What an earlier time cannot bring back.** An event is judged by the rules in force at its time, and its signer chooses the time. So a server
 compares what comes with what it had: it takes no move that the rules now would not allow, nothing that needs a group the signer is no longer in, and
-nothing that undoes what it had. Who signed offline while the rules changed signs again. A copy without a server cannot tell.
+nothing that undoes what it had. Who signed offline while the rules changed signs again. A copy without a server cannot tell. What comes after all it had is
+judged by the rules of its time alone, so that a server restored from a backup takes the newer log.
 
 If the server's own clock is behind the last move of a ref, by more than ten minutes and at most a day, the server refuses to move the ref until its clock is set:
 the move would leave a gap.

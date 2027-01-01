@@ -595,7 +595,7 @@ pub fn add_record(
         let verifier = Verifier::new(&log);
         let signed = log.get(&id).expect("just inserted");
         let wrong = new_problem(&work.verifier, &verifier).map(str::to_owned);
-        let wrong = wrong.or_else(|| Some(verifier.outdated(&log, &work.verifier).into_iter().next()?.1));
+        let wrong = wrong.or_else(|| Some(verifier.outdated(&log, &work.verifier, now_ms()).into_iter().next()?.1));
         if let Some(why) = wrong {
             return Err(AppError::Record(format!("{why}{}", behind(signed.event().time.wall_ms, now_ms()))));
         }
@@ -662,7 +662,7 @@ fn late(log: &WorkLog, known: &LocalWork) -> Vec<String> {
 /// What a server says of a log that brings events whose time claims a right that is gone, or that undo what it had
 /// ([`Verifier::outdated`]).
 fn outdated(work: &LocalWork, known: &LocalWork) -> Vec<String> {
-    let wrong = work.verifier.outdated(&work.log, &known.verifier);
+    let wrong = work.verifier.outdated(&work.log, &known.verifier, now_ms());
     let mut said: Vec<String> = wrong.iter().take(5).map(|(id, why)| format!("{id}: {why}")).collect();
     if wrong.len() > said.len() {
         said.push(format!("and {} more", wrong.len() - said.len()));
@@ -676,7 +676,8 @@ fn outdated(work: &LocalWork, known: &LocalWork) -> Vec<String> {
 }
 
 /// The way out for a copy whose log a server does not take.
-const GO_ON: &str = "Your copy can go on with the server's log, without what it has not pushed: \
+const GO_ON: &str = "If the server was restored from a backup, keep your log and tell who runs it. Otherwise your copy can go on with \
+                     the server's log, without what it has not pushed: \
                      git fetch origin refs/plektaro/log && git update-ref refs/plektaro/log FETCH_HEAD";
 
 /// A word on the clock for an event that is not taken and is dated well before now: what it names may only seem to come later.
@@ -1606,6 +1607,125 @@ mod tests {
         let (moved, mut log) = (work.moved(1), work.log.clone());
         work.ada.write(&mut log, now_ms(), &event(moved)).unwrap();
         work.brought(Some(1), &log).unwrap();
+        std::fs::remove_dir_all(&work.root).unwrap();
+    }
+
+    /// Writes the log as the server has it now.
+    fn kept(work: &Changed) {
+        let head = log_head(&work.repo).unwrap();
+        append_log(&work.repo, head.as_deref(), &work.log.files().collect::<Vec<_>>(), "Kept").unwrap();
+    }
+
+    /// The server's log up to `until`, as a copy that leaves out the rest.
+    fn up_to(work: &Changed, until: u64) -> WorkLog {
+        let mut before = WorkLog::new();
+        for (_, signed) in work.log.records().filter(|(_, s)| s.event().time.wall_ms <= until) {
+            before.insert(&signed.to_canonical()).unwrap();
+        }
+        before
+    }
+
+    #[test]
+    fn a_move_before_the_protection_names_no_proposal_in_vain() {
+        let mut work = Changed::new("names-a-proposal");
+        // Main was open until now: whoever is in no group moves it only as the merge of a proposal that ada approved.
+        let open = work.out + 60_000;
+        for (version, at, protect) in [
+            (3, open, serde_json::json!([])),
+            (
+                4,
+                open + 1_200_000,
+                serde_json::json!([{"refs": "refs/heads/main",
+                "reviews": {"group": "m", "threshold": 1}}]),
+            ),
+        ] {
+            let replaces = *Verifier::new(&work.log).rules().unwrap().0;
+            let set = serde_json::json!({"rules": {"group": "m"}, "members": {"group": "m"}, "groups": {"m": ["ada"]},
+                "protect": protect});
+            let set = serde_json::json!({"kind": "rules", "version": version, "replaces": replaces, "set": set});
+            let id = work.ada.write(&mut work.log, at, &event(set)).unwrap();
+            work.ada
+                .write(&mut work.log, at, &event(serde_json::json!({"kind": "rules_approval", "rules": id})))
+                .unwrap();
+        }
+        // Of another device of sam's: one alone would fork its chain.
+        let public = Device::from_seed([6; 32]).public();
+        let key = serde_json::json!({"kind": "key_added", "handle": "sam", "device": "e", "public": public});
+        work.sam.write(&mut work.log, open + 500, &event(key)).unwrap();
+        let head = format!("git:{}", work.commits[1]);
+        let proposal = serde_json::json!({"kind": "proposal", "title": "t", "into": "refs/heads/main", "from": "refs/heads/topic", "head": head});
+        let proposal = work.sam.write(&mut work.log, open + 300_000, &event(proposal)).unwrap();
+        let approve = serde_json::json!({"kind": "review", "proposal": proposal, "head": head, "verdict": "approve"});
+        work.ada.write(&mut work.log, open + 1_300_000, &event(approve)).unwrap();
+        kept(&work);
+        // Something else than the proposal, with a time when main was open – after the proposal, and before it.
+        for at in [open + 400_000, open + 1_000] {
+            let mut moved = work.moved(2);
+            moved["proposal"] = proposal.to_string().into();
+            let mut log = up_to(&work, at);
+            Device::from_seed([6; 32]).write(&mut log, at, &event(moved)).unwrap();
+            log.merge(&work.log).unwrap();
+            let verifier = Verifier::new(&log);
+            let to = Some(format!("git:{}", work.commits[2]));
+            let taken = verifier.moves().iter().any(|m| m.to == to && m.allowed.is_ok());
+            assert!(taken, "allowed at its time: {:?}", verifier.problems());
+            let refused = work.brought(Some(2), &log).expect_err("main moved to what nobody approved").join("; ");
+            assert!(refused.contains("names a proposal"), "{refused}");
+        }
+        std::fs::remove_dir_all(&work.root).unwrap();
+    }
+
+    #[test]
+    fn a_restored_server_takes_the_newer_log() {
+        let mut work = Changed::new("restored");
+        let server = Device::from_seed([3; 32]);
+        for json in [
+            serde_json::json!({"kind": "person", "handle": "lin"}),
+            serde_json::json!({"kind": "key_added", "handle": "lin", "device": "d", "public": Device::from_seed([5; 32]).public()}),
+            serde_json::json!({"kind": "key_added", "handle": "work", "device": "s", "public": server.public()}),
+        ] {
+            work.ada.write(&mut work.log, work.out + 1_000, &event(json)).unwrap();
+        }
+        let set = serde_json::json!({"rules": {"group": "m"}, "members": {"group": "m"}, "groups": {"m": ["ada"], "w": ["lin"]},
+            "protect": [{"refs": "refs/heads/main", "push": {"group": "w"}}]});
+        let replaces = *Verifier::new(&work.log).rules().unwrap().0;
+        let set = serde_json::json!({"kind": "rules", "version": 3, "replaces": replaces, "set": set});
+        let id = work.ada.write(&mut work.log, work.out + 2_000, &event(set)).unwrap();
+        let agreed = serde_json::json!({"kind": "rules_approval", "rules": id});
+        work.ada.write(&mut work.log, work.out + 2_000, &event(agreed)).unwrap();
+        // The backup is from here. After it, lin moved main and left.
+        kept(&work);
+        let mut log = work.log.clone();
+        let mut moved = work.moved(1);
+        moved["by"] = "lin".into();
+        Device::from_seed([3; 32]).write(&mut log, work.out + 10_000, &event(moved)).unwrap();
+        let left = serde_json::json!({"kind": "person_left", "handle": "lin"});
+        work.ada.write(&mut log, work.out + 20_000, &event(left)).unwrap();
+        work.brought(Some(1), &log).unwrap();
+        std::fs::remove_dir_all(&work.root).unwrap();
+    }
+
+    #[test]
+    fn nobody_undoes_what_they_signed_by_an_earlier_end_of_their_key() {
+        let mut work = Changed::new("undone");
+        let key = serde_json::json!({"kind": "key_added", "handle": "sam", "device": "e", "public": Device::from_seed([6; 32]).public()});
+        work.sam.write(&mut work.log, work.out + 1_000, &event(key)).unwrap();
+        let comment = serde_json::to_value(review()).unwrap();
+        work.sam.write(&mut work.log, work.out + 900_000, &event(comment)).unwrap();
+        kept(&work);
+        let revoke = |reason: &str| serde_json::json!({"kind": "key_revoked", "key": Device::from_seed([2; 32]).key_id(), "reason": reason});
+        let mut log = up_to(&work, work.out + 1_000);
+        Device::from_seed([6; 32]).write(&mut log, work.out + 2_000, &event(revoke("retired"))).unwrap();
+        log.merge(&work.log).unwrap();
+        assert!(work.brought(None, &log).is_err(), "what sam signed is undone");
+
+        // Revoked as compromised, a key does not become a lost one by an earlier time.
+        work.ada.write(&mut work.log, work.out + 1_000_000, &event(revoke("compromised"))).unwrap();
+        kept(&work);
+        let mut log = up_to(&work, work.out + 900_000);
+        Device::from_seed([6; 32]).write(&mut log, work.out + 950_000, &event(revoke("lost"))).unwrap();
+        log.merge(&work.log).unwrap();
+        assert!(work.brought(None, &log).is_err(), "compromised became lost");
         std::fs::remove_dir_all(&work.root).unwrap();
     }
 
