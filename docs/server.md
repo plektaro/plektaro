@@ -186,8 +186,8 @@ left it, and an older one may refuse it: then restore the backup from before the
 5. `sudo -u git plektaro restore /var/tmp/back/var/backup/plektaro/plektaro-<time> --data /var/lib/plektaro`, then
    [what comes after a restore](#backup-and-restore), and `systemctl start plektaro`.
 
-**OPEN:** Git over SSH from outside – uflosc brings only web addresses to a machine, so people push and clone over HTTPS with a
-token. The test runs on x86-64 in virtual machines; the image for ARM64 (`"aarch64-linux"`) was started by hand in QEMU, not by
+**OPEN:** Git over SSH from outside – since 0.2.0 uflosc leads [a port](https://uflosc.dev/hypervisor.html#ports-from-outside) to a
+machine, which was not tried with plektaro; over HTTPS people push and clone with a token. The test runs on x86-64 in virtual machines; the image for ARM64 (`"aarch64-linux"`) was started by hand in QEMU, not by
 uflosc, with a push, an import, a restart and a restore. Not tried: hardware of one's own, public addresses with certificates
 of Let's Encrypt, `nixos-rebuild` itself (the test does its steps), kernoid as such a machine.
 

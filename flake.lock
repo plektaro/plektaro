@@ -124,14 +124,14 @@
         ]
       },
       "locked": {
-        "lastModified": 1798423289,
-        "narHash": "sha256-SFXbfcupNRVsSDttoLFla70jmMF80mbezq26uTgzIY8=",
+        "lastModified": 1798798660,
+        "narHash": "sha256-pQdLwwxfWysT5gIMzfTj356+T+CaRp8lA6w/o+Sf4GQ=",
         "type": "tarball",
-        "url": "https://github.com/uflosc/uflosc/archive/refs/tags/v0.1.0.tar.gz"
+        "url": "https://github.com/uflosc/uflosc/archive/refs/tags/v0.3.0.tar.gz"
       },
       "original": {
         "type": "tarball",
-        "url": "https://github.com/uflosc/uflosc/archive/refs/tags/v0.1.0.tar.gz"
+        "url": "https://github.com/uflosc/uflosc/archive/refs/tags/v0.3.0.tar.gz"
       }
     }
   },

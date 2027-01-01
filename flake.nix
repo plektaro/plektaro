@@ -25,7 +25,7 @@
     };
     # For a virtual machine on its hypervisor (`lib.machine`), and the test of that.
     uflosc = {
-      url = "https://github.com/uflosc/uflosc/archive/refs/tags/v0.1.0.tar.gz";
+      url = "https://github.com/uflosc/uflosc/archive/refs/tags/v0.3.0.tar.gz";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.kernoid.follows = "kernoid";
     };
