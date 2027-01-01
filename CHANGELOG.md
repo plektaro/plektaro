@@ -17,6 +17,8 @@ What changes from release to release, newest first. The format follows
 ### Fixed
 
 - **`plektaro runner --work-dir` takes a relative path:** before, jobs found neither their home nor the results of other jobs there.
+- **A run that is over takes no place under `--max-runs` any more.** For a moment after its last job was shown as done, a push or *Start
+  again* could still be refused as too many.
 
 ## [0.3.1] – 2027-01-01
 

@@ -201,7 +201,8 @@ impl World {
         let started = Instant::now();
         loop {
             let view = self.expect(200, "GET", &self.repo(&format!("/runs/{run}")), None, Value::Null);
-            let job = view["jobs"].as_array().unwrap().iter().find(|job| job["title"] == title).unwrap().clone();
+            let job = view["jobs"].as_array().unwrap().iter().find(|job| job["title"] == title);
+            let job = job.unwrap_or_else(|| panic!("no job {title}: {view}")).clone();
             if job["state"] == state {
                 return job;
             }

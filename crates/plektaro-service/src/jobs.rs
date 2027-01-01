@@ -538,11 +538,39 @@ impl Jobs {
 
     /// Whether as many runs of `owner` are not over as may be.
     async fn is_full(&self, owner: &str) -> Result<bool, AppError> {
-        let open: i64 = with_pool!(&self.database, pool => {
+        if self.open_runs(owner).await? < self.most_runs() {
+            return Ok(false);
+        }
+        // A job is over, and everyone is told so, as soon as the queue says it: its run takes no place any more, also if
+        // that is not noted here yet.
+        self.settle_ended(owner).await?;
+        Ok(self.open_runs(owner).await? >= self.most_runs())
+    }
+
+    async fn open_runs(&self, owner: &str) -> Result<i64, AppError> {
+        with_pool!(&self.database, pool => {
             sqlx::query_scalar("SELECT COUNT(*) FROM plektaro_open_runs WHERE owner = $1")
-                .bind(owner).fetch_one(pool).await.map_err(failed)?
+                .bind(owner).fetch_one(pool).await.map_err(failed)
+        })
+    }
+
+    /// Ends the jobs of `owner` that are over in the queue.
+    async fn settle_ended(&self, owner: &str) -> Result<(), AppError> {
+        let ended: Vec<JobRow> = with_pool!(&self.database, pool => {
+            sqlx::query_as(select_jobs!(
+                "WHERE owner = $1 AND state = 'ready' AND queue_job IS NOT NULL AND queue_job NOT IN
+                     (SELECT CAST(id AS TEXT) FROM queue_jobs WHERE state IN ('ready', 'running'))
+                 ORDER BY created, run, position"
+            ))
+            .bind(owner).fetch_all(pool).await.map_err(failed)?
         });
-        Ok(open >= self.most_runs())
+        for job in ended {
+            // What goes wrong with one job keeps no other from its end.
+            if let Err(error) = self.settle(job).await {
+                eprintln!("plektaro: jobs: {error}");
+            }
+        }
+        Ok(())
     }
 
     /// Where runners and people reach the server – once; what it was told first stays.
@@ -2542,6 +2570,22 @@ mod tests {
         assert!(scheduled().await > before && planned().await[0].1 > due);
         assert_eq!(of_pulls(&commit).await, [1, 2]);
         assert!(few.is_full(&owner).await.unwrap() && !jobs.is_full(&owner).await.unwrap());
+        over().await;
+        // A run is over once the queue says so of its jobs, before the server noted it: there is room for the next.
+        let one = jobs.clone().with_limits(StorageLimits { runs: 1, ..Default::default() });
+        let run = one.start_job(&repo, "p", None, None).await.unwrap();
+        let job = loop {
+            let claimed = queue.claim_for_runner(plain, &owner, LEASE).await.unwrap().unwrap();
+            if jobs.of_queue(claimed.id).await.unwrap().is_some_and(|row| row.run == run) {
+                let Handed::With(_) = jobs.hand_over(&claimed, &owner).await else { panic!("not handed over") };
+                break claimed.id;
+            }
+        };
+        assert!(one.is_full(&owner).await.unwrap());
+        assert!(queue.finish(job, &format!("runner:{plain}"), &End::Done).await.unwrap());
+        assert_eq!(one.run(&repo, run).await.unwrap().jobs[0].state, JobState::Done);
+        let next = one.again(&repo, run, None).await.unwrap();
+        assert!(one.is_full(&owner).await.unwrap() && !one.run(&repo, next).await.unwrap().jobs.is_empty());
         over().await;
 
         // The logs of an owner take no more than they may: the oldest go, and one that has no room left says so.
