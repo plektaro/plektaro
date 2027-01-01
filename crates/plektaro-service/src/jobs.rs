@@ -738,15 +738,27 @@ impl Jobs {
     pub(crate) async fn start_pushed(
         &self,
         repo: &Repo,
-        mut moved: Vec<Moved>,
+        moved: Vec<Moved>,
         pusher: Option<&str>,
     ) -> Result<Vec<String>, AppError> {
-        let mut done = Vec::new();
-        let branch = |reference: &str| reference.strip_prefix("refs/heads/").map(str::to_owned);
+        let last = self.last_run(repo).await?;
         // First of all: whatever happens here, the server's rounds start what is noted.
-        for head in moved.iter().filter_map(|moved| branch(&moved.reference)) {
-            self.note_pulls(repo, &head, pusher).await?;
+        for head in moved.iter().filter_map(|moved| moved.reference.strip_prefix("refs/heads/")) {
+            self.note_pulls(repo, head, pusher).await?;
         }
+        self.start_noted(repo, moved, pusher, last).await
+    }
+
+    /// The rest of [`Self::start_pushed`], once the pull requests are noted; `last` was the last run before. From here on
+    /// a round of the server may start some of them first: the pusher is told of these, too.
+    async fn start_noted(
+        &self,
+        repo: &Repo,
+        mut moved: Vec<Moved>,
+        pusher: Option<&str>,
+        last: i64,
+    ) -> Result<Vec<String>, AppError> {
+        let mut done = Vec::new();
         if moved.len() > 20 {
             done.push("jobs start for the first 20 refs of a push only, and those of all its pull requests".into());
             moved.truncate(20);
@@ -759,11 +771,12 @@ impl Jobs {
                 started.push((run, reference.clone()));
             }
             let mut left = 0;
-            if let Some(head) = branch(&reference) {
-                for (pull, run) in self.start_due_pulls_of(repo, &head).await? {
+            if let Some(head) = reference.strip_prefix("refs/heads/") {
+                self.start_due_pulls_of(repo, head).await?;
+                left = self.pulls_left(repo, head).await?;
+                for (pull, run) in self.pull_runs_since(repo, &reference, &commit, last).await? {
                     started.push((run, format!("pull request #{pull}")));
                 }
-                left = self.pulls_left(repo, &head).await?;
             }
             for (run, of) in started {
                 done.push(match self.run(repo, run).await?.error {
@@ -2479,9 +2492,21 @@ mod tests {
         assert_eq!(of_pulls(&commits[1]).await, (1..=many).collect::<Vec<_>>());
         assert_eq!(of_pulls(&commits[0]).await.len() as i64, pulls::AT_ONCE);
         assert_eq!(jobs.pulls_left(&repo, "many").await.unwrap(), 0);
+        // The server's round may come between the note of a push and its hook: the pusher is told of these runs, too.
+        let commit = push(&repo, "refs/heads/many", CI_FILE, "[job.p]\nrun = 'true'\non = ['pull']").await;
+        let moved = Moved { reference: "refs/heads/many".into(), commit: commit.clone(), before: None };
+        let last = jobs.last_run(&repo).await.unwrap();
+        jobs.note_pulls(&repo, "many", None).await.unwrap();
+        jobs.start_due_pulls().await.unwrap();
+        let said = jobs.start_noted(&repo, vec![moved], None, last).await.unwrap();
+        let told = (1..=pulls::AT_ONCE).map(|pull| format!("run {} of the jobs for pull request #{pull}", last + pull));
+        assert_eq!(said[..said.len() - 1], told.collect::<Vec<_>>());
+        over().await;
+        jobs.start_due_pulls().await.unwrap();
+        commits.push(commit);
         // Opened again at a commit it had a run of, it gets none.
         jobs.pull_opened(&repo, 7, None).await.unwrap();
-        assert!(!jobs.pull_waits(&repo, 7).await.unwrap() && of_pulls(&commits[1]).await.len() as i64 == many);
+        assert!(!jobs.pull_waits(&repo, 7).await.unwrap() && of_pulls(&commits[2]).await.len() as i64 == many);
 
         // No more runs of an owner than may be: a push says why it starts none, a person is told, and what was to start by
         // itself does so once there is room.

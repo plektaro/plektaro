@@ -81,17 +81,44 @@ impl Jobs {
         })
     }
 
-    /// Starts the jobs of the pull requests of a branch whose turn it is; gives the number of each and its run.
-    pub(super) async fn start_due_pulls_of(&self, repo: &Repo, head: &str) -> Result<Vec<(i64, i64)>, AppError> {
+    /// The number of the last run of a repository; 0 if it has none.
+    pub(super) async fn last_run(&self, repo: &Repo) -> Result<i64, AppError> {
+        with_pool!(&self.database, pool => {
+            sqlx::query_scalar("SELECT COALESCE(MAX(number), 0) FROM plektaro_runs WHERE owner = $1 AND name = $2")
+                .bind(&repo.owner).bind(&repo.name).fetch_one(pool).await.map_err(failed)
+        })
+    }
+
+    /// The runs after `last` of pull requests that bring `commit` of a branch, whoever started them: the number of each
+    /// pull request and its run.
+    pub(super) async fn pull_runs_since(
+        &self,
+        repo: &Repo,
+        reference: &str,
+        commit: &str,
+        last: i64,
+    ) -> Result<Vec<(i64, i64)>, AppError> {
+        with_pool!(&self.database, pool => {
+            sqlx::query_as(
+                "SELECT pull, number FROM plektaro_runs WHERE owner = $1 AND name = $2 AND reference = $3
+                 AND commit_id = $4 AND number > $5 AND pull IS NOT NULL ORDER BY number",
+            )
+            .bind(&repo.owner).bind(&repo.name).bind(reference).bind(commit).bind(last)
+            .fetch_all(pool).await.map_err(failed)
+        })
+    }
+
+    /// Starts the jobs of the pull requests of a branch whose turn it is.
+    pub(super) async fn start_due_pulls_of(&self, repo: &Repo, head: &str) -> Result<(), AppError> {
         self.start_pulls_of(Some((repo, head))).await
     }
 
     /// Starts the jobs of all pull requests whose turn it is.
     pub(super) async fn start_due_pulls(&self) -> Result<(), AppError> {
-        self.start_pulls_of(None).await.map(drop)
+        self.start_pulls_of(None).await
     }
 
-    async fn start_pulls_of(&self, of: Option<(&Repo, &str)>) -> Result<Vec<(i64, i64)>, AppError> {
+    async fn start_pulls_of(&self, of: Option<(&Repo, &str)>) -> Result<(), AppError> {
         let (owner, name, head) = match of {
             Some((repo, head)) => (Some(&repo.owner), Some(&repo.name), Some(head)),
             None => (None, None, None),
@@ -115,7 +142,6 @@ impl Jobs {
             .bind(now()).bind(owner).bind(name).bind(head).bind(AT_ONCE).bind(self.most_runs())
             .fetch_all(pool).await.map_err(failed)?
         });
-        let mut started = Vec::new();
         for due in due {
             let repo = Repo::new(&due.owner, &due.name)?;
             // Another server on the same database may have it.
@@ -124,10 +150,7 @@ impl Jobs {
             }
             // What is noted now: nothing more, or when to try again.
             let next = match self.start_pull(&repo, &due).await {
-                Ok(run) => {
-                    started.extend(run.map(|run| (due.number, run)));
-                    None
-                }
+                Ok(_) => None,
                 // It waits on.
                 Err(AppError::Jobs(JobError::Full(..))) => continue,
                 Err(error) => {
@@ -148,7 +171,7 @@ impl Jobs {
                 next
             )?;
         }
-        Ok(started)
+        Ok(())
     }
 
     /// Starts the jobs of a pull request at the commit its branch stands at. None if it had a run of that commit that was

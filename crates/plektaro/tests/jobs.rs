@@ -1024,16 +1024,25 @@ run = "sleep 600 & wait"
     ok(git(&work, &["reset", "-q", "--soft", "main"]));
     commit(file, &["-s"]);
     let said = push(&["--force", "feature"]);
-    for what in ["run 6 of the jobs for refs/heads/feature", "run 7 of the jobs for pull request #1", "run 8"] {
-        assert!(said.contains(what), "{said}");
-    }
+    // The push names all three. Which of them is first is open: the server may start those of pull requests before it.
+    let named = |of: String| -> i64 {
+        let of = format!(" of the jobs for {of}");
+        let line = said.lines().find(|line| line.trim_end().ends_with(&of)).unwrap_or_else(|| panic!("{of}: {said}"));
+        line.trim_end().strip_suffix(&of).unwrap().rsplit_once("run ").unwrap().1.parse().unwrap()
+    };
+    let moved = named("refs/heads/feature".into());
+    let [for_other, for_main] = [into_other, into_main].map(|pull| named(format!("pull request #{pull}")));
+    let mut all = [moved, for_other, for_main];
+    all.sort();
+    assert_eq!(all, [6, 7, 8], "{said}");
+    assert_eq!(run(for_main)["pull"].as_i64(), Some(into_main));
     world.until(2, "slow", "cancelled");
-    assert_eq!((&run(2)["superseded"], &run(6)["superseded"]), (&json!(true), &json!(false)));
+    assert_eq!((&run(2)["superseded"], &run(moved)["superseded"]), (&json!(true), &json!(false)));
     assert_eq!((&run(1)["superseded"], &run(4)["superseded"]), (&json!(false), &json!(false)));
-    world.until(8, "signed", "done");
+    world.until(for_main, "signed", "done");
     settles(into_main, "done");
     // What sleeps would outlive the runner.
-    for number in [1, 6] {
+    for number in [1, moved] {
         world.expect(200, "POST", &world.repo(&format!("/runs/{number}/cancel")), Some(ada), Value::Null);
         world.until(number, "slow", "cancelled");
     }
