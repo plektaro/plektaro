@@ -534,8 +534,8 @@ ends their sessions here, if it reaches plektaro ([back-channel logout](#account
 keys: block the account here as well. What blocking does not touch:
 
 - tokens they made for the runners of an organisation, and secrets they know: take those back there;
-- their signing keys in the works: a member of the work revokes them with a `key_revoked`
-  ([RFC 0001](https://github.com/plektaro/plektaro/blob/main/rfcs/0001-events-and-rules.md), 7). Until then a record they
+- their signing keys in the works: a member of the work revokes them ([A lost
+  device](rules.md#a-lost-device)) or signs a `person_left`. Until then a record they
   signed counts, whoever pushes it.
 
 **OPEN:** tokens that expire or may do only some things.

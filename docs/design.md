@@ -73,7 +73,7 @@ on the same ground is the way without a server of one's own: spaces and a relay 
 What it does not protect against:
 
 - **A copy changed by its holder** – detected, not prevented.
-- **A stolen key**, until it is revoked – a revocation as compromised invalidates what the key signed after the loss.
+- **A stolen key**, until it is revoked – [as `compromised`](rules.md#a-lost-device), so that none of its approvals and reviews count.
 - **A withheld copy when nobody holds a newer head.**
 - **Whoever runs the server or a runner**, as far as secrets are concerned: both can read what they hand out or receive
   ([RFC 0002](https://github.com/plektaro/plektaro/blob/main/rfcs/0002-jobs-and-secrets.md), 5).

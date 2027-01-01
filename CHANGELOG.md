@@ -20,6 +20,8 @@ as it is.
   also in a log that has such an event already.
 - **Logs that have such events already are named:** the server says at its start which they are, and `plk verify` says it below its verdict,
   which does not depend on the clock. If the server signed such events itself, its own clock is, or was, wrong.
+- **The documentation says how to revoke the key of a lost device** ([A lost device](docs/rules.md#a-lost-device)): as `compromised`, unless nobody can
+  have the key. Then none of its approvals and reviews count any more.
 
 ## [0.3.0] – 2027-01-01
 

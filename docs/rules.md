@@ -82,6 +82,26 @@ even after an objection. The log is read anew each time, so a move of a branch f
 verifies needs the new version. `plk verify ref <ref>` shows a move that no longer holds as `invalid`; look at what it brought, and
 if it should stay, `plk adopt` confirms it with a baseline.
 
+## A lost device
+
+Revoke the key of a device that is gone, or that someone else may have had. Its person does it with another key of theirs, or someone of
+the group in `members`:
+
+```sh
+plk sign '{"kind":"key_revoked","key":"<sha256:…>","reason":"compromised"}'
+git push origin refs/plektaro/log:refs/plektaro/log
+```
+
+`plk key show` prints the id of a key on its device; `keys` in `GET /api/v1/repos/<owner>/<name>/work` lists those of the work.
+
+| `reason` | when | what the key signed before |
+|---|---|---|
+| `compromised` | **the device was stolen, or is lost and you do not know who has it** – and whenever in doubt | none of its approvals and none of its reviews count any more: what waits for them needs new ones. What was merged or deployed stays |
+| `lost` | nobody can have the key: the disk is broken, the device wiped | counts as before |
+| `retired` | you no longer use the device and erased the key | counts as before |
+
+The first revocation of a key decides: `lost` cannot be made `compromised` later.
+
 ## Checks before a merge
 
 A protected ref can ask for jobs that must have ended well:
