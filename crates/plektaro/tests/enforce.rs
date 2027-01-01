@@ -915,3 +915,56 @@ fn no_work_is_founded_in_a_repository_with_sha1() {
     assert!(why.contains("a work needs SHA-256"), "{why}");
     assert!(!git(&root, &["rev-parse", "--verify", "refs/plektaro/log"]).status.success(), "nothing was written");
 }
+
+#[test]
+fn a_copy_with_late_events_of_a_revoked_key_goes_on_with_the_log_of_the_server() {
+    let root = scratch("late");
+    let server = serve(&root.join("data"), true);
+    assert!(post(&server.1, "/api/v1/repos", None, r#"{"owner":"ada","name":"notes"}"#).starts_with("HTTP/1.1 201"));
+    let url = format!("http://{}/ada/notes.git", server.1);
+    let rules = root.join("rules.json");
+    let maintainers = r#"{"rules": {"group": "m"}, "members": {"group": "m"}, "groups": {"m": ["ada"]}}"#;
+    std::fs::write(&rules, maintainers).unwrap();
+    let (ada, sam) = (root.join("ada.key"), root.join("sam.key"));
+    let (ada, sam) = (ada.to_str().unwrap(), sam.to_str().unwrap());
+    ok(plektaro(&root, &["key", "new", "--key", ada]));
+    let of_sam = ok(plektaro(&root, &["key", "new", "--key", sam]));
+    let line = |name: &str| of_sam.lines().find_map(|l| l.strip_prefix(name)).unwrap().to_owned();
+    let log = "refs/plektaro/log:refs/plektaro/log";
+    let (one, two) = (root.join("one"), root.join("two"));
+    std::fs::create_dir(&one).unwrap();
+    ok(git(&one, &["init", "-q", "--object-format=sha256"]));
+    ok(git(&one, &["remote", "add", "origin", &url]));
+    ok(git(&one, &["commit", "-q", "--allow-empty", "-m", "First"]));
+    ok(plektaro(&one, &["init", "--key", ada, "--name", "n", "--handle", "ada", "--rules", rules.to_str().unwrap()]));
+    let sign = |dir: &Path, key: &str, event: serde_json::Value| {
+        ok(plektaro(dir, &["sign", "--key", key, &event.to_string()]));
+    };
+    sign(&one, ada, serde_json::json!({"kind": "person", "handle": "sam"}));
+    let added = serde_json::json!({"kind": "key_added", "handle": "sam", "device": "d", "public": line("public ")});
+    sign(&one, ada, added);
+    ok(git(&one, &["push", "-q", "origin", "main", log]));
+
+    // Sam signs in a copy and does not push; meanwhile the key is revoked.
+    ok(git(&root, &["clone", "-q", &url, two.to_str().unwrap()]));
+    ok(git(&two, &["fetch", "-q", "origin", log]));
+    let review = serde_json::json!({"kind": "review", "verdict": "comment", "head": format!("git:{}", "1".repeat(64))});
+    sign(&two, sam, review.clone());
+    sign(&one, ada, serde_json::json!({"kind": "key_revoked", "key": line("key "), "reason": "lost"}));
+    ok(git(&one, &["push", "-q", "origin", log]));
+
+    ok(plektaro(&two, &["log", "pull"]));
+    let refused = git(&two, &["push", "origin", log]);
+    let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(!refused.status.success() && said.contains("1 event signed by a key of sam that was revoked"), "{said}");
+    // What the message says.
+    assert!(
+        said.contains("git fetch origin refs/plektaro/log && git update-ref refs/plektaro/log FETCH_HEAD"),
+        "{said}"
+    );
+    ok(git(&two, &["fetch", "-q", "origin", "refs/plektaro/log"]));
+    ok(git(&two, &["update-ref", "refs/plektaro/log", "FETCH_HEAD"]));
+    sign(&two, ada, review);
+    ok(git(&two, &["push", "-q", "origin", log]));
+    assert!(ok(plektaro(&two, &["verify", "log"])).contains("\nvalid\n"));
+}

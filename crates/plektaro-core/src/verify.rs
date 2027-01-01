@@ -1014,6 +1014,16 @@ impl Verifier {
         self.keys.iter().map(view).collect()
     }
 
+    /// Why nothing new is to be taken from `key`, by the log as it is: it was revoked, or its holder left. An event signed
+    /// with it later can still claim an earlier time, and the replay cannot tell.
+    pub fn over(&self, key: &Sha256Hash) -> Option<String> {
+        let known = self.keys.get(key)?;
+        if known.revoked.is_some() {
+            return Some(format!("a key of {} that was revoked", known.handle));
+        }
+        self.persons.get(&known.handle).is_some_and(|p| p.left).then(|| format!("{}, who left the work", known.handle))
+    }
+
     /// Whose key `key` is, if the work knows it.
     pub fn holder(&self, key: &Sha256Hash) -> Option<&str> {
         self.keys.get(key).map(|k| k.handle.as_str())

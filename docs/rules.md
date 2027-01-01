@@ -102,6 +102,18 @@ git push origin refs/plektaro/log:refs/plektaro/log
 
 The first revocation of a key decides: `lost` cannot be made `compromised` later.
 
+A plektaro server takes nothing more of a revoked key, nor of a person after `person_left`, whatever time it claims. Where logs are merged
+without a server, or come as a whole to a new one, an event that claims to be from before the end is taken for that, if the reason was
+`lost` or `retired`, or the person left.
+
+A copy may have events of such a key that it never pushed. Its log is then refused. Go on with the server's log – what
+the copy had not pushed is gone from it, and who still has a key signs it again:
+
+```sh
+git fetch origin refs/plektaro/log
+git update-ref refs/plektaro/log FETCH_HEAD
+```
+
 ## Checks before a merge
 
 A protected ref can ask for jobs that must have ended well:

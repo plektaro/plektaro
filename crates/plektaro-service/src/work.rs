@@ -564,6 +564,9 @@ pub fn add_record(
             eprintln!("plektaro: {}: {why}", repo.display());
             return Err(AppError::Record(why));
         }
+        if let Some(whose) = log.get(&id).and_then(|signed| work.verifier.over(signed.key())) {
+            return Err(AppError::Record(format!("signed by {whose}: nothing new of it is taken")));
+        }
         let verifier = Verifier::new(&log);
         if let Some(problem) = new_problem(&work.verifier, &verifier) {
             return Err(AppError::Record(problem.to_owned()));
@@ -603,6 +606,31 @@ fn ahead(log: &WorkLog, known: &LocalWork, now_ms: u64) -> Vec<String> {
         said.push(OWN_AHEAD.into());
     }
     said
+}
+
+/// What a server says of the events of `log` that it does not have and whose key was revoked before they came, or whose
+/// signer had left: they may claim an earlier time, and nobody could tell. A log of which the server has nothing yet is
+/// taken as it is – there, all is new.
+fn late(log: &WorkLog, known: &LocalWork) -> Vec<String> {
+    let mut found: BTreeMap<String, Vec<EventHash>> = BTreeMap::new();
+    for (id, signed) in log.records().filter(|(id, _)| known.log.get(id).is_none()) {
+        if let Some(whose) = known.verifier.over(signed.key()) {
+            found.entry(whose).or_default().push(*id);
+        }
+    }
+    let said = |(whose, ids): (String, Vec<EventHash>)| {
+        let count = match ids.len() {
+            1 => "1 event".to_owned(),
+            n => format!("{n} events"),
+        };
+        format!(
+            "{count} signed by {whose}, such as {}: this server did not have them before, and takes none now, whatever time they \
+             claim. Your copy can go on with the server's log, without what it has not pushed: git fetch origin {LOG_REF} && \
+             git update-ref {LOG_REF} FETCH_HEAD",
+            ids[0]
+        )
+    };
+    found.into_iter().map(said).collect()
 }
 
 /// What it means if the work's own devices, its server above all, signed something that is ahead of the clock now.
@@ -836,9 +864,11 @@ pub fn pre_receive(repo: &Path, changes: &[RefChange], server: Option<&mut Serve
         refused.extend(work.broken());
         // What the log has already stays: refusing it now would only keep everyone from pushing.
         let now = now_ms();
-        if !work.log.ahead(now).is_empty() {
+        if !work.log.ahead(now).is_empty() || work.verifier.keys().iter().any(|k| work.verifier.over(&k.key).is_some())
+        {
             let known = LocalWork::at(repo.to_owned(), current.as_deref(), current.as_deref()).map_err(fail)?;
             refused.extend(ahead(&work.log, &known, now));
+            refused.extend(late(&work.log, &known));
         }
         refused.extend(wrong_baselines(repo, &work, current.as_deref(), changes).map_err(fail)?);
     }
@@ -1300,5 +1330,47 @@ mod tests {
         let refused = add(&record(&trial, id)).unwrap_err();
         assert!(refused.contains("the server itself signed events with a later time"), "{refused}");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_server_takes_no_record_of_a_revoked_key_whatever_its_time() {
+        for (name, over) in [
+            ("revoked", serde_json::json!({"kind": "key_revoked", "key": "", "reason": "lost"})),
+            ("left", serde_json::json!({"kind": "person_left", "handle": "sam"})),
+        ] {
+            let (root, repo, mut log, mut ada, mut sam) = founded(name);
+            let mut over = over;
+            if name == "revoked" {
+                over["key"] = sam.key_id().to_string().into();
+            }
+            // Signed before the end, but not seen by the server until after it.
+            let mut trial = log.clone();
+            let id = sam.write(&mut trial, now_ms() - 1_800_000, &review()).unwrap();
+            let record = trial.get(&id).unwrap().to_canonical();
+            ada.write(&mut log, now_ms(), &serde_json::from_value(over).unwrap()).unwrap();
+            let head = log_head(&repo).unwrap();
+            append_log(&repo, head.as_deref(), &log.files().collect::<Vec<_>>(), "Over").unwrap();
+            let refused = add_record(&repo, &record, |_, _, _| Ok(())).err().unwrap().to_string();
+            assert!(refused.contains("sam"), "{refused}");
+
+            // With a push of the log neither – but what comes together with the end of the key is.
+            let over = log_head(&repo).unwrap().unwrap();
+            log.insert(&record).unwrap();
+            append_log(&repo, Some(&over), &log.files().collect::<Vec<_>>(), "Late").unwrap();
+            let late = log_head(&repo).unwrap().unwrap();
+            let push = |old: &str| {
+                pre_receive(&repo, &[RefChange { old: old.into(), new: late.clone(), reference: LOG_REF.into() }], None)
+            };
+            let set = |to: &str| {
+                let args = ["update-ref", LOG_REF, to];
+                assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap().success());
+            };
+            set(&over);
+            let refused = push(&over).unwrap_err();
+            assert!(refused.len() == 1 && refused[0].starts_with("1 event signed by"), "{refused:?}");
+            set(head.as_deref().unwrap());
+            push(head.as_deref().unwrap()).unwrap();
+            std::fs::remove_dir_all(&root).unwrap();
+        }
     }
 }

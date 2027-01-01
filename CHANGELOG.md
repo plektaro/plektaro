@@ -18,6 +18,9 @@ as it is.
   the device that signed the event or the server's.
 - **No clock goes along with an event dated further ahead than that.** What a server, a browser or `plk` signs has the true time,
   also in a log that has such an event already.
+- **Of a key that was revoked, or a person who left the work, the server takes nothing new**, whatever time it claims: not from the
+  browser or `plk`, and not with a push of the log. A copy that has events of them which it never pushed can push its log only without these: the
+  message says how ([A lost device](docs/rules.md#a-lost-device)).
 - **Logs that have such events already are named:** the server says at its start which they are, and `plk verify` says it below its verdict,
   which does not depend on the clock. If the server signed such events itself, its own clock is, or was, wrong.
 - **The documentation says how to revoke the key of a lost device** ([A lost device](docs/rules.md#a-lost-device)): as `compromised`, unless nobody can

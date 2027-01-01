@@ -75,6 +75,8 @@ fn a_revocation_or_leaving_holds_though_an_event_is_dated_far_ahead() {
         let verifier = Verifier::new(&world.log);
         assert_eq!(verifier.deploy(&request, now).outcome, Outcome::Invalid);
         assert_eq!(verifier.problems().len(), 1, "{:?}", verifier.problems());
+        // Who would take it can know, even if it claims to be older.
+        assert!(verifier.over(&world.kim.key_id()).is_some() && verifier.over(&world.sam.key_id()).is_none());
     }
 }
 
